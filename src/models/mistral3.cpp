@@ -145,7 +145,7 @@ llama_model_mistral3::graph::graph(const llm_graph_params & params) : llm_graph_
         inp_attn_scale = build_inp_attn_scale();
     }
 
-    auto * inp_attn = build_attn_inp_kv();
+    auto * inp_attn = build_attn_inp_kv_auto();
 
     // (optional) time conditioning of the ada rms norm
     ggml_tensor * t_cond = nullptr;

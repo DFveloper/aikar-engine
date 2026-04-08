@@ -21,6 +21,10 @@ struct llama_cparams {
     int32_t  n_threads_batch; // number of threads to use for batch processing
 
     int32_t  nextn_layer_offset = 0;
+    uint32_t block_size;
+    uint32_t n_gpu_blocks;
+    uint32_t n_cpu_blocks;
+    float    kv_paged_watermark;
 
     float rope_freq_base;
     float rope_freq_scale;
@@ -54,6 +58,7 @@ struct llama_cparams {
     bool op_offload;
     bool kv_unified;
     bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
+    bool kv_paged;
     bool pipeline_parallel;
     bool training;           // set by llama_opt_init()
     bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs

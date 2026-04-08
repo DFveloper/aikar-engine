@@ -70,7 +70,7 @@ llama_model_starcoder2::graph::graph(const llm_graph_params & params) : llm_grap
     // inp_pos - contains the positions
     ggml_tensor * inp_pos = build_inp_pos();
 
-    auto * inp_attn = build_attn_inp_kv();
+    auto * inp_attn = build_attn_inp_kv_auto();
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
