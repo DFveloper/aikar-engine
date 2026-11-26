@@ -127,11 +127,10 @@ static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float m
             }
         }
 
-        std::vector<uint8_t> dataq(ggml_get_type_traits(tensor->type)->row_meta_size ?
-                ggml_nbytes(tensor) : ggml_row_size(tensor->type, nels));
+        std::vector<uint8_t> dataq(ggml_row_size(tensor->type, nels));
         {
             // parallel quantization by block
-            size_t blck_size = ggml_get_type_traits(tensor->type)->row_meta_size ? tensor->ne[0] : ggml_blck_size(tensor->type);
+            size_t blck_size = ggml_blck_size(tensor->type);
             size_t n_blocks = nels / blck_size;
 
             auto quantize_thread = [&](size_t start, size_t end) {
@@ -289,7 +288,7 @@ static std::vector<float> tensor_to_float(const ggml_tensor * t) {
     ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
 
     const auto * tt = ggml_get_type_traits(t->type);
-    size_t bs = tt->row_meta_size ? t->ne[0] : ggml_blck_size(t->type);
+    size_t bs = ggml_blck_size(t->type);
     std::vector<float> vq(bs);
     bool uses_type_conversion = ggml_is_quantized(t->type) || t->type == GGML_TYPE_F8_E4M3;
 
