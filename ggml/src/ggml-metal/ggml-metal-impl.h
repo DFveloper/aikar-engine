@@ -133,6 +133,7 @@
 // op-specific constants
 #define OP_FLASH_ATTN_EXT_NQPSG 8
 #define OP_FLASH_ATTN_EXT_NCPSG 64
+#define OP_FLASH_ATTN_EXT_NQPSG_DK192 16 // queries per threadgroup of the F16 dk192/dv128 non-vec kernel (two 8-row blocks)
 
 #define OP_FLASH_ATTN_EXT_TENSOR_NQPSG       32
 #define OP_FLASH_ATTN_EXT_TENSOR_NQPSG_LARGE 16
@@ -517,6 +518,20 @@ typedef struct {
     int32_t  nrows;
 } ggml_metal_kargs_flash_attn_ext_vec_reduce;
 
+// MMA + KV-split decode attention for the MLA latent MQA (dk576/dv512, F16 K = V rows)
+typedef struct {
+    uint64_t nb01;
+    uint64_t nb02;
+    uint64_t nb11;   // K/V row stride in bytes (V is the first 512 elements of the K row)
+    uint64_t nb31;   // mask row stride in bytes
+    int32_t  ne02;
+    int32_t  ne11;
+    int32_t  ne1;
+    int32_t  ne2;
+    int32_t  nwg;
+    float    scale;
+} ggml_metal_kargs_flash_attn_ext_mla_dec;
+
 typedef struct {
     int32_t  ne00;
     int32_t  ne02;
@@ -532,6 +547,8 @@ typedef struct {
     int32_t  ne1;
     int16_t  r2;
     int16_t  r3;
+    uint64_t nbd1;
+    uint64_t nbd2;
 } ggml_metal_kargs_mul_mm;
 
 typedef struct {
@@ -1473,5 +1490,55 @@ typedef struct {
 typedef struct {
     int64_t ne;
 } ggml_metal_kargs_silu_back;
+
+// Raon-1 mHC site fusions
+typedef struct {
+    int32_t ne00_4;   // x elements / 4
+    int32_t ne00;     // x elements
+    int32_t nmix;
+    int32_t npre;
+    float   sc;
+    float   bi;
+    uint64_t x_nb1;    // token strides (bytes)
+    uint64_t mr_nb1;
+    uint64_t mx_nb1;
+    uint64_t pre_nb1;
+} ggml_metal_kargs_raon_hc_a;
+
+typedef struct {
+    int32_t n;
+    float   sc;
+    float   bi;
+    uint64_t z_nb1;   // token strides (bytes)
+    uint64_t d_nb1;
+} ggml_metal_kargs_raon_hc_bz;
+
+typedef struct {
+    float mn;
+    float mx;
+    float sc;
+    float bi;
+    uint64_t e_nb;   // token stride of e (bytes)
+    uint64_t d_nb;   // token stride of dst
+} ggml_metal_kargs_raon_hc_c;
+
+// Raon-1 RDA gating chains
+typedef struct {
+    int32_t n;       // elements
+    int32_t hd;      // elements per head (128)
+    float   sc1;
+    float   bi1;
+    float   sc2;
+    float   bi2;
+    int32_t per;     // elements per token (G: 5120)
+} ggml_metal_kargs_raon_rda;
+
+// Raon-1 mHC comb: MUL_MAT(A [3,4], B [3,3]) -> TRANSPOSE -> CONT -> MUL_MAT(A, .)
+typedef struct {
+    uint64_t a_nb01;   // A row stride (bytes)
+    uint64_t b_nb11;   // B column stride (bytes)
+    uint64_t b_nb2;    // token strides
+    uint64_t d_nb2;
+} ggml_metal_kargs_raon_comb;
 
 #endif // GGML_METAL_IMPL

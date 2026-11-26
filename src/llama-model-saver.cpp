@@ -173,6 +173,32 @@ void llama_model_saver::add_kv_from_model() {
     // add_kv(LLM_KV_GENERAL_SAMPLING_MIROSTAT_ETA,     ???);
     add_kv(LLM_KV_GENERAL_NAME,                      model->name);
 
+    const auto raw_a_log = model->gguf_kv.find("raon1.ssm.a_log_raw");
+    if (raw_a_log != model->gguf_kv.end()) {
+        gguf_set_val_bool(gguf_ctx, "raon1.ssm.a_log_raw", raw_a_log->second == "true");
+    }
+    if (hparams.effort_steering) {
+        std::vector<std::string> names;
+        std::vector<float> alpha;
+        std::vector<uint32_t> layers;
+        for (uint32_t i = 0; i < hparams.n_effort; ++i) {
+            names.emplace_back(hparams.effort_name[i].data());
+            alpha.push_back(hparams.effort_alpha[i]);
+        }
+        for (uint32_t i = 0; i < hparams.n_layer(); ++i) {
+            if (hparams.effort_layer[i]) {
+                layers.push_back(i);
+            }
+        }
+        add_kv(LLM_KV_REASONING_EFFORT_NAMES, names);
+        add_kv(LLM_KV_REASONING_EFFORT_ALPHA, alpha);
+        add_kv(LLM_KV_REASONING_EFFORT_LAYERS, layers);
+        if (hparams.effort_default >= 0) {
+            add_kv(LLM_KV_REASONING_EFFORT_DEFAULT, names[hparams.effort_default].c_str());
+        }
+    }
+
+
     if (!model->prec_policy.prec_src1.empty()) {
         std::vector<std::string> tensor_names;
         std::vector<int8_t> values;
@@ -280,6 +306,7 @@ void llama_model_saver::add_kv_from_model() {
     add_kv(LLM_KV_ATTENTION_LAYERNORM_EPS,           hparams.f_norm_eps);
     add_kv(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
     add_kv(LLM_KV_POST_NORM_EPS,                     hparams.f_post_norm_eps);
+    add_kv(LLM_KV_ATTENTION_LATENT_NORM_RMS_EPS,     hparams.f_norm_rms_eps_latent);
     add_kv(LLM_KV_ATTENTION_GROUPNORM_EPS,           hparams.f_norm_group_eps);
     add_kv(LLM_KV_ATTENTION_GROUPNORM_GROUPS,        hparams.n_norm_groups);
     add_kv(LLM_KV_ATTENTION_VALUE_EXPERT_COUNT,      hparams.n_value_expert);
@@ -599,6 +626,16 @@ void llama_model_saver::add_tensors_from_model() {
             add_tensor(tensor);
         }
     }
+    for (const auto & item : model->tensors_by_name) {
+        const auto & name = item.first;
+        const bool scale = (name.size() >= 6 && name.compare(name.size() - 6, 6, ".scale") == 0) ||
+                           (name.size() >= 12 && name.compare(name.size() - 12, 12, ".input_scale") == 0) ||
+                           name == "output.block_scale";
+        if (scale && gguf_find_tensor(gguf_ctx, name.c_str()) < 0) {
+            add_tensor(item.second);
+        }
+    }
+
 }
 
 void llama_model_saver::save(const std::string & path_model) {

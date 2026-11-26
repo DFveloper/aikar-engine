@@ -172,6 +172,8 @@ LLAMA_API std::vector<ggml_backend_buffer_t> llama_memory_get_buffers(const llam
 // Useful for testing purposes.
 LLAMA_API void llama_model_set_attn_rot(struct llama_model * model, bool value);
 
+LLAMA_API void llama_set_skip_recurrent_rollback(struct llama_context * ctx, bool value);
+
 // Marks the entries that a decision head (clef, vllm-decision2) reads, the default is 0
 // See https://github.com/ggml-org/llama.cpp/pull/29831 for details
 // A run of entries with the same value is one span, spans must be separated by entries with value 0
@@ -193,9 +195,15 @@ LLAMA_API bool llama_batch_ext_set_decision_group(struct llama_batch_ext * batch
 // Label of option i of a decision model ("<arch>.decision.labels"), nullptr past the last one
 LLAMA_API const char * llama_model_decision_label(const struct llama_model * model, uint32_t i);
 
+// Number of floats per token in the extracted layer input.
+LLAMA_API int32_t llama_model_n_embd_layer_inp(const struct llama_model * model);
+
 //
 // model/context data extraction
 //
+
+// Width of the fused target features expected by the draft encoder.
+LLAMA_API int32_t llama_model_n_embd_inp_enc(const struct llama_model * model);
 
 // retrieves the whole token embedding matrix in F32 format (n_embd * n_vocab)
 // returns total number of elements or 0 on error

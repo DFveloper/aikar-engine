@@ -72,6 +72,7 @@
 #include "ggml-cuda/gla.cuh"
 #include "ggml-cuda/gated_delta_net.cuh"
 #include "ggml-cuda/dsv4-hc.cuh"
+#include "ggml-cuda/raon-hc-fuse.cuh"
 #include "ggml-cuda/set.cuh"
 #include "ggml-cuda/set-rows.cuh"
 #include "ggml-cuda/pad_reflect_1d.cuh"
@@ -4756,6 +4757,22 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         }
     }
 
+    if (node->op == GGML_OP_SCALE && cuda_ctx->stream_context().concurrent_events.empty() && ggml_cuda_raon_situ_match(cgraph, i)) {
+        // SiTU chain (gate softcap, sigmoid gate, up softcap, product) in one kernel
+        const int outputs[1] = { i + 8 };
+        if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, 9, outputs, 1)) {
+            ggml_cuda_raon_situ_run(*cuda_ctx, cgraph, i);
+            return 8;
+        }
+    }
+
+    {   // Raon mHC and RDA graph fusions.
+        int n_skip = 0;
+        if (ggml_cuda_raon_hc_try_fuse(*cuda_ctx, cgraph, i, &n_skip)) {
+            return n_skip;
+        }
+    }
+
     if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
             ggml_cuda_should_fuse_mul_mat_vec_q(cgraph->nodes[i + 2]->src[1])) {
@@ -6924,8 +6941,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16) &&
                 (op->src[1]->type == GGML_TYPE_I64 || op->src[1]->type == GGML_TYPE_I32);
         }
-        return op->op == GGML_OP_NONE || op->op == GGML_OP_VIEW || op->op == GGML_OP_RESHAPE ||
-               op->op == GGML_OP_PERMUTE || op->op == GGML_OP_TRANSPOSE;
+        if (fp4_kv) {
+            return op->op == GGML_OP_NONE || op->op == GGML_OP_VIEW || op->op == GGML_OP_RESHAPE ||
+                   op->op == GGML_OP_PERMUTE || op->op == GGML_OP_TRANSPOSE;
+        }
     }
 
     switch (op->op) {

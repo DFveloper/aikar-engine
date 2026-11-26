@@ -417,6 +417,7 @@ namespace GGUFMeta {
     template bool llama_model_loader::get_arr<std::array<uint32_t, LLAMA_MAX_LAYERS>>(enum llm_kv kid, std::array<uint32_t, LLAMA_MAX_LAYERS> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<uint32_t>>(enum llm_kv kid, std::vector<uint32_t> & result, bool required);
     template bool llama_model_loader::get_arr<std::vector<uint64_t>>(enum llm_kv kid, std::vector<uint64_t> & result, bool required);
+    template bool llama_model_loader::get_arr<std::vector<float>>(enum llm_kv kid, std::vector<float> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_NGRAM>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_NGRAM> & result, bool required);
     template bool llama_model_loader::get_arr<std::array<uint64_t, LLAMA_MAX_PLE_HEADS>>(enum llm_kv kid, std::array<uint64_t, LLAMA_MAX_PLE_HEADS> & result, bool required);
 
@@ -442,6 +443,7 @@ namespace GGUFMeta {
     }
 
     template bool llama_model_loader::get_key<bool>       (enum llm_kv kid, bool & result,        bool required);
+    template bool llama_model_loader::get_key<bool>(const std::string & key, bool & result, bool required);
     template bool llama_model_loader::get_key<float>      (enum llm_kv kid, float & result,       bool required);
     template bool llama_model_loader::get_key<uint32_t>   (enum llm_kv kid, uint32_t & result,    bool required);
     template bool llama_model_loader::get_key<int32_t>    (enum llm_kv kid, int32_t & result,     bool required);
@@ -825,8 +827,8 @@ llama_model_loader::llama_model_loader(
             if (type == GGML_TYPE_NVFP4) {
                 uint32_t version = 0;
                 get_key(LLM_KV_GENERAL_QUANTIZATION_VERSION, version, false);
-                if (version < 3) {
-                    throw std::runtime_error("NVFP4 without FP32 row scales is unsupported; convert the legacy GGUF first");
+                if (version >= 3) {
+                    throw std::runtime_error("Nonstandard row-scaled NVFP4 is unsupported; repack the original checkpoint into standard llama.cpp NVFP4");
                 }
             }
 
@@ -1019,7 +1021,7 @@ const struct ggml_tensor * llama_model_loader::check_tensor_dims(
 }
 
 // checks if the weight tensor can be used with the specified buffer type and device
-static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w, ggml_op op, ggml_backend_buffer_type_t buft, ggml_backend_dev_t dev, bool cast_norm_weight) {
+static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w, ggml_op op, bool src1_noncont, ggml_backend_buffer_type_t buft, ggml_backend_dev_t dev, bool cast_norm_weight) {
     GGML_ASSERT(w != nullptr);
 
     if (op == GGML_OP_NONE) {
@@ -1039,7 +1041,7 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
 
     ggml_tensor * op_tensor = nullptr;
     ggml_tensor * cast_tensor = nullptr;
-    if (cast_norm_weight && w->type != GGML_TYPE_F32 && (op == GGML_OP_MUL || op == GGML_OP_ADD)) {
+    if (cast_norm_weight && w->type != GGML_TYPE_F32 && (op == GGML_OP_MUL || op == GGML_OP_ADD || op == GGML_OP_SSM_CONV)) {
         cast_tensor = ggml_cast(ctx, w, GGML_TYPE_F32);
     }
     ggml_tensor * op_weight = cast_tensor ? cast_tensor : w;
@@ -1059,7 +1061,15 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
             } break;
         case GGML_OP_MUL_MAT:
             {
-                ggml_tensor * b = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w->ne[0], 512, w->ne[2], w->ne[3]);
+                ggml_tensor * b;
+                if (src1_noncont) {
+                    // shaped like the MLA graph's strided src1: a head-major view of wider rows (q_nope out of q) permuted to [n_embd_head_qk_nope, n_tokens, n_head]
+                    ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 2*w->ne[0], w->ne[2], 512, w->ne[3]);
+                    b = ggml_view_4d(ctx, q, w->ne[0], w->ne[2], 512, w->ne[3], q->nb[1], q->nb[2], q->nb[3], 0);
+                    b = ggml_permute(ctx, b, 0, 2, 1, 3);
+                } else {
+                    b = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w->ne[0], 512, w->ne[2], w->ne[3]);
+                }
                 op_tensor = ggml_mul_mat(ctx, w, b);
             } break;
         case GGML_OP_MUL_MAT_ID:
@@ -1172,12 +1182,12 @@ static bool weight_buft_supported(const llama_hparams & hparams, ggml_tensor * w
 }
 
 // find the first buffer type in the list that can use the tensor
-static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, ggml_op op, const buft_list_t * buft_list, bool cast_norm_weight) {
+static ggml_backend_buffer_type_t select_weight_buft(const llama_hparams & hparams, ggml_tensor * tensor, ggml_op op, bool src1_noncont, const buft_list_t * buft_list, bool cast_norm_weight) {
     GGML_ASSERT(!buft_list->empty());
     for (const auto & cur : *buft_list) {
         ggml_backend_dev_t cur_dev = cur.first;
         ggml_backend_buffer_type_t cur_buft = cur.second;
-        if (weight_buft_supported(hparams, tensor, op, cur_buft, cur_dev, cast_norm_weight)) {
+        if (weight_buft_supported(hparams, tensor, op, src1_noncont, cur_buft, cur_dev, cast_norm_weight)) {
             return cur_buft;
         }
     }
@@ -1312,6 +1322,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             case LLM_TENSOR_ATTN_NORM:
             case LLM_TENSOR_ATTN_Q_NORM:
             case LLM_TENSOR_ATTN_K_NORM:
+            case LLM_TENSOR_ATTN_Q_A_NORM:
+            case LLM_TENSOR_ATTN_KV_A_NORM:
+            case LLM_TENSOR_SSM_NORM:
             case LLM_TENSOR_ATTN_POST_NORM:
             case LLM_TENSOR_FFN_NORM:
             case LLM_TENSOR_FFN_POST_NORM:
@@ -1320,6 +1333,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             case LLM_TENSOR_FFN_POST_NORM_2:
             case LLM_TENSOR_PER_LAYER_PROJ_NORM:
             case LLM_TENSOR_PER_LAYER_POST_NORM:
+                cast_norm_weight = true;
+                break;
+            case LLM_TENSOR_SSM_CONV1D_Q:
+            case LLM_TENSOR_SSM_CONV1D_K:
+            case LLM_TENSOR_SSM_CONV1D_V:
                 cast_norm_weight = true;
                 break;
             default:
@@ -1368,7 +1386,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
                 if (std::regex_search(tensor_name, pattern)) {
                     if (overrides->buft == ggml_backend_cpu_buffer_type()) {
                         // when overriding to a CPU buffer, consider the extra buffer types
-                        buft = select_weight_buft(hparams, t_meta, op, buft_list_cpu, cast_norm_weight);
+                        buft = select_weight_buft(hparams, t_meta, op, info.src1_noncont, buft_list_cpu, cast_norm_weight);
                         if (use_mmap) {
                             static std::once_flag once;
                             std::call_once(once, [] {
@@ -1389,7 +1407,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         }
 
         if (!buft) {
-            buft = select_weight_buft(hparams, t_meta, op, buft_list, cast_norm_weight);
+            buft = select_weight_buft(hparams, t_meta, op, info.src1_noncont, buft_list, cast_norm_weight);
             if (!buft) {
                 throw std::runtime_error(format("failed to find a compatible buffer type for tensor %s", tn.str().c_str()));
             }

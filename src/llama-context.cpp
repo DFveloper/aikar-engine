@@ -186,6 +186,7 @@ llama_context::llama_context(
     if (cparams.n_seq_max > LLAMA_MAX_SEQ) {
         throw std::runtime_error("n_seq_max must be <= " + std::to_string(LLAMA_MAX_SEQ));
     }
+    cparams.effort_alpha = effort_alpha.data();
 
     cparams.n_rs_seq = params.n_rs_seq;
     if (cparams.n_rs_seq > 0 && (!llm_arch_supports_rs_rollback(model.arch) || !hparams.causal_attn)) {
@@ -1773,6 +1774,16 @@ void llama_context::set_nextn_layer_offset(int32_t offset) {
     cparams.nextn_layer_offset = offset;
 }
 
+void llama_context::set_effort_alpha(llama_seq_id seq_id, float alpha) {
+    if (seq_id < 0 || (uint32_t) seq_id >= cparams.n_seq_max) {
+        throw std::runtime_error(format("invalid seq_id %d for reasoning effort steering", seq_id));
+    }
+    if (!std::isfinite(alpha)) {
+        throw std::runtime_error("reasoning effort steering alpha must be finite");
+    }
+    effort_alpha[seq_id] = model.hparams.effort_steering ? alpha : 0.0f;
+}
+
 void llama_context::set_causal_attn(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
@@ -1933,6 +1944,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     } else {
         gf_res_prev_active = nullptr;
         res->reset();
+        // one CUDA graph per ubatch shape: the token count, and whether every token is an output (all for a speculative
+        // verify, one for a prompt); ubatches with the same token count and a partial output count share a key
+        res->set_graph_key(2*ubatch.n_tokens + (n_outputs == ubatch.n_tokens ? 1 : 0));
 
         ggml_backend_sched_reset(sched.get());
         ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
@@ -2832,8 +2846,8 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
 
     const auto n_batch    = cparams.n_batch;
     const auto n_vocab    = vocab.n_tokens();
-    const auto n_embd     = hparams.n_embd;
     const auto n_embd_out = hparams.n_embd_out();
+    const auto n_embd_layer_inp = hparams.n_embd_layer_inp();
 
     bool has_logits     = !sparse_loss.active && top_k_output.k == 0 && (!cparams.embeddings || graph_has_logits);
     bool has_embd       = cparams.embeddings;
@@ -2861,7 +2875,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
 
     for (bool enabled : cparams.embeddings_layer_inp) {
         if (enabled && !cparams.embeddings_layer_inp_dev) {
-            embd_layer_inp_float_count += (size_t) n_embd * n_batch;
+            embd_layer_inp_float_count += (size_t) n_embd_layer_inp * n_batch;
         }
     }
 
@@ -2933,7 +2947,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
 
     for (uint32_t il = 0; il < embd_layer_inp.size(); ++il) {
         if (cparams.embeddings_layer_inp[il] && !cparams.embeddings_layer_inp_dev) {
-            embd_layer_inp[il] = buffer_view<float>{(float *) (base + offset), (size_t) n_embd * n_batch};
+            embd_layer_inp[il] = buffer_view<float>{(float *) (base + offset), (size_t) n_embd_layer_inp * n_batch};
             offset += embd_layer_inp[il].size * sizeof(float);
         } else {
             embd_layer_inp[il] = buffer_view<float>{nullptr, 0};
@@ -3009,7 +3023,7 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         GGML_ASSERT(nfloats % n_tokens == 0);
 
         const size_t row_floats = nfloats / n_tokens;
-        GGML_ASSERT(row_floats == model.hparams.n_embd);
+        GGML_ASSERT(row_floats == model.hparams.n_embd_layer_inp());
         const size_t dst_offset = token_offset * row_floats;
         GGML_ASSERT(dst_offset + nfloats <= embd_layer_inp[il].size);
 
@@ -3024,8 +3038,8 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
 
 void llama_context::output_reorder() {
     const uint64_t n_vocab     = model.vocab.n_tokens();
-    const uint64_t n_embd      = model.hparams.n_embd;
     const uint64_t n_embd_out  = model.hparams.n_embd_out();
+    const uint64_t n_embd_layer_inp = model.hparams.n_embd_layer_inp();
 
     for (size_t s = 0; s < output_swaps.size(); ++s) {
         const uint64_t i0 = output_swaps[s].i0;
@@ -3092,8 +3106,8 @@ void llama_context::output_reorder() {
             }
             for (auto & layer : embd_layer_inp) {
                 if (layer.has_data()) {
-                    for (size_t k = 0; k < n_embd; ++k) {
-                        std::swap(layer.data[i*n_embd + k], layer.data[j*n_embd + k]);
+                    for (size_t k = 0; k < n_embd_layer_inp; ++k) {
+                        std::swap(layer.data[i*n_embd_layer_inp + k], layer.data[j*n_embd_layer_inp + k]);
                     }
                 }
             }
@@ -5905,6 +5919,10 @@ void llama_set_warmup(llama_context * ctx, bool warmup) {
     ctx->set_warmup(warmup);
 }
 
+void llama_set_reasoning_effort_alpha(llama_context * ctx, llama_seq_id seq_id, float alpha) {
+    ctx->set_effort_alpha(seq_id, alpha);
+}
+
 bool llama_get_causal_attn(const llama_context * ctx) {
     return ctx->get_causal_attn();
 }
@@ -5977,6 +5995,10 @@ void llama_set_embeddings_layer_inp_dev(llama_context * ctx, bool value) {
 
 bool llama_supports_embd_row(const llama_context * ctx) {
     return ctx->supports_embd_row();
+}
+
+void llama_set_skip_recurrent_rollback(llama_context * ctx, bool value) {
+    ctx->set_skip_recurrent_rollback(value);
 }
 
 void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool value) {

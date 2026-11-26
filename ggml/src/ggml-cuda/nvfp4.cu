@@ -77,29 +77,12 @@ static __global__ void nvfp4_quantize_rows(
         offset = nvfp4_row_offset(row, target);
     }
     char * output = dst + offset;
-    __shared__ float maximum[128];
-    float amax = 0.0f;
-    for (int64_t i = threadIdx.x; i < source.ne[0]; i += blockDim.x) {
-        amax = fmaxf(amax, fabsf(ggml_cuda_cast<float>(*(const src_t *) (input + i*source.nb[0]))));
-    }
-    maximum[threadIdx.x] = amax;
-    __syncthreads();
-    for (int stride = blockDim.x/2; stride > 0; stride /= 2) {
-        if (threadIdx.x < stride) {
-            maximum[threadIdx.x] = fmaxf(maximum[threadIdx.x], maximum[threadIdx.x + stride]);
-        }
-        __syncthreads();
-    }
-    const float master = fp4_kv ? 1.0f : (maximum[0] > 0.0f ? fmaxf(__fdiv_rn(maximum[0], 2688.0f), FLT_MIN) : 1.0f);
-    if (!fp4_kv && threadIdx.x == 0) {
-        *(float *) output = master;
-    }
-    auto * blocks = (block_nvfp4 *) (output + (fp4_kv ? 0 : sizeof(float)));
+    auto * blocks = (block_nvfp4 *) output;
     for (int64_t group = threadIdx.x; group < source.ne[0]/16; group += blockDim.x) {
         float values[16];
         float local_max = 0.0f;
         for (int i = 0; i < 16; ++i) {
-            values[i] = __fdiv_rn(ggml_cuda_cast<float>(*(const src_t *) (input + (group*16 + i)*source.nb[0])), master);
+            values[i] = ggml_cuda_cast<float>(*(const src_t *) (input + (group*16 + i)*source.nb[0]));
             local_max = fmaxf(local_max, fabsf(values[i]));
         }
         const float requested_scale = __fdiv_rn(local_max, 6.0f);
@@ -122,15 +105,14 @@ static __global__ void nvfp4_dequantize_rows(const char * src, char * dst, nvfp4
     const int64_t row = blockIdx.x;
     const char * input = src + nvfp4_row_offset(row, source);
     char * output = dst + nvfp4_row_offset(row, target);
-    const float master = fp4_kv ? 1.0f : *(const float *) input;
-    const auto * blocks = (const block_nvfp4 *) (input + (fp4_kv ? 0 : sizeof(float)));
+    const auto * blocks = (const block_nvfp4 *) input;
     for (int64_t i = threadIdx.x; i < source.ne[0]; i += blockDim.x) {
         const block_nvfp4 & block = blocks[i/64];
         const int sub = (i % 64)/16;
         const int j = i % 16;
         const uint8_t packed = block.qs[sub*8 + j % 8];
         const int code = j < 8 ? packed & 15 : packed >> 4;
-        const float value = __fmul_rn(__fmul_rn(ggml_cuda_ue4m3_to_fp32(block.d[sub]), kvalues_mxfp4[code]), master);
+        const float value = __fmul_rn(ggml_cuda_ue4m3_to_fp32(block.d[sub]), kvalues_mxfp4[code]);
         *(dst_t *) (output + i*target.nb[0]) = ggml_cuda_cast<dst_t>(value);
     }
 }

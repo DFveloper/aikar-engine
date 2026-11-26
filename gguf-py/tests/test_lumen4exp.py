@@ -15,7 +15,7 @@ converter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(converter)
 
 
-def make_source(path, missing_swa=False, legacy_nvfp4=False, context_length=131072, original_context=None):
+def make_source(path, missing_swa=False, quantization_version=None, context_length=131072, original_context=None):
     writer = gguf.GGUFWriter(path, "gemma4")
     writer.add_block_count(30)
     writer.add_sliding_window_pattern(([True] * 5 + [False]) * 5)
@@ -37,13 +37,9 @@ def make_source(path, missing_swa=False, legacy_nvfp4=False, context_length=1310
         writer.add_tensor(f"blk.{layer}.attn_k_norm.weight", np.ones(64, dtype=np.float32))
     values = np.linspace(-3, 3, 128, dtype=np.float32).reshape(2, 64)
     packed = gguf.quants.quantize(values, gguf.GGMLQuantizationType.NVFP4)
-    if legacy_nvfp4:
-        packed = packed[:, 4:].copy()
-        writer.add_tensor_info("test.weight", (2, 64), np.dtype(np.float32), packed.nbytes,
-                               raw_dtype=gguf.GGMLQuantizationType.NVFP4)
-        writer.kv_data[0]["general.quantization_version"].value = 2
-    else:
-        writer.add_tensor("test.weight", packed, raw_dtype=gguf.GGMLQuantizationType.NVFP4)
+    writer.add_tensor("test.weight", packed, raw_dtype=gguf.GGMLQuantizationType.NVFP4)
+    if quantization_version is not None:
+        writer.add_quantization_version(quantization_version)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_ti_data_to_file()
@@ -60,26 +56,22 @@ class TestLumen4Exp(unittest.TestCase):
         self.root = Path(self.directory.name)
 
     def test_conversion_preserves_payload(self):
-        for legacy in (False, True):
-            with self.subTest(legacy=legacy):
-                source, output = self.root / f"gemma-{legacy}.gguf", self.root / f"lumen-{legacy}.gguf"
-                make_source(source, legacy_nvfp4=legacy)
+        for version in (None, 2):
+            with self.subTest(version=version):
+                source, output = self.root / f"gemma-{version}.gguf", self.root / f"lumen-{version}.gguf"
+                make_source(source, quantization_version=version)
                 converter.convert(source, output)
                 original, converted = gguf.GGUFReader(source), gguf.GGUFReader(output)
                 self.assertEqual(converted.fields["general.architecture"].contents(), "lumen4exp")
                 self.assertEqual(converted.fields["general.name"].contents(), "Lumen 3.8 Pulsar Next")
                 self.assertEqual(converted.fields["lumen4exp.attention.shared_kv_layers"].contents(), 19)
                 self.assertNotIn("lumen4exp.attention.independent_kv_layers", converted.fields)
-                self.assertEqual(converted.fields["general.quantization_version"].contents(), 3)
+                self.assertEqual(converted.fields["general.quantization_version"].contents(), 2)
                 self.assertFalse(any(key.startswith("gemma4.") for key in converted.fields))
                 for a, b in zip(original.tensors, converted.tensors):
                     self.assertEqual((a.name, a.tensor_type), (b.name, b.tensor_type))
                     np.testing.assert_array_equal(a.shape, b.shape)
-                    if legacy and a.tensor_type == gguf.GGMLQuantizationType.NVFP4:
-                        np.testing.assert_array_equal(a.data, b.data[:, 4:])
-                        np.testing.assert_array_equal(b.data[:, :4].copy().view(np.float32), 1)
-                    else:
-                        np.testing.assert_array_equal(a.data, b.data)
+                    np.testing.assert_array_equal(a.data, b.data)
                 with self.assertRaisesRegex(ValueError, "already exists"):
                     converter.convert(source, output)
 
@@ -158,14 +150,20 @@ class TestLumen4Exp(unittest.TestCase):
             with self.subTest(shared=shared), self.assertRaises(ValueError):
                 converter.convert(source, self.root / "lumen.gguf", shared)
 
-    def test_nvfp4_master_scale(self):
-        values = np.array([[0] * 128, [1e-8] * 128, [1e8] * 128], dtype=np.float32)
+    def test_nonstandard_nvfp4_rejected(self):
+        source = self.root / "nonstandard.gguf"
+        make_source(source, quantization_version=3)
+        with self.assertRaisesRegex(ValueError, "nonstandard"):
+            converter.convert(source, self.root / "output.gguf")
+
+    def test_nvfp4_standard_layout(self):
+        codes = np.array([0, .5, 1, 1.5, 2, 3, 4, 6], dtype=np.float32)
+        values = np.tile(np.concatenate([codes, -codes]), (2, 8))
         packed = gguf.quants.quantize(values, gguf.GGMLQuantizationType.NVFP4)
-        self.assertEqual(packed.shape, (3, 76))
-        scales = packed[:, :4].copy().view(np.float32).ravel()
-        np.testing.assert_array_equal(scales, [1, np.float32(1e-8) / np.float32(2688), np.float32(1e8) / np.float32(2688)])
+        self.assertEqual(packed.shape, (2, 72))
+        np.testing.assert_array_equal(packed[:, :4], np.full((2, 4), 0x38, dtype=np.uint8))
         restored = gguf.quants.dequantize(packed, gguf.GGMLQuantizationType.NVFP4)
-        np.testing.assert_allclose(restored, values, rtol=1e-6, atol=0)
+        np.testing.assert_array_equal(restored, values)
 
 
 if __name__ == "__main__":

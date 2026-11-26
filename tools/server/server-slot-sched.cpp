@@ -86,7 +86,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end(); ++it) {
         const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (cur_lcp_len == (int) prompt.tokens.size() && (prompt.tokens.has_media() || it->prompt.tokens.size() == prompt.tokens.size()) && are_lora_equal(it->prompt.lora, prompt.lora)) {
+        if (cur_lcp_len == (int) prompt.tokens.size() && (prompt.tokens.has_media() || it->prompt.tokens.size() == prompt.tokens.size()) && are_lora_equal(it->prompt.lora, prompt.lora) && it->prompt.effort_alpha == prompt.effort_alpha) {
             SRV_TRC("%s", " - prompt is already in the cache, skipping\n");
             return nullptr;
         }
@@ -111,7 +111,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end();) {
         const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (len == (int) it->prompt.tokens.size() && (prompt.tokens.has_media() || it->prompt.tokens.size() == prompt.tokens.size()) && are_lora_equal(it->prompt.lora, prompt.lora)) {
+        if (len == (int) it->prompt.tokens.size() && (prompt.tokens.has_media() || it->prompt.tokens.size() == prompt.tokens.size()) && are_lora_equal(it->prompt.lora, prompt.lora) && it->prompt.effort_alpha == prompt.effort_alpha) {
             SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
 
             it = states.erase(it);
@@ -154,6 +154,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
             /*.tokens      =*/ prompt.tokens.clone(),
             /*.checkpoints =*/ prompt.checkpoints,
             /*.lora        =*/ prompt.lora,
+            /*.effort_alpha =*/ prompt.effort_alpha,
         },
         /*.data   =*/ {
             /*.main =*/ std::move(state_data_tgt),
@@ -164,9 +165,9 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     return &states.back();
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, float effort_alpha) {
     // a prompt made with another lora config is cleared before the new one starts, so it counts as empty
-    const bool is_empty = prompt.tokens.empty() || lora_should_clear_cache(prompt.lora, lora_new);
+    const bool is_empty = prompt.tokens.empty() || lora_should_clear_cache(prompt.lora, lora_new) || prompt.effort_alpha != effort_alpha;
 
     int lcp_best = is_empty ? 0 : prompt.tokens.get_common_prefix(tokens_new);
 
@@ -179,7 +180,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 
     // find the most similar cached prompt, that would also preserve the most context
     for (auto it = states.begin(); it != states.end(); ++it) {
-        if (lora_should_clear_cache(it->prompt.lora, lora_new)) {
+        if (lora_should_clear_cache(it->prompt.lora, lora_new) || it->prompt.effort_alpha != effort_alpha) {
             SRV_TRC("   - prompt with length %7zu, skipping, other lora config\n", it->prompt.tokens.size());
             continue;
         }
@@ -387,7 +388,7 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
             }
 
             // the task would clear this slot, its state cannot be reused with another lora config
-            if (lora_should_clear_cache(slot.prompt->lora, lora)) {
+            if (lora_should_clear_cache(slot.prompt->lora, lora) || slot.prompt->effort_alpha != task.params.effort_alpha) {
                 SLT_TRC(slot, "%s", " - skipping, other lora config\n");
                 continue;
             }

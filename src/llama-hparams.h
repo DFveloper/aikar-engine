@@ -12,6 +12,8 @@
 #define LLAMA_MAX_EXPERTS 1024 // Kimi K3
 #define LLAMA_MAX_PLE_NGRAM 8  // qwen4exp, deepseek41 (all hash modules)
 #define LLAMA_MAX_PLE_HEADS 64 // qwen4exp, deepseek41 (all hash modules)
+#define LLAMA_MAX_EFFORTS 8
+#define LLAMA_MAX_EFFORT_NAME 16
 
 enum llama_expert_gating_func_type {
     LLAMA_EXPERT_GATING_FUNC_TYPE_NONE           = 0,
@@ -150,6 +152,7 @@ struct llama_hparams {
     float f_norm_eps;
     float f_norm_rms_eps;
     float f_norm_group_eps;
+    float f_norm_rms_eps_latent = 0.0f; // RMS norm of the MLA q/kv latents (Raon-1)
 
     // post norms use their own epsilon
     float f_post_norm_eps = 0.0f;
@@ -303,6 +306,10 @@ struct llama_hparams {
     // output embedding dimension (0 = use n_embd)
     uint32_t n_embd_out_impl = 0;
 
+    // per-token width of the extracted layer inputs (0 = use n_embd)
+    // e.g. hyper-connection models carry hc_mult * n_embd residual streams
+    uint32_t n_embd_layer_inp_impl = 0;
+
     uint32_t dflash_block_size       = 0;
     uint32_t dflash_conv_kernel_size = 0;
     uint32_t dflash_conv_group_size  = 0;
@@ -389,6 +396,14 @@ struct llama_hparams {
 
     // scale of the hyper-connection post gate (DeepSeek-V4 hardcodes 2.0)
     float    hc_magnitude = 0.0f;
+
+    // reasoning effort steering: effort names and their alphas; the steered layers carry ffn_effort_steer
+    bool     effort_steering = false;
+    uint32_t n_effort        = 0;
+    int32_t  effort_default  = -1; // index of the effort of requests without one, -1: alpha 0
+    std::array<std::array<char, LLAMA_MAX_EFFORT_NAME>, LLAMA_MAX_EFFORTS> effort_name = {};
+    std::array<float, LLAMA_MAX_EFFORTS> effort_alpha = {};
+    std::array<bool, LLAMA_MAX_LAYERS> effort_layer = {};
 
     uint32_t ple_ngram_size      = 0;
     uint32_t ple_heads_per_ngram = 0;
@@ -517,6 +532,9 @@ struct llama_hparams {
 
     // dimension of output embeddings
     uint32_t n_embd_out() const;
+
+    // dimension of the extracted layer inputs (see llama_get_embeddings_layer_inp)
+    uint32_t n_embd_layer_inp() const;
 
     // dimension of key/value embeddings for each head (per layer)
     uint32_t n_embd_head_k(uint32_t il = 0) const;

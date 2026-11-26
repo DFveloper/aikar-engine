@@ -433,24 +433,7 @@ static void quantize_row_nvfp4_blocks_ref(const float * GGML_RESTRICT x, block_n
 }
 
 void quantize_row_nvfp4_ref(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t k) {
-    assert(k % QK_NVFP4 == 0);
-    if (k == 0) {
-        return;
-    }
-    float amax = 0.0f;
-    for (int64_t i = 0; i < k; ++i) {
-        amax = MAX(amax, fabsf(x[i]));
-    }
-    const float scale = amax > 0.0f ? MAX(amax / (448.0f * 6.0f), FLT_MIN) : 1.0f;
-    memcpy(vy, &scale, sizeof(scale));
-    block_nvfp4 * y = (block_nvfp4 *) ((char *) vy + sizeof(scale));
-    for (int64_t i = 0; i < k; i += QK_NVFP4) {
-        float normalized[QK_NVFP4];
-        for (int j = 0; j < QK_NVFP4; ++j) {
-            normalized[j] = x[i + j] / scale;
-        }
-        quantize_row_nvfp4_blocks_ref(normalized, y + i / QK_NVFP4, QK_NVFP4, false);
-    }
+    quantize_row_nvfp4_blocks_ref(x, (block_nvfp4 *) vy, k, false);
 }
 
 static void dequantize_row_nvfp4_blocks(const block_nvfp4 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
@@ -464,15 +447,7 @@ void dequantize_row_fp4_kv(const void * GGML_RESTRICT x, float * GGML_RESTRICT y
 }
 
 void dequantize_row_nvfp4(const void * GGML_RESTRICT vx, float * GGML_RESTRICT y, int64_t k) {
-    if (k == 0) {
-        return;
-    }
-    float scale;
-    memcpy(&scale, vx, sizeof(scale));
-    dequantize_row_nvfp4_blocks((const block_nvfp4 *) ((const char *) vx + sizeof(scale)), y, k);
-    for (int64_t i = 0; i < k; ++i) {
-        y[i] *= scale;
-    }
+    dequantize_row_nvfp4_blocks((const block_nvfp4 *) vx, y, k);
 }
 
 void quantize_row_f8_e4m3_ref(const float * GGML_RESTRICT x, ggml_fp8_e4m3_t * GGML_RESTRICT y, int64_t k) {
@@ -5590,15 +5565,6 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
     if (type < 0 || type >= GGML_TYPE_COUNT) {
         fprintf(stderr, "%s: invalid type %d\n", __func__, type);
         return false;
-    }
-
-    if (type == GGML_TYPE_NVFP4) {
-        if (nbytes < sizeof(float) + sizeof(block_nvfp4) || nbytes % sizeof(float) != 0) {
-            return false;
-        }
-        float scale;
-        memcpy(&scale, data, sizeof(scale));
-        return isfinite(scale) && scale > 0.0f;
     }
 
     if (nbytes % ggml_type_size(type) != 0) {

@@ -390,6 +390,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_kimi_k3(params);
         case LLM_ARCH_KIMI_K31:
             return new llama_model_kimi_k31(params);
+        case LLM_ARCH_RAON1:
+            return new llama_model_raon1(params);
         case LLM_ARCH_GLM5_NEXT:
             return new llama_model_glm5_next(params);
         case LLM_ARCH_STEP35:
@@ -1161,6 +1163,7 @@ const char * llm_type_name(llm_type type) {
         case LLM_TYPE_21B_A3B:       return "21B.A3B";
         case LLM_TYPE_24B_A2B:       return "24B.A2B";
         case LLM_TYPE_26B_A4B:       return "26B.A4B";
+        case LLM_TYPE_29B_A4B:       return "29B.A4B";
         case LLM_TYPE_30B_A3B:       return "30B.A3B";
         case LLM_TYPE_31B_A3_5B:     return "31B.A3.5B";
         case LLM_TYPE_32B_A9B:       return "32B.A9B";
@@ -2066,6 +2069,35 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
+    // map each weight to its "<name>.scale" tensor: shape {1} for a 2D weight, {n_expert} for a 3D weight
+    {
+        auto ends_with = [](const std::string & str, const std::string & suffix) {
+            return str.size() >= suffix.size() && str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+        };
+        std::unordered_map<std::string, ggml_tensor *> weights;
+        for (const auto & [name, cur] : tensors_by_name) {
+            if (ends_with(name, ".weight")) {
+                weights.emplace(name.substr(0, name.size() - 7), cur);
+            }
+        }
+        for (const auto & [name, s] : tensors_by_name) {
+            if (!ends_with(name, ".scale")) {
+                continue;
+            }
+            const auto it = weights.find(name.substr(0, name.size() - 6));
+            if (it == weights.end()) {
+                continue;
+            }
+            ggml_tensor * w = it->second;
+            const bool ok = w->ne[3] == 1 && ggml_nelements(s) == w->ne[2] && s->ne[0] == w->ne[2];
+            if (ok) {
+                w_scales.emplace(w, s);
+            } else {
+                LLAMA_LOG_DEBUG("%s: '%s' is not a weight scale for '%s', skipping\n", __func__, name.c_str(), w->name);
+            }
+        }
+    }
+
     // per-tensor activation precision policy
     prec_policy.load(ml, *this);
 
@@ -2595,6 +2627,11 @@ llama_ftype llama_model::ftype() const {
 
 size_t llama_model::size() const {
     return pimpl->n_bytes;
+}
+
+ggml_tensor * llama_model::get_w_scale(const ggml_tensor * w) const {
+    const auto it = w_scales.find(w);
+    return it == w_scales.end() ? nullptr : it->second;
 }
 
 size_t llama_model::n_tensors() const {
@@ -3689,6 +3726,39 @@ int32_t llama_model_n_embd(const llama_model * model) {
     return model->hparams.n_embd;
 }
 
+bool llama_model_reasoning_effort_alpha(const llama_model * model, const char * effort, float * alpha) {
+    const auto & hp = model->hparams;
+    if (!hp.effort_steering) {
+        return false;
+    }
+    if (effort == nullptr) {
+        if (alpha) {
+            *alpha = hp.effort_default >= 0 ? hp.effort_alpha[hp.effort_default] : 0.0f;
+        }
+        return true;
+    }
+    for (uint32_t i = 0; i < hp.n_effort; ++i) {
+        if (std::strcmp(effort, hp.effort_name[i].data()) == 0) {
+            if (alpha) {
+                *alpha = hp.effort_alpha[i];
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+int32_t llama_model_reasoning_effort_count(const llama_model * model) {
+    return model->hparams.effort_steering ? (int32_t) model->hparams.n_effort : 0;
+}
+
+const char * llama_model_reasoning_effort_name(const llama_model * model, int32_t i) {
+    if (i < 0 || i >= llama_model_reasoning_effort_count(model)) {
+        return nullptr;
+    }
+    return model->hparams.effort_name[i].data();
+}
+
 int32_t llama_model_n_embd_inp(const llama_model * model) {
     return model->hparams.n_embd_inp();
 }
@@ -3723,6 +3793,14 @@ llama_dflash_variant llama_model_dflash_variant(const llama_model * model) {
 
 int32_t llama_model_dflash_selector_top_k(const llama_model * model) {
     return model->hparams.dflash_selector_top_k;
+}
+
+int32_t llama_model_n_embd_inp_enc(const llama_model * model) {
+    return model->hparams.n_embd_inp_enc();
+}
+
+int32_t llama_model_n_embd_layer_inp(const llama_model * model) {
+    return model->hparams.n_embd_layer_inp();
 }
 
 int32_t llama_model_n_head(const llama_model * model) {
@@ -3790,6 +3868,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_KIMI_LINEAR:
         case LLM_ARCH_KIMI_K3:
         case LLM_ARCH_KIMI_K31:
+        case LLM_ARCH_RAON1:
         case LLM_ARCH_GLM5_NEXT:
         case LLM_ARCH_STARCODER:
         case LLM_ARCH_INKLING2:

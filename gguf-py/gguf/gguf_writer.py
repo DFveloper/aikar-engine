@@ -367,11 +367,6 @@ class GGUFWriter:
             if tensor_dtype == np.uint8:
                 tensor_shape = quant_shape_from_byte_shape(tensor_shape, raw_dtype)
 
-        if dtype == GGMLQuantizationType.NVFP4:
-            version = self.kv_data[0].get(Keys.General.QUANTIZATION_VERSION)
-            if version is None or version.value < 3:
-                self.add_quantization_version(3)
-
         # make sure there is at least one tensor before splitting
         if len(self.tensors[-1]) > 0:
             if (  # split when over tensor limit
@@ -1058,6 +1053,9 @@ class GGUFWriter:
     def add_layer_norm_rms_eps(self, value: float) -> None:
         self.add_float32(Keys.Attention.LAYERNORM_RMS_EPS.format(arch=self.arch), value)
 
+    def add_latent_norm_rms_eps(self, value: float) -> None:
+        self.add_float32(Keys.Attention.LATENT_NORM_RMS_EPS.format(arch=self.arch), value)
+
     def add_group_norm_eps(self, value: float) -> None:
         self.add_float32(Keys.Attention.GROUPNORM_EPS.format(arch=self.arch), value)
 
@@ -1175,6 +1173,18 @@ class GGUFWriter:
 
     def add_hyper_connection_magnitude(self, value: float) -> None:
         self.add_float32(Keys.HyperConnection.MAGNITUDE.format(arch=self.arch), value)
+
+    def add_reasoning_effort_names(self, values: Sequence[str]) -> None:
+        self.add_array(Keys.ReasoningEffort.NAMES.format(arch=self.arch), list(values))
+
+    def add_reasoning_effort_default(self, value: str) -> None:
+        self.add_string(Keys.ReasoningEffort.DEFAULT.format(arch=self.arch), value)
+
+    def add_reasoning_effort_alpha(self, values: Sequence[float]) -> None:
+        self.add_array(Keys.ReasoningEffort.ALPHA.format(arch=self.arch), [float(v) for v in values])
+
+    def add_reasoning_effort_layers(self, values: Sequence[int]) -> None:
+        self.add_array(Keys.ReasoningEffort.LAYERS.format(arch=self.arch), [int(v) for v in values])
 
     def add_hyper_connection_low_rank(self, value: int) -> None:
         self.add_uint32(Keys.HyperConnection.LOW_RANK.format(arch=self.arch), value)

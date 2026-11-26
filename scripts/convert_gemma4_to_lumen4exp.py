@@ -37,7 +37,8 @@ def convert(source, output, shared_layers=19, context_length=1048576):
     if not any(not pattern[i] for i in range(count - shared_layers)):
         raise ValueError("sharing requires an independent global layer")
     version = reader.fields.get("general.quantization_version")
-    legacy_nvfp4 = version is None or version.contents() < 3
+    if version is not None and version.contents() >= 3 and any(t.tensor_type == gguf.GGMLQuantizationType.NVFP4 for t in reader.tensors):
+        raise ValueError("nonstandard row-scaled NVFP4 must be repacked from the original checkpoint")
     names = {tensor.name for tensor in reader.tensors}
     for i in range(count):
         if i != 23:
@@ -71,8 +72,6 @@ def convert(source, output, shared_layers=19, context_length=1048576):
         writer.add_bool("lumen4exp.rope.scaling.finetuned", False)
         for tensor in reader.tensors:
             nbytes = tensor.n_bytes
-            if legacy_nvfp4 and tensor.tensor_type == gguf.GGMLQuantizationType.NVFP4:
-                nbytes += 4 * (tensor.n_elements // int(tensor.shape[0]))
             writer.add_tensor_info(tensor.name, list(reversed(tensor.shape.tolist())),
                                    np.dtype(np.float32), nbytes, raw_dtype=tensor.tensor_type)
         writer.write_header_to_file()
@@ -80,9 +79,6 @@ def convert(source, output, shared_layers=19, context_length=1048576):
         writer.write_ti_data_to_file()
         for tensor in reader.tensors:
             data = tensor.data
-            if legacy_nvfp4 and tensor.tensor_type == gguf.GGMLQuantizationType.NVFP4:
-                header = np.ones((*data.shape[:-1], 1), dtype=np.float32).view(np.uint8)
-                data = np.concatenate((header, data), axis=-1)
             writer.write_tensor_data(data)
         writer.close()
         os.link(temporary, output)

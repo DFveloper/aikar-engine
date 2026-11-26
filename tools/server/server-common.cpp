@@ -1643,6 +1643,7 @@ json oaicompat_chat_params_parse(
         auto reasoning_effort = json_value(body, "reasoning_effort", std::string(""));
         if (reasoning_effort == "none") {
             inputs.enable_thinking = false;
+            inputs.chat_template_kwargs["enable_thinking"] = "false";
             inputs.chat_template_kwargs.erase("reasoning_effort");
         } else if (!reasoning_effort.empty()) {
             const auto rejected = caps.at("reasoning_effort_rejected").get<std::vector<std::string>>();
@@ -1651,6 +1652,15 @@ json oaicompat_chat_params_parse(
                 throw std::invalid_argument("reasoning_effort \"" + reasoning_effort + "\" is not supported by the chat template, supported levels: " + string_join(levels, ", "));
             }
             inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
+        }
+    }
+    // the effort the template sees (or "none") also selects the model's reasoning effort steering (server-context.cpp)
+    {
+        auto it = inputs.chat_template_kwargs.find("reasoning_effort");
+        if (it != inputs.chat_template_kwargs.end()) {
+            llama_params["reasoning_effort"] = json::parse(it->second);
+        } else {
+            llama_params["reasoning_effort"] = json_value(body, "reasoning_effort", std::string("")) == "none" ? json("none") : json();
         }
     }
 

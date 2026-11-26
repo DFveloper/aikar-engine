@@ -17,6 +17,7 @@
 #include "common.h"
 #include "fit.h"
 #include "llama.h"
+#include "src/llama-ext.h"
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -411,8 +412,8 @@ struct server_slot {
         return true;
     }
 
-    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id);
+    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new, float effort_alpha) {
+        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, effort_alpha);
         if (!res) {
             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
         }
@@ -627,7 +628,7 @@ struct server_slot {
     int get_n_draft_max() const {
         GGML_ASSERT(task);
 
-        if (!can_speculate()) {
+        if (!can_speculate() || task->params.spec_disable) {
             return 0;
         }
 
@@ -2006,7 +2007,7 @@ private:
 
         slot.prompt_save(*prompt_cache);
 
-        if (!slot.prompt_load(*prompt_cache, task.tokens, get_task_lora(task))) {
+        if (!slot.prompt_load(*prompt_cache, task.tokens, get_task_lora(task), task.params.effort_alpha)) {
             slot.prompt_clear();
         }
 
@@ -2066,6 +2067,12 @@ private:
     }
 
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
+        if (slot.prompt.effort_alpha != task.params.effort_alpha) {
+            slot.prompt.clear();
+            slot.prompt.effort_alpha = task.params.effort_alpha;
+        }
+        llama_set_reasoning_effort_alpha(ctx_tgt, slot.id, task.params.effort_alpha);
+
         auto task_loras = get_task_lora(task);
 
         // the state can come from the prompt cache, so it is compared with its own lora config, not with the one of the last task
@@ -3823,6 +3830,14 @@ private:
             llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
         }
 
+        // Keep draft state current, but a single generated token with no speculative work cannot be rejected.
+        llama_set_skip_recurrent_rollback(ctx_tgt, spec && batch.size() == 1 &&
+                batch.slot_batched->state == SLOT_STATE_GENERATING &&
+                std::all_of(slots.begin(), slots.end(), [](const server_slot & slot) {
+                    return !slot.is_processing() ||
+                            (slot.task && slot.task->params.spec_disable && slot.spec_draft.empty());
+                }));
+
         int32_t off_next = 0;
         int32_t n_batch = llama_n_batch(ctx_tgt);
         for (int32_t off = 0; off < batch.size(); off = off_next) {
@@ -3862,6 +3877,7 @@ private:
                 break; // stop any further processing
             }
         }
+        llama_set_skip_recurrent_rollback(ctx_tgt, false);
     }
 
     // realtime conversations (SERVER_TASK_TYPE_REALTIME) drive their own decode loop, see server_realtime_slot
@@ -5733,6 +5749,25 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             inputs = tokenize_input_prompts(ctx_server.vocab, ctx_server.mctx, prompt, true, true, ctx_server.init_opt);
         }
 
+        // reasoning effort steering: the model's efforts select their alpha, requests without one use the model's
+        // default effort, "none" (thinking off) uses its own alpha if the model defines it and 0 otherwise;
+        // other efforts are refused
+        float effort_alpha = 0.0f;
+        if (ctx_server.model_tgt && llama_model_reasoning_effort_count(ctx_server.model_tgt) > 0) {
+            const llama_model * model = ctx_server.model_tgt;
+            const json effort = json_value(data, "reasoning_effort", json());
+            const std::string name = effort.is_string() ? effort.get<std::string>() : "";
+            const bool known = effort.is_null() ? llama_model_reasoning_effort_alpha(model, nullptr, &effort_alpha)
+                                                : effort.is_string() && llama_model_reasoning_effort_alpha(model, name.c_str(), &effort_alpha);
+            if (!known && name != "none") {
+                std::string names;
+                for (int32_t i = 0; i < llama_model_reasoning_effort_count(model); ++i) {
+                    names += std::string(i ? ", " : "") + llama_model_reasoning_effort_name(model, i);
+                }
+                throw std::invalid_argument("reasoning_effort must be one of none, " + names + "; got " + effort.dump());
+            }
+        }
+
         // tasks.reserve(inputs.size()); // TODO: this is inaccurate due to child tasks
 
         for (size_t i = 0; i < inputs.size(); i++) {
@@ -5747,6 +5782,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     meta->logit_bias_eog,
                     data);
 
+            task.params.effort_alpha = effort_alpha;
             task.apply_chat_session(chat_session);
 
             task.id_slot = json_value(data, "id_slot", -1);

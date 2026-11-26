@@ -524,8 +524,8 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
     std::vector<llama_sampler *> backend_chains;
 
     int32_t n_embd_dec = 0;       // draft hidden size
-    int32_t n_embd_enc = 0;       // target_layer_ids_n * target_hidden_size
-    int32_t n_embd_tgt = 0;       // target model hidden size
+    int32_t n_embd_enc = 0;       // target_layer_ids_n * n_embd_tgt
+    int32_t n_embd_tgt = 0;       // per-token width of one extracted target layer
     int32_t n_layer_tgt = 0;      // target model layer count
 
     const int32_t * target_layer_ids   = nullptr; // model_dft's extract layer indices
@@ -565,10 +565,22 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
                                      std::to_string(target_layer_ids_n) + ")");
         }
 
-        n_embd_tgt = llama_model_n_embd(model_tgt);
+        n_embd_tgt = llama_model_n_embd_layer_inp(model_tgt);
         n_embd_dec = llama_model_n_embd(model_dft);
         n_embd_enc = (int32_t) target_layer_ids_n * n_embd_tgt;
+        if (n_embd_enc != llama_model_n_embd_inp_enc(model_dft)) {
+            throw std::runtime_error("EAGLE3 draft expects " + std::to_string(llama_model_n_embd_inp_enc(model_dft)) +
+                    " target features per token, but the target exports " + std::to_string(target_layer_ids_n) + " x " +
+                    std::to_string(n_embd_tgt) + " (incompatible draft/target pair)");
+        }
         n_layer_tgt = llama_model_n_layer(model_tgt);
+        for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
+            // a tap past the last layer reads the nextn embeddings, which are n_embd_out wide
+            if (target_layer_ids[k] >= n_layer_tgt && llama_model_n_embd_out(model_tgt) != n_embd_tgt) {
+                throw std::runtime_error("EAGLE3: the target's nextn embeddings are " + std::to_string(llama_model_n_embd_out(model_tgt)) +
+                        " wide, but its layer inputs are " + std::to_string(n_embd_tgt) + " (incompatible draft/target pair)");
+            }
+        }
 
         batch     = common_batch(ctx_dft);
         batch_enc = common_batch(ctx_dft);
@@ -995,8 +1007,8 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     std::vector<llama_sampler *> backend_chains;
 
     int32_t n_embd_dec = 0;  // draft hidden size
-    int32_t n_embd_enc = 0;  // target_layer_ids_n * target_hidden_size
-    int32_t n_embd_tgt = 0;  // target model hidden size
+    int32_t n_embd_enc = 0;  // target_layer_ids_n * n_embd_tgt
+    int32_t n_embd_tgt = 0;  // per-token width of one extracted target layer
 
     int32_t     block_size    = 0;
     llama_token mask_token_id = 0;
@@ -1047,9 +1059,14 @@ protected:
         target_layer_ids_n = llama_model_target_layer_ids_n(model_dft);
         GGML_ASSERT(target_layer_ids_n > 0 && "DFlash model has no target_layer_ids");
 
-        n_embd_tgt    = llama_model_n_embd(model_tgt);
+        n_embd_tgt    = llama_model_n_embd_layer_inp(model_tgt);
         n_embd_dec    = llama_model_n_embd(model_dft);
         n_embd_enc    = (int32_t) target_layer_ids_n * n_embd_tgt;
+        if (n_embd_enc != llama_model_n_embd_inp_enc(model_dft)) {
+            throw std::runtime_error("DFlash draft expects " + std::to_string(llama_model_n_embd_inp_enc(model_dft)) +
+                    " target features per token, but the target exports " + std::to_string(target_layer_ids_n) + " x " +
+                    std::to_string(n_embd_tgt) + " (incompatible draft/target pair)");
+        }
 
         // read the trained block size from the dflash.block_size metadata key
         block_size = 16;

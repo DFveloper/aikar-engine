@@ -413,6 +413,14 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
         quantize &= name.find("attn_v_b.weight")         == std::string::npos;
     }
 
+    if (arch == LLM_ARCH_RAON1) {
+        quantize &= name.find("hc_")             == std::string::npos;
+        quantize &= name.find("ssm_f_a.weight")  == std::string::npos;
+        quantize &= name.find("ssm_f_b.weight")  == std::string::npos;
+        quantize &= name.find("ssm_beta.weight") == std::string::npos;
+        quantize &= name.find("ssm_rda.weight")  == std::string::npos;
+    }
+
     // xing4_0: do not quantize the MHC hyper-connection gate matrices
     // (the 1D hc_*_base / hc_*_scale tensors are already excluded by the n_dims < 2 rule)
     if (arch == LLM_ARCH_XING4_0) {
@@ -521,7 +529,11 @@ static ggml_type tensor_type_fallback(quantize_state_impl & qs, const ggml_tenso
     return return_type;
 }
 
-// internal standard logic for selecting the target tensor type based on tensor category, ftype, and model arch
+static double bits_per_weight(ggml_type t) {
+    return 8.0 * ggml_type_size(t) / ggml_blck_size(t);
+}
+
+// select the target tensor type based on tensor category, ftype, and model arch
 static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type new_type, const ggml_tensor * tensor, llama_ftype ftype, tensor_category category) {
     const std::string name = ggml_get_name(tensor);
 
@@ -562,6 +574,15 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type 
             default:
                 return GGML_TYPE_Q8_0;
         }
+    }
+
+    // raon1: at Q6_K and Q8_0, where the floors below do not apply, keep the MLA latent projections at source precision:
+    // quantizing them costs +5.8% mean KL in Q8_0 for 44 MB. --pure and --tensor-type bypass this, as for the floors
+    if (arch == LLM_ARCH_RAON1 && (ftype == LLAMA_FTYPE_MOSTLY_Q6_K || ftype == LLAMA_FTYPE_MOSTLY_Q8_0) && (
+        name.find("attn_kv_a_mqa.weight") != std::string::npos ||
+        name.find("attn_k_b.weight")      != std::string::npos ||
+        name.find("attn_v_b.weight")      != std::string::npos)) {
+        return tensor->type;
     }
 
     // bumping to q8_0 is preferred since these tensors are not really big
@@ -795,6 +816,34 @@ static ggml_type llama_tensor_get_type_impl(quantize_state_impl & qs, ggml_type 
             new_type = GGML_TYPE_IQ3_XXS;
         }
         ++qs.i_ffn_up;
+    }
+
+    // raon1: the dense attention projections and the shared expert carry most of the low-bit loss, attn_output and attn_gate most of all
+    // only raise to a floor, after the counters above are updated, so the rest of the mixture does not change
+    if (arch == LLM_ARCH_RAON1 && ggml_is_quantized(new_type)) {
+        const bool k_4_5 = ftype == LLAMA_FTYPE_MOSTLY_Q4_K_S || ftype == LLAMA_FTYPE_MOSTLY_Q4_K_M ||
+                           ftype == LLAMA_FTYPE_MOSTLY_Q5_K_S || ftype == LLAMA_FTYPE_MOSTLY_Q5_K_M;
+        // IQ4_XS/NL and the 1-3 bit K and IQ mixtures (not Q2_0, TQ1_0, TQ2_0 or Q1_0)
+        const bool low   = ftype == LLAMA_FTYPE_MOSTLY_IQ4_XS  || ftype == LLAMA_FTYPE_MOSTLY_IQ4_NL ||
+                           ftype == LLAMA_FTYPE_MOSTLY_Q3_K_S  || ftype == LLAMA_FTYPE_MOSTLY_Q3_K_M || ftype == LLAMA_FTYPE_MOSTLY_Q3_K_L ||
+                           ftype == LLAMA_FTYPE_MOSTLY_IQ3_XXS || ftype == LLAMA_FTYPE_MOSTLY_IQ3_XS || ftype == LLAMA_FTYPE_MOSTLY_IQ3_S  ||
+                           ftype == LLAMA_FTYPE_MOSTLY_IQ3_M   || ftype == LLAMA_FTYPE_MOSTLY_Q2_K   || ftype == LLAMA_FTYPE_MOSTLY_Q2_K_S ||
+                           ftype == LLAMA_FTYPE_MOSTLY_IQ2_XXS || ftype == LLAMA_FTYPE_MOSTLY_IQ2_XS || ftype == LLAMA_FTYPE_MOSTLY_IQ2_S  ||
+                           ftype == LLAMA_FTYPE_MOSTLY_IQ2_M   || ftype == LLAMA_FTYPE_MOSTLY_IQ1_S  || ftype == LLAMA_FTYPE_MOSTLY_IQ1_M;
+        ggml_type floor_type = GGML_TYPE_COUNT;
+        if (category == tensor_category::ATTENTION_OUTPUT || category == tensor_category::ATTENTION_GATE) {
+            floor_type = k_4_5 ? GGML_TYPE_Q8_0 : low ? GGML_TYPE_Q6_K : GGML_TYPE_COUNT;
+        } else if (name.find("attn_q_a.weight") != std::string::npos || name.find("attn_q_b.weight")      != std::string::npos ||
+                   name.find("attn_k_b.weight") != std::string::npos || name.find("attn_kv_a_mqa.weight") != std::string::npos ||
+                   name.find("attn_v_b.weight") != std::string::npos || name.find("_shexp.weight")        != std::string::npos) {
+            floor_type = k_4_5 || low ? GGML_TYPE_Q6_K : GGML_TYPE_COUNT;
+        } else if (category == tensor_category::ATTENTION_Q || category == tensor_category::ATTENTION_K ||
+                   category == tensor_category::ATTENTION_V || name.find("ssm_g.weight") != std::string::npos) {
+            floor_type = k_4_5 ? GGML_TYPE_Q6_K : GGML_TYPE_COUNT;
+        }
+        if (floor_type != GGML_TYPE_COUNT && bits_per_weight(new_type) < bits_per_weight(floor_type)) {
+            new_type = floor_type;
+        }
     }
 
     return new_type;

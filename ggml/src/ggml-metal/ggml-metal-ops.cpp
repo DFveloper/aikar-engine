@@ -1,3 +1,4 @@
+#include <vector>
 #include "ggml-metal-ops.h"
 
 #include "ggml.h"
@@ -238,6 +239,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
             if (fusion) {
                 // fused kernels write to the last node of the group, not necessarily to the first node's dst
                 is_concurrent = ggml_mem_ranges_check(ctx->mem_ranges, ctx->node(idx + n_fuse - 1));
+                // the RAON mHC fused kernels read tensors (e.g. the mixraw mat-vec result) that belong to no checked node: always barrier
+                if (ggml_metal_fusion_get_id(fusion) >= GGML_METAL_FUSION_RAON_HC_A && ggml_metal_fusion_get_id(fusion) <= GGML_METAL_FUSION_RAON_COMB) {
+                    is_concurrent = false;
+                }
             }
         }
 
@@ -283,6 +288,17 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
         }
     }
 
+    bool raon_hc_done = false;
+    if (ctx->use_fusion() && (node->op == GGML_OP_SQR || node->op == GGML_OP_MUL || node->op == GGML_OP_DIV || node->op == GGML_OP_ADD || node->op == GGML_OP_UNARY || node->op == GGML_OP_SCALE || node->op == GGML_OP_MUL_MAT)) {
+        int n = 1;
+        const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+        if (fusion && ggml_metal_fusion_get_id(fusion) >= GGML_METAL_FUSION_RAON_HC_A && ggml_metal_fusion_get_id(fusion) <= GGML_METAL_FUSION_RAON_COMB) {
+            n_fuse = ggml_metal_op_raon_hc(ctx, idx, n, (int) ggml_metal_fusion_get_id(fusion));
+            raon_hc_done = true;
+        }
+    }
+
+    if (!raon_hc_done)
     switch (node->op) {
         case GGML_OP_CONCAT:
             {
@@ -1886,7 +1902,13 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[1]), 2);
         ggml_metal_encoder_set_buffer(enc, bid_dst, 3);
 
-        ggml_metal_encoder_dispatch_threadgroups(enc, ne01, ne1, ne02, 1, 1, 1);
+        const bool row_kernel = ne10 == 4 && ne1 == 1;   // keep in sync with ggml_metal_library_get_pipeline_ssm_conv
+        if (row_kernel) {
+            constexpr int NTG = 128;
+            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + NTG - 1)/NTG, ne1, ne02, NTG, 1, 1);
+        } else {
+            ggml_metal_encoder_dispatch_threadgroups(enc, ne01, ne1, ne02, 1, 1, 1);
+        }
     }
 
     if (n_fuse > 1 && ggml_metal_fusion_info_debug(ctx->finfo) > 1) {
@@ -2484,6 +2506,216 @@ int ggml_metal_op_pool_1d(ggml_metal_op_t ctx, int idx) {
     return 1;
 }
 
+static int ggml_metal_op_raon_hc_a(ggml_metal_op_t ctx, int idx, int n_fuse) {
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+
+    // pattern A: nodes SQR MEAN SCALE SQRT DIV MUL ADD SIGMOID
+    GGML_ASSERT(n_fuse == 8);
+    ggml_tensor * sqr = ctx->node(idx);
+    ggml_tensor * scl = ctx->node(idx + 2);
+    ggml_tensor * dv  = ctx->node(idx + 4);
+    ggml_tensor * mul = ctx->node(idx + 5);
+    ggml_tensor * add = ctx->node(idx + 6);
+    ggml_tensor * sg  = ctx->node(idx + 7);
+
+    ggml_metal_kargs_raon_hc_a args = {
+        /*.ne00_4 =*/ (int32_t) (sqr->src[0]->ne[0] / 4),
+        /*.ne00   =*/ (int32_t)  sqr->src[0]->ne[0],
+        /*.nmix   =*/ (int32_t)  dv->ne[0],
+        /*.npre   =*/ (int32_t)  sg->ne[0],
+        /*.sc     =*/ ggml_get_op_params_f32(scl, 0),
+        /*.bi     =*/ ggml_get_op_params_f32(scl, 1),
+        /*.x_nb1  =*/ sqr->src[0]->nb[1],
+        /*.mr_nb1 =*/ dv->src[0]->nb[1],
+        /*.mx_nb1 =*/ dv->nb[1],
+        /*.pre_nb1=*/ sg->nb[1],
+    };
+    const int ntok = (int) sqr->src[0]->ne[1];
+
+    ggml_metal_pipeline_with_params pipeline = ggml_metal_library_get_pipeline(lib, "kernel_raon_hc_a_f32");
+    if (!pipeline.pipeline) {
+        pipeline = ggml_metal_library_compile_pipeline(lib, "kernel_raon_hc_a_f32", "kernel_raon_hc_a_f32", nullptr);
+    }
+
+    // same thread count as the unfused sum_rows (float4 path): sets the order of the partial sums
+    int nth = 32;
+    const int ne4 = args.ne00_4;
+    while (nth < ne4 && nth < ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)) {
+        nth *= 2;
+    }
+    nth = std::min(nth, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+    nth = std::min(nth, ne4);
+    GGML_ASSERT(nth >= 64 && nth >= args.nmix);
+
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sqr->src[0]),     1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(dv->src[0]),      2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul->src[1]),     3);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add->src[1]),     4);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(dv),              5);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sg),              6);
+
+    ggml_metal_encoder_set_threadgroup_memory_size(enc, 32*sizeof(float)*4 + 16, 0);
+
+    ggml_metal_encoder_dispatch_threadgroups(enc, ntok, 1, 1, nth, 1, 1);
+
+    return n_fuse;
+}
+
+
+static ggml_metal_pipeline_with_params ggml_metal_raon_pipeline(ggml_metal_library_t lib, const char * name) {
+    ggml_metal_pipeline_with_params p = ggml_metal_library_get_pipeline(lib, name);
+    if (!p.pipeline) {
+        p = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+    }
+    return p;
+}
+
+static int ggml_metal_op_raon_hc_bz(ggml_metal_op_t ctx, int idx, int n_fuse, bool is_z) {
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+    ggml_tensor * mul = ctx->node(idx);
+    ggml_tensor * add = ctx->node(idx + 1);
+    ggml_tensor * out = ctx->node(idx + n_fuse - 1);
+    const int ntok_bz = is_z ? (int) out->ne[2] : (int) out->ne[1];
+    ggml_metal_kargs_raon_hc_bz args = { (int32_t) (ggml_nelements(out) / ntok_bz), 0.0f, 0.0f, mul->src[0]->nb[1], is_z ? (uint64_t) (4*ggml_nelements(out)/ntok_bz) : out->nb[1] };
+    if (is_z) { args.z_nb1 = mul->src[0]->nb[1]; }
+    if (!is_z) {
+        ggml_tensor * scn = ctx->node(idx + 3);
+        args.sc = ggml_get_op_params_f32(scn, 0);
+        args.bi = ggml_get_op_params_f32(scn, 1);
+    }
+    auto pipeline = ggml_metal_raon_pipeline(lib, is_z ? "kernel_raon_hc_z_f32" : "kernel_raon_hc_b_f32");
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add->src[1]), 3);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(out),         4);
+    ggml_metal_encoder_dispatch_threadgroups(enc, ntok_bz, 1, 1, 32, 1, 1);
+    return n_fuse;
+}
+
+static int ggml_metal_op_raon_hc_c(ggml_metal_op_t ctx, int idx, int n_fuse) {
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+    GGML_ASSERT(n_fuse == 11);
+    ggml_tensor * d1  = ctx->node(idx);
+    ggml_tensor * cl  = ctx->node(idx + 3);
+    ggml_tensor * scn = ctx->node(idx + 4);
+    ggml_tensor * sb  = ctx->node(idx + 7);
+    ggml_tensor * sg  = ctx->node(idx + 8);
+    ggml_tensor * a2  = ctx->node(idx + 10);
+    ggml_metal_kargs_raon_hc_c args = {
+        ggml_get_op_params_f32(cl, 0), ggml_get_op_params_f32(cl, 1),
+        ggml_get_op_params_f32(scn, 0), ggml_get_op_params_f32(scn, 1),
+        d1->src[0]->nb[2], a2->nb[2],
+    };
+    const int ntok_c = (int) d1->ne[2];
+    auto pipeline = ggml_metal_raon_pipeline(lib, "kernel_raon_hc_c_f32");
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(d1->src[0]),  1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(d1->src[1]),  2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sb->src[1]),  3);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sg->src[0]),  4);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(a2),          5);
+    ggml_metal_encoder_dispatch_threadgroups(enc, ntok_c, 1, 1, 32, 1, 1);
+    return n_fuse;
+}
+
+static int ggml_metal_op_raon_rda(ggml_metal_op_t ctx, int idx, int n_fuse, int id) {
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+    ggml_metal_kargs_raon_rda args = { 5120, 128, 0.0f, 0.0f, 0.0f, 0.0f, 5120 };
+    args.n = (int32_t) ggml_nelements(ctx->node(idx + n_fuse - 1));
+    const char * name = nullptr;
+    ggml_tensor * bufs[5] = {};
+    int nb = 0;
+    if (id == GGML_METAL_FUSION_RAON_RDA_G) {
+        ggml_tensor * add = ctx->node(idx), * mul = ctx->node(idx + 1), * s1 = ctx->node(idx + 2), * s2 = ctx->node(idx + 4);
+        args.sc1 = ggml_get_op_params_f32(s1, 0); args.bi1 = ggml_get_op_params_f32(s1, 1);
+        args.sc2 = ggml_get_op_params_f32(s2, 0); args.bi2 = ggml_get_op_params_f32(s2, 1);
+        name = "kernel_raon_rda_g_f32";
+        bufs[0] = add->src[0]; bufs[1] = add->src[1]; bufs[2] = mul->src[1]; bufs[3] = s2; nb = 4;
+    } else if (id == GGML_METAL_FUSION_RAON_RDA_V) {
+        ggml_tensor * add = ctx->node(idx), * sub = ctx->node(idx + 3), * mul = ctx->node(idx + 5);
+        name = "kernel_raon_rda_v_f32";
+        bufs[0] = add->src[0]; bufs[1] = add->src[1]; bufs[2] = sub->src[0]; bufs[3] = mul->src[0]; bufs[4] = mul; nb = 5;
+    } else {
+        ggml_tensor * sg = ctx->node(idx), * mul = ctx->node(idx + 1), * ct = ctx->node(idx + 2);
+        name = "kernel_raon_rda_o_f32";
+        bufs[0] = sg->src[0]; bufs[1] = mul->src[0]; bufs[2] = ct; nb = 3;
+    }
+    auto pipeline = ggml_metal_raon_pipeline(lib, name);
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    for (int i = 0; i < nb; ++i) {
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(bufs[i]), 1 + i);
+    }
+    const int nth = 256;
+    ggml_metal_encoder_dispatch_threadgroups(enc, (args.n + nth - 1)/nth, 1, 1, nth, 1, 1);
+    return n_fuse;
+}
+
+static int ggml_metal_op_raon_situ(ggml_metal_op_t ctx, int idx, int n_fuse, bool two) {
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+    ggml_tensor * sc1 = ctx->node(idx);
+    ggml_tensor * sc2 = ctx->node(idx + 2);
+    ggml_tensor * out = ctx->node(idx + n_fuse - 1);
+    ggml_metal_kargs_raon_rda args = { (int32_t) ggml_nelements(out), 1, ggml_get_op_params_f32(sc1, 0), ggml_get_op_params_f32(sc1, 1), ggml_get_op_params_f32(sc2, 0), ggml_get_op_params_f32(sc2, 1) };
+    auto pipeline = ggml_metal_raon_pipeline(lib, two ? "kernel_raon_situ2_f32" : "kernel_raon_situ1_f32");
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sc1->src[0]), 1);
+    if (two) {
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(out->src[0]), 2);
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(out),         3);
+    } else {
+        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(out),         2);
+    }
+    const int nth = 256;
+    ggml_metal_encoder_dispatch_threadgroups(enc, (args.n + nth - 1)/nth, 1, 1, nth, 1, 1);
+    return n_fuse;
+}
+
+static int ggml_metal_op_raon_comb(ggml_metal_op_t ctx, int idx, int n_fuse) {
+    ggml_metal_library_t lib = ctx->lib;
+    ggml_metal_encoder_t enc = ctx->enc;
+    GGML_ASSERT(n_fuse == 3);
+    ggml_tensor * m1 = ctx->node(idx);
+    ggml_tensor * m2 = ctx->node(idx + 2);
+    ggml_metal_kargs_raon_comb args = { m1->src[0]->nb[1], m1->src[1]->nb[1], m1->src[1]->nb[2], m2->nb[2] };
+    const int ntok_comb = (int) m2->ne[2];
+    auto pipeline = ggml_metal_raon_pipeline(lib, "kernel_raon_comb_f32");
+    ggml_metal_encoder_set_pipeline(enc, pipeline);
+    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(m1->src[0]), 1);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(m1->src[1]), 2);
+    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(m2),         3);
+    ggml_metal_encoder_dispatch_threadgroups(enc, ntok_comb, 1, 1, 32, 1, 1);
+    return n_fuse;
+}
+
+int ggml_metal_op_raon_hc(ggml_metal_op_t ctx, int idx, int n_fuse, int id) {
+    switch ((ggml_metal_fusion_id) id) {
+        case GGML_METAL_FUSION_RAON_COMB: return ggml_metal_op_raon_comb(ctx, idx, n_fuse);
+        case GGML_METAL_FUSION_RAON_SITU1: return ggml_metal_op_raon_situ(ctx, idx, n_fuse, false);
+        case GGML_METAL_FUSION_RAON_SITU2: return ggml_metal_op_raon_situ(ctx, idx, n_fuse, true);
+        case GGML_METAL_FUSION_RAON_RDA_G:
+        case GGML_METAL_FUSION_RAON_RDA_V:
+        case GGML_METAL_FUSION_RAON_RDA_O: return ggml_metal_op_raon_rda(ctx, idx, n_fuse, id);
+        case GGML_METAL_FUSION_RAON_HC_A: return ggml_metal_op_raon_hc_a(ctx, idx, n_fuse);
+        case GGML_METAL_FUSION_RAON_HC_B: return ggml_metal_op_raon_hc_bz(ctx, idx, n_fuse, false);
+        case GGML_METAL_FUSION_RAON_HC_Z: return ggml_metal_op_raon_hc_bz(ctx, idx, n_fuse, true);
+        case GGML_METAL_FUSION_RAON_HC_C: return ggml_metal_op_raon_hc_c(ctx, idx, n_fuse);
+        default: GGML_ABORT("raon hc fusion id");
+    }
+}
+
 int ggml_metal_op_fwht(ggml_metal_op_t ctx, int idx) {
     ggml_tensor * op = ctx->node(idx);
 
@@ -2896,10 +3128,12 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
             /*.nb11 =*/ nb11,
             /*.nb12 =*/ nb12,
             /*.nb13 =*/ nb13,
-            /*.ne0  =*/ ne0,
+            /*.ne0  =*/ (op->type == GGML_TYPE_F16 && ggml_get_op_params_i32(op, 8) != 0) ? ne01 : ne0,   // append mode computes only src0 rows
             /*.ne1  =*/ ne1,
             /*.r2   =*/ r2,
             /*.r3   =*/ r3,
+            /*.nbd1 =*/ op->nb[1],
+            /*.nbd2 =*/ op->nb[2],
         };
 
         ggml_metal_encoder_set_pipeline(enc, pipeline);
@@ -3947,7 +4181,9 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
         ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
     } else if (!use_sparse && !ggml_metal_op_flash_attn_ext_use_vec(op)) {
         // half8x8 kernel
-        const int nqptg = OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
+        // F16 K/V with dk192/dv128 (Raon MLA expanded prefill) uses a 16-query tile (two 8-row blocks sharing each K/V tile load)
+        const bool dk192_f16 = ne00 == 192 && ne20 == 128 && (use_kv_f16 || op->src[1]->type == GGML_TYPE_F16);   // = the kernel_flash_attn_ext_f16_dk192_dv128 pipeline
+        const int nqptg = dk192_f16 ? OP_FLASH_ATTN_EXT_NQPSG_DK192 : OP_FLASH_ATTN_EXT_NQPSG; // queries per threadgroup
         const int ncpsg = OP_FLASH_ATTN_EXT_NCPSG; // cache values per simdgroup
 
         GGML_ASSERT(nqptg <= 32);
@@ -4103,6 +4339,63 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 
         ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
     } else {
+        // MMA + KV-split decode attention for the MLA latent MQA (dk576/dv512, one F16 KV head, V = K rows)
+        {
+
+            if (!use_sparse && has_mask && !has_sinks && !has_bias && !has_scap &&
+                ne00 == 576 && ne20 == 512 && op->src[1]->type == GGML_TYPE_F16 && op->src[2]->type == GGML_TYPE_F16 &&
+                op->src[1]->data == op->src[2]->data && nb21 == nb11 && nb10 == sizeof(ggml_fp16_t) &&
+                ne12 == 1 && ne02 % 8 == 0 && ne03 == 1 && ne31 >= ne01 && ne32 == 1 && ne33 == 1 && nb31 % 8 == 0 &&
+                ne11 % 64 == 0 && ne11 >= 1024 && nb01 % 16 == 0 && nb02 % 16 == 0) {
+                const int32_t nwg = 32;
+
+                GGML_ASSERT(ne01*ne02*ne03 == ne1*ne2*ne3);
+
+                ggml_metal_kargs_flash_attn_ext_mla_dec args = {
+                    /*.nb01  =*/ nb01,
+                    /*.nb02  =*/ nb02,
+                    /*.nb11  =*/ nb11,
+                    /*.nb31  =*/ nb31,
+                    /*.ne02  =*/ ne02,
+                    /*.ne11  =*/ ne11,
+                    /*.ne1   =*/ ne1,
+                    /*.ne2   =*/ ne2,
+                    /*.nwg   =*/ nwg,
+                    /*.scale =*/ scale,
+                };
+
+                auto pipeline = ggml_metal_library_get_pipeline(lib, "kernel_flash_attn_ext_mla_dec");
+                if (!pipeline.pipeline) {
+                    pipeline = ggml_metal_library_compile_pipeline(lib, "kernel_flash_attn_ext_mla_dec", "kernel_flash_attn_ext_mla_dec", nullptr);
+                }
+
+                ggml_metal_encoder_set_pipeline(enc, pipeline);
+                ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+                ggml_metal_encoder_set_buffer  (enc, bid_src0, 1);
+                ggml_metal_encoder_set_buffer  (enc, bid_k,    2);
+                ggml_metal_encoder_set_buffer  (enc, bid_src3, 3);
+                ggml_metal_encoder_set_buffer  (enc, bid_tmp,  4);
+
+                ggml_metal_encoder_set_threadgroup_memory_size(enc, 16384, 0);
+                ggml_metal_encoder_dispatch_threadgroups(enc, ne02/8, ne01, nwg, 128, 1, 1);
+
+                ggml_metal_op_concurrency_reset(ctx);
+
+                ggml_metal_kargs_flash_attn_ext_vec_reduce args0 = { (int32_t) (ne1*ne2*ne3) };
+
+                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg);
+
+                ggml_metal_encoder_set_pipeline(enc, pipeline0);
+                ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
+                ggml_metal_encoder_set_buffer  (enc, bid_tmp, 1);
+                ggml_metal_encoder_set_buffer  (enc, bid_dst, 2);
+
+                ggml_metal_encoder_dispatch_threadgroups(enc, ne1*ne2*ne3, 1, 1, 32*nwg, 1, 1);
+
+                return 1;
+            }
+        }
+
         // half4x4 kernel
         // sparse: the index lists are per query row, so a threadgroup can share KV with Q == 1 only
         auto cfg = use_sparse

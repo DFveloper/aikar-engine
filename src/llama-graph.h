@@ -222,6 +222,25 @@ public:
     const llama_rope_section_order rope_section_order = LLAMA_ROPE_SECTION_ORDER_TYXZ;
 };
 
+// reasoning effort steering: alpha of each token's sequence
+class llm_graph_input_effort : public llm_graph_input_i {
+public:
+    llm_graph_input_effort(const float * alpha_seq, bool steered) : alpha_seq(alpha_seq), steered(steered) {}
+    virtual ~llm_graph_input_effort() = default;
+
+    void set_input(const llama_ubatch * ubatch) override;
+
+    bool can_reuse(const llm_graph_params & params) override;
+
+    // whether any token of the ubatch has a non-zero alpha; without one the graph has no steering nodes
+    static bool any_steered(const float * alpha_seq, const llama_ubatch & ubatch);
+
+    ggml_tensor * alpha = nullptr; // F32 [1, n_batch], nullptr when no token of the ubatch is steered
+
+    const float * alpha_seq;
+    const bool steered;
+};
+
 // temperature tuning, used by llama4
 class llm_graph_input_attn_temp : public llm_graph_input_i {
 public:
@@ -1018,6 +1037,7 @@ struct llm_graph_params {
             cparams.embeddings              == other.cparams.embeddings              &&
             cparams.embeddings_nextn        == other.cparams.embeddings_nextn        &&
             cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
+            cparams.skip_recurrent_rollback == other.cparams.skip_recurrent_rollback &&
             cparams.causal_attn             == other.cparams.causal_attn             &&
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
@@ -1069,6 +1089,12 @@ public:
     void set_max_nodes(int64_t max_nodes);
 
     void reset();
+
+    // call right after reset(), before the graph is built: graphs with different keys get different node addresses
+    void set_graph_key(uint32_t key);
+
+    // distinct keys up to n_ubatch 2048 (key = 2*n_tokens + 1); costs GRAPH_KEY_MAX*GGML_MEM_ALIGN bytes of meta buffer
+    static constexpr uint32_t GRAPH_KEY_MAX = 4096;
 
     void set_inputs(const llama_ubatch * ubatch);
     void set_outputs(const llm_graph_params & params);
@@ -1323,6 +1349,12 @@ struct llm_graph_context {
                       int   il,
                      bool   reshape = true) const;
 
+    // situ(gate, up) = beta*tanh(gate/beta)*sigmoid(gate) * linear_beta*tanh(up/linear_beta)
+    // linear_beta <= 0 disables the transform on the up branch
+    ggml_tensor * build_situ(
+             ggml_tensor * gate,
+             ggml_tensor * up) const;
+
     ggml_tensor * build_ffn(
              ggml_tensor * cur,
              ggml_tensor * up,
@@ -1413,6 +1445,11 @@ struct llm_graph_context {
     // same, for the lightning indexer
     ggml_tensor * build_rope_indexer(ggml_tensor * cur, ggml_tensor * pos, int il) const;
     ggml_tensor * build_inp_attn_scale() const;
+
+    llm_graph_input_effort * build_inp_effort() const;
+
+    // cur + alpha[token] * steer, in F32; returns cur unchanged when no token of the ubatch is steered
+    ggml_tensor * build_effort_steer(ggml_tensor * cur, ggml_tensor * steer, llm_graph_input_effort * inp, int il) const;
     ggml_tensor * build_inp_out_ids() const;
     ggml_tensor * build_inp_mean() const;
     ggml_tensor * build_inp_cls() const;
@@ -1477,6 +1514,18 @@ struct llm_graph_context {
                     int   il) const;
 
     llm_graph_input_attn_k  * build_attn_inp_k() const;
+
+    // MLA expanded prefill path: K/V are expanded per head from the cached latent (F16-out GEMM into head-major buffers), then plain FA 192/128.
+    // q_full: [dk(192), n_head, n_tokens] un-absorbed query. Returns [dv*n_head, n_tokens] (pre-wo), or nullptr when not applicable.
+    ggml_tensor * build_attn_mla_expand(
+            llm_graph_input_attn_k * inp,
+            ggml_tensor * q_full,
+            ggml_tensor * k_cur,
+            ggml_tensor * v_cur,
+            ggml_tensor * wk_b,
+            ggml_tensor * wv_b,
+                  float   kq_scale,
+                    int   il) const;
 
     ggml_tensor * build_attn(
             llm_graph_input_attn_k * inp,
