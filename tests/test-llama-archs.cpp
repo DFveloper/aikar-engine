@@ -7,6 +7,7 @@
 #include "llama.h"
 #include "llama-cpp.h"
 #include "../src/llama-ext.h"
+#include "../src/llama-model.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -1488,6 +1489,33 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                     if (logits_cpu.empty()) {
                         model_and_ctx_cpu = get_model_and_ctx(gguf_ctx.get(), nullptr, seed, stdev, {}, LLAMA_SPLIT_MODE_LAYER, encode);
                         logits_cpu = get_logits(model_and_ctx_cpu.first.get(), model_and_ctx_cpu.second.get(), tokens, encode);
+                        if (arch == LLM_ARCH_RAON1) {
+                            auto fp8_params = llama_context_default_params();
+                            fp8_params.n_ctx = 256;
+                            fp8_params.n_batch = tokens.size();
+                            fp8_params.n_ubatch = 16;
+                            fp8_params.n_threads = fp8_params.n_threads_batch = 4;
+                            fp8_params.type_k = fp8_params.type_v = GGML_TYPE_F8_E4M3;
+                            fp8_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+                            auto fp8_model = get_model(gguf_ctx.get(), nullptr, seed, stdev, {});
+                            llama_context_ptr scaled_ctx(llama_init_from_model(fp8_model.get(), fp8_params));
+                            if (scaled_ctx) {
+                                throw std::runtime_error("Raon accepted unsupported scaled FP8 cache");
+                            }
+                            // Virtual fixtures create optional cache scales; real unscaled files omit them.
+                            for (auto & layer : fp8_model->layers) {
+                                layer.k_cache_s = nullptr;
+                                layer.v_cache_s = nullptr;
+                            }
+                            llama_context_ptr fp8_ctx(llama_init_from_model(fp8_model.get(), fp8_params));
+                            if (!fp8_ctx) {
+                                throw std::runtime_error("failed to create Raon FP8 cache context");
+                            }
+                            const auto fp8_logits = get_logits(fp8_model.get(), fp8_ctx.get(), tokens);
+                            if (!std::all_of(fp8_logits.begin(), fp8_logits.end(), [](float x) { return std::isfinite(x); })) {
+                                throw std::runtime_error("nonfinite Raon FP8 cache logits");
+                            }
+                        }
                     }
                     if (dc.split_mode != LLAMA_SPLIT_MODE_TENSOR || llama_arch_supports_sm_tensor(arch)) {
                         test_executed = true;

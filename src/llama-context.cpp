@@ -5733,7 +5733,16 @@ llama_context * llama_init_from_model(
 
     const bool fp8_cache = params.type_k == GGML_TYPE_F8_E4M3 || params.type_v == GGML_TYPE_F8_E4M3;
     // Direct cache consumers do not use the shared attention scaling helpers.
-    if (fp8_cache && (model->hparams.is_mla() ||
+    // Raon uses a single latent K/V cache. Its current path supports unscaled FP8.
+    if (fp8_cache && model->arch == LLM_ARCH_RAON1) {
+        for (const auto & layer : model->layers) {
+            if (layer.k_cache_s || layer.v_cache_s) {
+                LLAMA_LOG_ERROR("%s: scaled FP8 cache is not supported for Raon MLA\n", __func__);
+                return nullptr;
+            }
+        }
+    }
+    if (fp8_cache && ((model->hparams.is_mla() && model->arch != LLM_ARCH_RAON1) ||
             model->arch == LLM_ARCH_DEEPSEEK32 ||
             model->arch == LLM_ARCH_DEEPSEEK4 ||
             model->arch == LLM_ARCH_DEEPSEEK41 ||
