@@ -1496,6 +1496,7 @@ struct ggml_backend_cuda_context {
 };
 
 struct ggml_cuda_mm_fusion_args_host {
+    int expert_offset = -1;
     const ggml_tensor * x_bias = nullptr;
     const ggml_tensor * gate = nullptr;
     const ggml_tensor * gate_bias = nullptr;

@@ -8221,6 +8221,22 @@ struct test_argsort : public test_case {
             }
         }
     }
+struct test_scale_concat : public test_case {
+    const int64_t rows;
+
+    explicit test_scale_concat(int64_t rows) : rows(rows) {}
+
+    std::string vars() override { return VARS_TO_STR1(rows); }
+    std::string op_desc(ggml_tensor *) override { return "SCALE_CONCAT"; }
+    bool run_whole_graph() override { return true; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2816, rows);
+        auto * h = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2816, rows);
+        return ggml_concat(ctx, ggml_scale_bias(ctx, x, 0.75f, 0.125f), h, 0);
+    }
+};
+
 };
 
 // GGML_OP_TOP_K
@@ -14932,6 +14948,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, { 1100, 33000, 1, 1 }, 16));
 
     // qwen4exp QSA indexer top-k fusion (get_rows + f16 mask + top_k)
+    test_cases.emplace_back(new test_scale_concat(1));
+    test_cases.emplace_back(new test_scale_concat(7));
     test_cases.emplace_back(new test_topk_qsa(512,  2048,  1, 1, 1500));
     test_cases.emplace_back(new test_topk_qsa(512,  2048,  2, 1, 1500));
     test_cases.emplace_back(new test_topk_qsa(256,  2048,  4, 2, 2000));

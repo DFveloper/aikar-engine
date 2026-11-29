@@ -119,7 +119,7 @@ For example, append `--qat-lr-scale layer --qat-lr-tau 0.01` to the native train
 
 ## Gemma MTP assistant training
 
-`llama-finetune-qlora` and `llama-finetune-qlion` can train a Gemma 4 MTP assistant GGUF alongside the target `--model`. The target forward pass exposes its `h_nextn` tensor directly to the assistant context on the selected backend; no hidden-state copy is staged through CPU memory. Use `joint` to train the target and assistant together, or `only` to leave the target frozen and train only the assistant LoRA.
+`llama-finetune-qlora` and `llama-finetune-qlion` can train a Gemma 4 MTP assistant GGUF alongside the target `--model`. The assistant reads the target's shared KV cache and receives one `h_nextn` row per input token, including masked training positions. CUDA can fuse the input embedding scale and concatenation in both training and inference. Use `joint` to train the target and assistant together, or `only` to leave the target frozen and train only the assistant LoRA.
 
 ```bash
 ./build/bin/llama-finetune-qlion \

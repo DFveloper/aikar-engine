@@ -30,6 +30,7 @@
 #include <cassert>
 #include <cfloat>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <functional>
@@ -411,11 +412,14 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
 }
 
 llama_model * llama_model_create(llm_arch arch, const llama_model_params & params) {
+    if (params.split_mode == LLAMA_SPLIT_MODE_EXPERT && arch != LLM_ARCH_GEMMA4 && arch != LLM_ARCH_GEMMA4_ASSISTANT) {
+        throw std::runtime_error("expert split mode currently supports Gemma 4 MoE and its MTP assistant");
+    }
     llama_model * model = llama_model_mapping(arch, params);
 
     if (model != nullptr) {
         model->arch = arch;
-        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR && !llm_arch_supports_sm_tensor(arch)) {
+        if ((params.split_mode == LLAMA_SPLIT_MODE_TENSOR || params.split_mode == LLAMA_SPLIT_MODE_EXPERT) && !llm_arch_supports_sm_tensor(arch)) {
             throw std::runtime_error(std::string("LLAMA_SPLIT_MODE_TENSOR not implemented for architecture '") + llm_arch_name(arch) + "'");
         }
     }
@@ -557,7 +561,26 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     };
 
     auto get_tensor_config = [&]() -> tensor_config {
-        if (ud->model->arch == LLM_ARCH_GEMMA4 &&
+        if (ud->model->split_mode() == LLAMA_SPLIT_MODE_EXPERT) {
+            const bool expert_weight = tensor_name.find("_exps.weight") != std::string::npos;
+            if (expert_weight) {
+                if (!ggml_is_quantized(tensor->type) || tensor->ne[2] < int64_t(ud->n_devices)) {
+                    throw std::runtime_error("expert parallel requires quantized weights and at least one expert per device");
+                }
+                return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_2);
+            }
+            static const bool mirror_shared_ffn = [] {
+                const char * value = std::getenv("LLAMA_EXPERT_MIRROR_SHARED_FFN");
+                return value && std::strcmp(value, "1") == 0;
+            }();
+            if (mirror_shared_ffn && (std::regex_match(tensor_name, pattern_ffn_gate_weight) ||
+                    std::regex_match(tensor_name, pattern_ffn_up_weight) ||
+                    std::regex_match(tensor_name, pattern_ffn_down_weight))) {
+                return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+            }
+        }
+        if ((ud->model->arch == LLM_ARCH_GEMMA4 || ud->model->arch == LLM_ARCH_GEMMA4_ASSISTANT) &&
+                ud->model->split_mode() != LLAMA_SPLIT_MODE_EXPERT &&
                 (std::regex_match(tensor_name, pattern_q_weight) ||
                  std::regex_match(tensor_name, pattern_kv_weight) ||
                  std::regex_match(tensor_name, pattern_attn_out_weight) ||
@@ -700,7 +723,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
 
         // output
         if (std::regex_match(tensor_name, pattern_output_weight)) {
-            if (is_dsv4 || ud->model->arch == LLM_ARCH_GEMMA4) {
+            if (is_dsv4 || ud->model->arch == LLM_ARCH_GEMMA4 || ud->model->arch == LLM_ARCH_GEMMA4_ASSISTANT) {
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
             }
             return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1);
@@ -717,6 +740,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
 
     // if a model has fused tensors they need to be separated into "segments", see the comments on ggml_backend_meta_split_state struct
     auto get_split_segments = [&](int axis, uint32_t il) -> std::vector<std::pair<int64_t, uint32_t>> {
+        if (ud->model->split_mode() == LLAMA_SPLIT_MODE_EXPERT && tensor_name.find("_exps.weight") != std::string::npos) {
+            return {{tensor->ne[axis], 1}};
+        }
         if (is_glm5_next && std::regex_match(tensor_name, pattern_r_cache)) {
             // the conv state holds the q, k and v windows one after the other
             const int64_t conv_state_size = (hparams.ssm_d_conv - 1) * hparams.n_head(il) * hparams.n_embd_head_kda;
@@ -822,6 +848,9 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     };
 
     auto get_split_granularity = [&](int64_t blck_size, uint32_t il, const std::vector<std::pair<int64_t, uint32_t>> & segments) -> std::vector<int64_t> {
+        if (ud->model->split_mode() == LLAMA_SPLIT_MODE_EXPERT && tensor_name.find("_exps.weight") != std::string::npos) {
+            return {1};
+        }
         // for better performance it may make sense to round up blck_size to a higher power of 2 so that more efficient kernels can be used
         if (is_glm5_next && hparams.is_recr(il)) {
             // KDA, each device holds whole heads

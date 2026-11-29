@@ -2457,7 +2457,9 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
         return false;
     }
 
-    if (tensor->op == GGML_OP_MUL_MAT_ID && dst->ne[2] > get_mmvq_mmid_max_batch(src0->type, cc)) {
+    if (tensor->op == GGML_OP_MUL_MAT_ID &&
+            (dst->ne[2] > get_mmvq_mmid_max_batch(src0->type, cc) ||
+             ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0)) {
         return false;
     }
 
@@ -2712,6 +2714,7 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
     const ggml_tensor * src1 = dst->src[1];
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
 
+    if (ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) return false;
     if (src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
         return true;
     }
@@ -2754,6 +2757,17 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
             ggml_tensor output = *dst;
             output.ne[1] = dst->ne[2];
             output.ne[2] = 1;
+    if (ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) {
+        GGML_ASSERT(ggml_is_quantized(src0->type));
+        if (ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_VOLTA &&
+                src0->type == GGML_TYPE_Q4_0 && dst->ne[2] == 1 && !dst->src[4]) {
+            ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst);
+        } else {
+            ggml_cuda_mul_mat_q(ctx, src0, src1, ids, dst);
+        }
+        return;
+    }
+
             output.nb[2] = output.nb[1]*output.ne[1];
             ggml_cuda_mul_mat_vec_q4_0_moe_reduce(ctx, src0, src1, ids, dst->src[5], dst->src[4], &output, false);
         } else {
@@ -4731,8 +4745,22 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     if (node->op == GGML_OP_MUL && i + 1 < cgraph->n_nodes) {
         ggml_tensor * reduce = cgraph->nodes[i + 1];
         const ggml_op ops[] = { GGML_OP_MUL, GGML_OP_REPEAT_BACK };
+    static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
         const int outputs[] = { i + 1 };
         if (ggml_can_fuse_subgraph(cgraph, i, 2, ops, outputs, 1) &&
+    if (node->op == GGML_OP_SCALE && i + 1 < cgraph->n_nodes) {
+        ggml_tensor * concat = cgraph->nodes[i + 1];
+        const ggml_op ops[] = { GGML_OP_SCALE, GGML_OP_CONCAT };
+        const int outputs[] = { i + 1 };
+        if (concat->op == GGML_OP_CONCAT && concat->src[0] == node && ggml_get_op_params_i32(concat, 0) == 0 &&
+                concat->type == GGML_TYPE_F32 && ggml_is_matrix(concat) && ggml_is_contiguous(concat) &&
+                ggml_is_contiguous(node->src[0]) && ggml_is_contiguous(concat->src[1]) &&
+                ggml_can_fuse_subgraph(cgraph, i, 2, ops, outputs, 1) &&
+                ggml_cuda_check_fusion_memory_ranges(cgraph, i, 2, outputs, 1)) {
+            ggml_cuda_op_scale_concat(*cuda_ctx, node, concat);
+            return 1;
+        }
+    }
                 ggml_cuda_should_fuse_mul_repeat_back(node, reduce) &&
                 ggml_cuda_check_fusion_memory_ranges(cgraph, i, 2, outputs, 1)) {
             ggml_cuda_op_mul_repeat_back(*cuda_ctx, node, reduce);
@@ -5021,7 +5049,7 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         return bias_node->src[1];
     };
 
-    // Fuse the packed Gemma 4 expert gate/up MMVQ with GEGLU on Volta.
+    // Fuse packed expert gate/up with GEGLU.
     {
         constexpr int n_ops = 4;
         const ggml_op ops[n_ops] = {
@@ -5054,9 +5082,13 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 !ggml_get_op_params_i32(glu, 1);
 
             if (!disable_volta_fusion && cc == GGML_CUDA_CC_VOLTA && mm->src[0]->type == GGML_TYPE_Q4_0 &&
-                    sources_ok && layout_ok && op_ok && ggml_cuda_should_fuse_mul_mat_vec_q(mm)) {
+                    sources_ok && layout_ok && op_ok && padding_ok &&
+                    (ggml_cuda_should_fuse_mul_mat_vec_q(mm) || mm->ne[2] > 4 ||
+                     ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0)) {
                 const ggml_tensor * packed = mm->src[0];
                 const int64_t n_ff = packed->ne[1] / 2;
+            const bool padding_ok = ggml_backend_buffer_get_usage(mm->src[0]->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS ||
+                mm->src[0]->ne[0] % MATRIX_ROW_PADDING == 0;
 
                 ggml_tensor gate;
                 ggml_tensor up;
@@ -5074,10 +5106,16 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 fusion_data.gate   = &gate;
                 fusion_data.glu_op = GGML_GLU_OP_GEGLU;
 
-                ggml_cuda_mul_mat_vec_q(*cuda_ctx, &up, mm->src[1], mm->src[2], glu, &fusion_data);
+                if (mm->ne[2] > (fusion_data.expert_offset >= 0 ? 1 : 4)) {
+                    ggml_cuda_mul_mat_q(*cuda_ctx, &up, mm->src[1], mm->src[2], glu, &fusion_data);
+                } else {
+                    ggml_cuda_mul_mat_vec_q(*cuda_ctx, &up, mm->src[1], mm->src[2], glu, &fusion_data);
+                }
                 return n_ops - 1;
             }
         }
+                fusion_data.prec_src1 = ggml_prec_get_src(mm, 1);
+                fusion_data.expert_offset = ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1;
     }
 
     // Fuse the Gemma 4 down MMVQ, QAT scale, router weight, and expert reduction on Volta.
@@ -5141,10 +5179,11 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 scale_get_rows->src[0] == scale_repeat &&
                 scale_get_rows->src[1] == mm->src[2];
             const bool shape_ok =
-                mm->ne[1] == n_expert_used && mm->ne[2] >= 1 && mm->ne[2] <= 4 &&
+                mm->ne[1] == n_expert_used && mm->ne[2] >= 1 &&
                 mm->src[1]->ne[1] == n_expert_used && mm->src[1]->ne[2] == mm->ne[2] &&
                 mm->src[2]->ne[0] == n_expert_used && mm->src[2]->ne[1] == mm->ne[2] &&
-                ggml_nelements(expert_scale) == mm->src[0]->ne[2] &&
+                ggml_nelements(expert_scale) >= mm->src[0]->ne[2] +
+                    std::max(0, ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1) &&
                 ggml_nelements(expert_weights) == n_expert_used*mm->ne[2] &&
                 dst->ne[0] == mm->ne[0] && dst->ne[1] == mm->ne[2];
             const bool type_ok =
@@ -5160,9 +5199,25 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
             if (!disable_volta_fusion && cc == GGML_CUDA_CC_VOLTA && scale_mul_ok && weight_mul_ok &&
                     scale_graph_ok && views_ok && adds_ok && shape_ok && type_ok &&
-                    ggml_cuda_should_fuse_mul_mat_vec_q(mm)) {
-                ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
-                    *cuda_ctx, mm->src[0], mm->src[1], mm->src[2], expert_scale, expert_weights, dst, !memory_ok);
+                    (small || (mm->ne[2] > 4 && memory_ok && fuse_moe_reduction))) {
+                if (small) {
+                    ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
+                        *cuda_ctx, mm->src[0], mm->src[1], mm->src[2], expert_scale, expert_weights, dst, !memory_ok, std::max(0, expert_offset));
+                } else {
+                    ggml_tensor reduced = *dst;
+                    reduced.op = GGML_OP_MUL_MAT_ID;
+                    reduced.ne[1] = 1;
+                    reduced.ne[2] = mm->ne[2];
+                    reduced.nb[2] = reduced.nb[1];
+                    reduced.nb[3] = reduced.nb[2]*reduced.ne[2];
+                    memcpy(reduced.op_params, mm->op_params, sizeof(reduced.op_params));
+                    reduced.src[4] = const_cast<ggml_tensor *>(expert_weights);
+                    reduced.src[5] = const_cast<ggml_tensor *>(expert_scale);
+                    ggml_cuda_mul_mat_q(*cuda_ctx, mm->src[0], mm->src[1], mm->src[2], &reduced);
+                }
+            const int expert_offset = ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1;
+            const bool small = mm->ne[2] <= 4 &&
+                (expert_offset >= 0 || ggml_cuda_should_fuse_mul_mat_vec_q(mm));
                 return n_ops - 1;
             }
         }

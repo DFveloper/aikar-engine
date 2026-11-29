@@ -18,7 +18,7 @@ void ggml_cuda_mul_mat_vec_q(ggml_backend_cuda_context & ctx,
 void ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
     ggml_backend_cuda_context & ctx,
     const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids,
-    const ggml_tensor * expert_scale, const ggml_tensor * expert_weights, ggml_tensor * dst, bool use_dst_tmp);
+    const ggml_tensor * expert_scale, const ggml_tensor * expert_weights, ggml_tensor * dst, bool use_dst_tmp, int expert_offset = 0);
 
 void ggml_cuda_op_mul_mat_vec_q(
     ggml_backend_cuda_context & ctx,

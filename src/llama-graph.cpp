@@ -4541,7 +4541,7 @@ static ggml_tensor * build_attn_iswa_impl(
         k = ggml_reshape_4d(ctx0, k, k->ne[0], k->ne[1], k->ne[2]/gctx.ubatch.n_seqs, gctx.ubatch.n_seqs);
         v = ggml_reshape_4d(ctx0, v, v->ne[0], v->ne[1], v->ne[2]/gctx.ubatch.n_seqs, gctx.ubatch.n_seqs);
     }
-    if (gctx.training && !use_kv_cur) {
+    if (gctx.training && !use_kv_cur && gctx.model.arch != LLM_ARCH_GEMMA4_ASSISTANT) {
         k = gctx.build_training_cache_view(k);
         v = gctx.build_training_cache_view(v);
     }

@@ -3157,6 +3157,11 @@ common_speculative_init_result::common_speculative_init_result(
 
         pimpl->model.reset(model_dft);
 
+        if (spec_mtp && mparams.split_mode == LLAMA_SPLIT_MODE_EXPERT && params.speculative.draft.n_ubatch == 0) {
+            // A shared-KV assistant decodes at most one row per sequence each step.
+            cparams.n_ubatch = std::min(cparams.n_ubatch, std::max(32u, cparams.n_seq_max));
+        }
+
         llama_context * ctx_dft = llama_init_from_model(model_dft, cparams);
         if (ctx_dft == nullptr) {
             LOG_ERR("%s: failed to create MTP context\n", __func__);

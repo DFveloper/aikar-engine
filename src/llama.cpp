@@ -191,10 +191,18 @@ static void llama_set_tensor_split_by_free_memory(llama_model * model, const std
 static bool llama_prepare_model_devices(const llama_model_params & params, llama_model * model) {
     // create list of devices to use with this model
     if (params.devices) {
-        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR || params.split_mode == LLAMA_SPLIT_MODE_EXPERT) {
             size_t n_devs = 0;
             while (params.devices[n_devs]) {
                 n_devs++;
+            }
+            if (params.split_mode == LLAMA_SPLIT_MODE_EXPERT) {
+                for (size_t i = 0; i < n_devs; ++i) {
+                    if (!llama_device_is_cuda(params.devices[i])) {
+                        LLAMA_LOG_ERROR("%s: expert split mode requires CUDA devices\n", __func__);
+                        return false;
+                    }
+                }
             }
             if (n_devs == 0) {
                 LLAMA_LOG_ERROR("%s: LLAMA_SPLIT_MODE_TENSOR needs >= 1 devices\n", __func__);
@@ -228,11 +236,12 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
         std::vector<llama_device> igpus;
         std::vector<llama_device> rpc_servers;
 
-        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR || params.split_mode == LLAMA_SPLIT_MODE_EXPERT) {
             std::vector<ggml_backend_dev_t> devs;
             devs.reserve(ggml_backend_dev_count());
             for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
                 auto * dev = ggml_backend_dev_get(i);
+                if (params.split_mode == LLAMA_SPLIT_MODE_EXPERT && !llama_device_is_cuda(dev)) continue;
                 if (ggml_backend_dev_buffer_type(dev) == ggml_backend_cpu_buffer_type()) {
                     LLAMA_LOG_INFO("%s: skipping %s (%s) for tensor parallelism\n", __func__, ggml_backend_dev_name(dev), ggml_backend_dev_description(dev));
                     continue;

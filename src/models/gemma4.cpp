@@ -4,6 +4,9 @@
 #include "llama-impl.h"
 
 void llama_model_gemma4::load_arch_hparams(llama_model_loader & ml) {
+    if (split_mode() == LLAMA_SPLIT_MODE_EXPERT && hparams.n_expert == 0) {
+        throw std::runtime_error("expert split mode requires a routed-expert model");
+    }
     hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
     ml.get_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl);
 

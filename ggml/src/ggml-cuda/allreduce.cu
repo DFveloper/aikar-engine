@@ -305,6 +305,9 @@ struct ggml_cuda_ar_pipeline {
     size_t   bf16_threshold; // tensors >= this size (bytes) are reduced via FP32->BF16 round-trip; 0 disables
     uint64_t call_count;
     bool     peer_access;
+#ifndef GGML_USE_HIP
+    bool     peer_direct;
+#endif
 
     // Per-device resources.
     ggml_cuda_ar_host_mapping host_buf[GGML_CUDA_MAX_DEVICES];   // pinned staging (chunked kernel)
@@ -445,6 +448,9 @@ ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int * devices, size_t n
                 ggml_cuda_info().devices[devices[1 - i]].physical_device));
         p->peer_access = accessible != 0;
     }
+#ifndef GGML_USE_HIP
+    p->peer_direct = p->peer_access && ggml_cuda_ar_env_u64("GGML_CUDA_AR_P2P_DIRECT", 0) != 0;
+#endif
 
     // Per-device streams and event pools.
     for (size_t i = 0; i < n_devices; ++i) {
@@ -754,10 +760,50 @@ static bool ggml_cuda_ar_allreduce_copy_outer(
     return ok;
 }
 
+#ifndef GGML_USE_HIP
+template <typename T>
+static __global__ void ggml_cuda_ar_sum_peer(float * dst, float * peer, int count, bool compute_dst, bool compute_peer) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float a = compute_dst ? ggml_cuda_cast<float>(ggml_cuda_cast<T>(dst[i])) : 0.0f;
+        const float b = compute_peer ? ggml_cuda_cast<float>(ggml_cuda_cast<T>(peer[i])) : 0.0f;
+        const float sum = a + b;
+        dst[i] = sum;
+        peer[i] = sum;
+    }
+}
+#endif
+
 static bool ggml_cuda_ar_allreduce_peer(
         ggml_cuda_ar_pipeline * p, ggml_backend_t * backends, ggml_tensor ** tensors,
         int64_t ne, bool use_bf16) {
     if (!p->peer_access || tensors[0]->type != GGML_TYPE_F32 || ne > std::numeric_limits<int>::max()) return false;
+
+#ifndef GGML_USE_HIP
+    constexpr int64_t direct_max_elements = 64 * 1024 / sizeof(float);
+    if (p->peer_direct && ne <= direct_max_elements) {
+        auto * ctx0 = static_cast<ggml_backend_cuda_context *>(backends[0]->context);
+        auto * ctx1 = static_cast<ggml_backend_cuda_context *>(backends[1]->context);
+        auto ready = p->ev_pool[1][0].app;
+        auto done = p->ev_pool[0][0].app;
+        // Both streams wait for the in-place sum before they can reuse either tensor.
+        ggml_cuda_set_device(p->devices[1]);
+        CUDA_CHECK(cudaEventRecord(ready, ctx1->stream()));
+        ggml_cuda_set_device(p->devices[0]);
+        CUDA_CHECK(cudaStreamWaitEvent(ctx0->stream(), ready));
+        const bool compute0 = (tensors[0]->flags & GGML_TENSOR_FLAG_COMPUTE) != 0;
+        const bool compute1 = (tensors[1]->flags & GGML_TENSOR_FLAG_COMPUTE) != 0;
+        const int blocks = (ne + 255) / 256;
+        auto kernel = use_bf16 ? ggml_cuda_ar_sum_peer<nv_bfloat16> : ggml_cuda_ar_sum_peer<float>;
+        kernel<<<blocks, 256, 0, ctx0->stream()>>>(
+            (float *) tensors[0]->data, (float *) tensors[1]->data, (int) ne, compute0, compute1);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaEventRecord(done, ctx0->stream()));
+        ggml_cuda_set_device(p->devices[1]);
+        CUDA_CHECK(cudaStreamWaitEvent(ctx1->stream(), done));
+        return true;
+    }
+#endif
 
     const int slot = ggml_cuda_ar_acquire_slot(p, backends).slot;
     const size_t bytes = (size_t) ne * (use_bf16 ? sizeof(nv_bfloat16) : sizeof(float));

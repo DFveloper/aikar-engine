@@ -1807,7 +1807,9 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
 
     LLAMA_LOG_DEBUG("%s: seq_id = %d, sampler = %p\n", __func__, (int) seq_id, (void *) sampler);
 
-    if (sampler && model.split_mode() == LLAMA_SPLIT_MODE_TENSOR && model.arch != LLM_ARCH_GEMMA4) {
+    if (sampler && (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR || model.split_mode() == LLAMA_SPLIT_MODE_EXPERT) &&
+            model.arch != LLM_ARCH_GEMMA4 &&
+            !(model.arch == LLM_ARCH_GEMMA4_ASSISTANT && model.split_mode() == LLAMA_SPLIT_MODE_EXPERT)) {
         static bool warned = false;
         if (!warned) {
             LLAMA_LOG_WARN("%s: backend sampling not supported with SPLIT_MODE_TENSOR; using CPU\n", __func__);
@@ -4458,6 +4460,10 @@ static void llama_set_param(
 }
 
 void llama_context::opt_init(struct llama_model * model, struct llama_opt_params lopt_params) {
+    if (model->split_mode() == LLAMA_SPLIT_MODE_EXPERT) {
+        throw std::runtime_error("expert split mode currently supports inference only");
+    }
+
     if (opt_distillation_callback && lopt_params.critical_token_mode != LLAMA_OPT_CRITICAL_TOKEN_MODE_NONE) {
         throw std::invalid_argument("distillation and critical-token metadata cannot share dataset auxiliary storage");
     }
@@ -4641,7 +4647,7 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     std::vector<ggml_backend_dev_t> training_devices;
     for (ggml_backend_t backend : backend_ptrs) {
         ggml_backend_dev_t dev = ggml_backend_get_device(backend);
-        if (model->split_mode() == LLAMA_SPLIT_MODE_TENSOR && !ggml_backend_dev_backend_reg(dev)) {
+        if ((model->split_mode() == LLAMA_SPLIT_MODE_TENSOR || model->split_mode() == LLAMA_SPLIT_MODE_EXPERT) && !ggml_backend_dev_backend_reg(dev)) {
             training_devices.insert(training_devices.end(), model->get_split_state_ud.devices.begin(), model->get_split_state_ud.devices.end());
         } else {
             training_devices.push_back(dev);
@@ -5595,7 +5601,7 @@ llama_context * llama_init_from_model(
         const auto valid_bits = [](int32_t bits) { return bits == 0 || bits == 3 || bits == 4; };
         if (!valid_bits(params.kv_turboquant_bits) || !valid_bits(params.kv_turboquant_bits_swa) ||
             model->arch != LLM_ARCH_GEMMA4 || model->hparams.is_mla() ||
-            model->split_mode() == LLAMA_SPLIT_MODE_TENSOR || params.ctx_other ||
+            (model->split_mode() == LLAMA_SPLIT_MODE_TENSOR || model->split_mode() == LLAMA_SPLIT_MODE_EXPERT) || params.ctx_other ||
             params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED) {
             LLAMA_LOG_ERROR("%s: native TurboQuant requires Gemma4, 3/4 bits, flash attention and an independent cache without tensor split\n", __func__);
             return nullptr;
@@ -5711,7 +5717,7 @@ llama_context * llama_init_from_model(
         params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     }
 
-    if (model->split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
+    if (model->split_mode() == LLAMA_SPLIT_MODE_TENSOR || model->split_mode() == LLAMA_SPLIT_MODE_EXPERT) {
         if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) {
             LLAMA_LOG_INFO("%s: enabling flash_attn since it is required for SPLIT_MODE_TENSOR\n", __func__);
             params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
@@ -6463,6 +6469,7 @@ void llama_context::opt_set_mtp_context(llama_context * ctx_mtp) {
     GGML_ASSERT(ctx_mtp->opt_ctx);
     GGML_ASSERT(ctx_mtp->get_cparams().ctx_other == this);
     opt_mtp_context = ctx_mtp;
+    set_embeddings_nextn(true, false);
 }
 
 void llama_perf_context_reset(llama_context * ctx) {

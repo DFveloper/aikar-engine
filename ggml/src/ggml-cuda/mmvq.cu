@@ -343,6 +343,10 @@ void ggml_cuda_prepare_mmvq_activation_cache(ggml_backend_cuda_context & ctx, gg
 
         const ggml_tensor * src0 = node->src[0];
         const ggml_tensor * src1 = node->src[1];
+        if (node->op == GGML_OP_MUL_MAT_ID && src1 &&
+                (ggml_get_op_params_i32(node, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0 || src1->ne[2] > MMVQ_MAX_BATCH_SIZE)) {
+            continue;
+        }
         if (!src0 || !src1 || !ggml_is_quantized(src0->type) || src1->type != GGML_TYPE_F32 ||
                 node->type != GGML_TYPE_F32 || src1->ne[1] > MMVQ_MAX_BATCH_SIZE ||
                 !ggml_cuda_should_use_mmvq(src0->type, cc, src1->ne[1])) {
@@ -738,10 +742,15 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
     return 1;
 }
 
+struct mmvq_fusion_args : ggml_cuda_mm_fusion_args_device {
+    int expert_offset = -1;
+    uint32_t n_experts = 0;
+};
+
 template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, bool halve_iters = false, bool mul_mat_id = false>
 __launch_bounds__(calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters, mul_mat_id)*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_vec_q(
-        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion, float * dst_ptr,
+        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const mmvq_fusion_args fusion, float * dst_ptr,
         const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t stride_row_x, const uint32_t stride_col_y,
         uint32_t stride_col_dst, const uint3 channel_ratio, const uint32_t stride_channel_x,
         const uint32_t stride_channel_y, const uint32_t stride_channel_dst, const uint3 sample_ratio,
@@ -782,6 +791,17 @@ static __global__ void mul_mat_vec_q(
 
     ggml_cuda_pdl_sync();
     channel_x  = shared_expert ? 0 : ncols_dst == 1 && ids ? ids[channel_dst] : fastdiv(channel_dst, channel_ratio);
+    if constexpr (mul_mat_id && type == GGML_TYPE_Q4_0) {
+        if (fusion.expert_offset >= 0 && !shared_expert) {
+            channel_x -= fusion.expert_offset;
+            if (channel_x >= fusion.n_experts) {
+                if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block && row0 + threadIdx.x < nrows_dst) {
+                    dst[channel_dst*stride_channel_dst + row0 + threadIdx.x] = 0.0f;
+                }
+                return;
+            }
+        }
+    }
     channel_y  = ncols_dst == 1 && ids ? fastmodulo(channel_dst, nchannels_y) : channel_dst;
     sample_dst = blockIdx.z;
 
@@ -1001,7 +1021,7 @@ static __global__ void mul_mat_vec_q(
 template <ggml_type type, int c_rows_per_block, bool has_fusion = false>
 __launch_bounds__(get_mmvq_mmid_max_batch_for_device<type>()*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_vec_q_moe(
-        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
+        const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const mmvq_fusion_args fusion,
         float * dst_ptr,
         const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
         const uint32_t stride_row_x, const uint32_t stride_col_y, uint32_t stride_col_dst,
@@ -1159,7 +1179,7 @@ static __global__ void mul_mat_vec_q4_0_moe_reduce(
         const float * expert_scale_ptr, const float * expert_weights_ptr, float * dst_ptr,
         const uint32_t ncols_x, const uint32_t nrows_x,
         const uint32_t stride_row_x, const uint32_t stride_channel_x, const uint32_t stride_channel_y,
-        const uint32_t ids_stride) {
+        const uint32_t ids_stride, const int expert_offset, const int n_experts) {
     constexpr int n_expert_used = 8;
     constexpr int qk            = ggml_cuda_type_traits<GGML_TYPE_Q4_0>::qk;
     constexpr int qi            = ggml_cuda_type_traits<GGML_TYPE_Q4_0>::qi;
@@ -1171,14 +1191,16 @@ static __global__ void mul_mat_vec_q4_0_moe_reduce(
     const int token       = blockIdx.y;
     const int row0        = c_rows_per_block*blockIdx.x;
     const int expert_id   = ids_ptr[token*ids_stride + expert_slot];
+    const uint32_t local_expert = uint32_t(expert_id) - uint32_t(expert_offset);
+    const bool on_shard = local_expert < uint32_t(n_experts);
     const int blocks_per_row_x = ncols_x/qk;
 
     const block_q8_1 * y = (const block_q8_1 *) vy_ptr + (token*n_expert_used + expert_slot)*stride_channel_y;
-    const int kbx_offset = expert_id*stride_channel_x + row0*stride_row_x;
+    const int kbx_offset = local_expert*stride_channel_x + row0*stride_row_x;
 
     float tmp[c_rows_per_block] = { 0.0f };
 
-    for (int kbx = threadIdx.x/(qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+    for (int kbx = threadIdx.x/(qi/vdr); on_shard && kbx < blocks_per_row_x; kbx += blocks_per_iter) {
         const int kby = kbx*(qk/QK8_1);
         const int kqs = vdr*(threadIdx.x % (qi/vdr));
 
@@ -1199,7 +1221,7 @@ static __global__ void mul_mat_vec_q4_0_moe_reduce(
     if (threadIdx.x == 0) {
 #pragma unroll
         for (int row = 0; row < c_rows_per_block; ++row) {
-            expert_sum[row][expert_slot] = tmp[row]*expert_scale_ptr[expert_id]*expert_weights_ptr[token*n_expert_used + expert_slot];
+            expert_sum[row][expert_slot] = on_shard ? tmp[row]*expert_scale_ptr[expert_id]*expert_weights_ptr[token*n_expert_used + expert_slot] : 0.0f;
         }
     }
     __syncthreads();
@@ -1229,7 +1251,7 @@ static std::pair<dim3, dim3> calc_launch_params(
 
 template<ggml_type type, int c_ncols_dst, bool small_k = false, bool halve_iters = false, bool mul_mat_id = false>
 static void mul_mat_vec_q_switch_fusion(
-        const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
+        const void * vx, const void * vy, const int32_t * ids, const mmvq_fusion_args fusion, float * dst,
         const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t stride_row_x, const uint32_t stride_col_y,
         const uint32_t stride_col_dst, const uint3 channel_ratio, const uint32_t stride_channel_x,
         const uint32_t stride_channel_y, const uint32_t stride_channel_dst, const uint3 sample_ratio,
@@ -1262,7 +1284,7 @@ static void mul_mat_vec_q_switch_fusion(
 
 template <ggml_type type>
 static void mul_mat_vec_q_moe_launch(
-        const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
+        const void * vx, const void * vy, const int32_t * ids, const mmvq_fusion_args fusion, float * dst,
         const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t nrows_x,
         const uint32_t stride_row_x, const uint32_t stride_col_y, const uint32_t stride_col_dst,
         const uint32_t stride_channel_x, const uint32_t stride_channel_y, const uint32_t stride_channel_dst,
@@ -1295,7 +1317,7 @@ static void mul_mat_vec_q_moe_launch(
 
 template <ggml_type type>
 static void mul_mat_vec_q_switch_ncols_dst(
-        const void * vx, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
+        const void * vx, const void * vy, const int32_t * ids, const mmvq_fusion_args fusion, float * dst,
         const int ncols_x, const int nrows_x, const int ncols_dst,
         const int stride_row_x, const int stride_col_y, const int stride_col_dst,
         const int nchannels_x, const int nchannels_y, const int nchannels_dst,
@@ -1492,7 +1514,7 @@ static void mul_mat_vec_q_switch_ncols_dst(
     }
 }
 static void mul_mat_vec_q_switch_type(
-        const void * vx, const ggml_type type_x, const void * vy, const int32_t * ids, const ggml_cuda_mm_fusion_args_device fusion, float * dst,
+        const void * vx, const ggml_type type_x, const void * vy, const int32_t * ids, const mmvq_fusion_args fusion, float * dst,
         const int ncols_x, const int nrows_x, const int ncols_dst,
         const int stride_row_x, const int stride_col_y, const int stride_col_dst,
         const int nchannels_x, const int nchannels_y, const int nchannels_dst,
@@ -1669,7 +1691,13 @@ void ggml_cuda_mul_mat_vec_q(
     const int32_t *  ids_d = ids ? (const int32_t *)  ids->data : nullptr;
     float         *  dst_d =       (float         *)  dst->data;
 
-    ggml_cuda_mm_fusion_args_device fusion_local{};
+    mmvq_fusion_args fusion_local{};
+    fusion_local.expert_offset = fusion ? fusion->expert_offset :
+        (dst->op == GGML_OP_MUL_MAT_ID ? ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1 : -1);
+    if (fusion_local.expert_offset >= 0) {
+        GGML_ASSERT(ids && src0->type == GGML_TYPE_Q4_0 && ne12 == 1);
+        fusion_local.n_experts = ne02;
+    }
 
     if (fusion) {
         const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
@@ -1796,7 +1824,7 @@ void ggml_cuda_mul_mat_vec_q(
 void ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
         ggml_backend_cuda_context & ctx,
         const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids,
-        const ggml_tensor * expert_scale, const ggml_tensor * expert_weights, ggml_tensor * dst, bool use_dst_tmp) {
+        const ggml_tensor * expert_scale, const ggml_tensor * expert_weights, ggml_tensor * dst, bool use_dst_tmp, int expert_offset) {
     constexpr int n_expert_used = 8;
     constexpr int rows_per_block = 2;
 
@@ -1810,7 +1838,7 @@ void ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
     GGML_ASSERT(src0->ne[1] == dst->ne[0]);
     GGML_ASSERT(src1->ne[1] == n_expert_used);
     GGML_ASSERT(ids->ne[0] == n_expert_used);
-    GGML_ASSERT(ggml_nelements(expert_scale) == src0->ne[2]);
+    GGML_ASSERT(expert_offset >= 0 && ggml_nelements(expert_scale) >= src0->ne[2] + expert_offset);
     GGML_ASSERT(src1->ne[2] >= 1 && src1->ne[2] <= 4 && src1->ne[3] == 1);
     GGML_ASSERT(ids->ne[1] == src1->ne[2] && ids->nb[0] == sizeof(int32_t));
     GGML_ASSERT(ggml_nelements(expert_weights) == n_expert_used*src1->ne[2]);
@@ -1851,7 +1879,7 @@ void ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
         src0->data, src1_q8_1.get(), (const int32_t *) ids->data,
         (const float *) expert_scale->data, (const float *) expert_weights->data, dst_d,
         (uint32_t) src0->ne[0], (uint32_t) src0->ne[1], stride_row_x, stride_channel_x, stride_channel_y,
-        (uint32_t) (ids->nb[1]/sizeof(int32_t)));
+        (uint32_t) (ids->nb[1]/sizeof(int32_t)), expert_offset, (int) src0->ne[2]);
 
     if (use_dst_tmp) {
         CUDA_CHECK(cudaMemcpyAsync(dst->data, dst_d, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, stream));
@@ -1881,7 +1909,7 @@ void ggml_cuda_op_mul_mat_vec_q(
     const int stride_row_x = ne00 / ggml_blck_size(src0->type);
     const int stride_col_y = src1_padded_row_size / QK8_1;
 
-    ggml_cuda_mm_fusion_args_device fusion_local{};
+    mmvq_fusion_args fusion_local{};
     mul_mat_vec_q_switch_type(
         src0_dd_i, src0->type, src1_ddq_i, nullptr, fusion_local, dst_dd_i, ne00, row_diff, src1_ncols, stride_row_x, stride_col_y, nrows_dst,
         1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, stream);

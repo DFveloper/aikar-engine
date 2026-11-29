@@ -327,6 +327,10 @@ Requires driver support (usually restricted to workstation/datacenter GPUs).
 May cause crashes or corrupted outputs for some motherboards and BIOS settings (e.g. IOMMU).
 
 ### Performance Tuning
+With two peer-accessible NVIDIA GPUs, `GGML_CUDA_AR_P2P_DIRECT=1` uses a single peer-memory kernel for FP32 reductions up to 64 KiB. Set it with `GGML_CUDA_P2P` and `GGML_CUDA_ALLREDUCE=internal`.
+
+For Gemma 4 in `--split-mode expert`, `LLAMA_EXPERT_MIRROR_SHARED_FFN=1` replicates the shared FFN weights on every GPU. This saves a reduction per shared FFN and uses additional VRAM.
+
 
 The following compilation options are also available to tweak performance:
 

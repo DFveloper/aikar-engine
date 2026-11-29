@@ -464,7 +464,7 @@ static __host__ int ggml_cuda_mmq_get_nbytes_shared_x(const ggml_cuda_mmq_config
 
 // Weight types with a fused gate/up/GLU path (see ggml_cuda_mmq_get_util_funcs).
 static constexpr __host__ __device__ bool ggml_cuda_mmq_fusion_supported(const ggml_type type) {
-    return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS ||
+    return type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_XS ||
         type == GGML_TYPE_NVFP4;
 }
 
@@ -488,7 +488,7 @@ static __device__ __forceinline__ const block_t * ggml_cuda_mmq_x_row(
 #include "mmq-load-tiles.cuh"
 #include "mmq-vec-dot.cuh"
 
-template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __device__ __forceinline__ void ggml_cuda_mmq_write_back_dp4a(
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1, bool has_fusion = false> static __device__ __forceinline__ void ggml_cuda_mmq_write_back_dp4a(
         const float * __restrict__ sum, const int32_t * __restrict__ ids_dst, float * __restrict__ dst,
         const float * __restrict__ y_scale, const mmq_moe_reduction & reduction, const int stride, const int i_max, const int j_sup,
         const ggml_glu_op glu_op, const float glu_limit, const float * __restrict__ x_scale, const float * __restrict__ gate_scale) {
@@ -516,10 +516,21 @@ template <ggml_type type, int J, bool fallback, ggml_prec prec_src1> static __de
         for (int i0 = 0; i0 < I; i0 += warp_size) {
             const int i = i0 + threadIdx.x;
 
-            if (fallback && i > i_max) {
+            const int row = has_fusion ? (i / 16) * 8 + i % 8 : i;
+            float fused = 0.0f;
+            if constexpr (has_fusion) {
+                const float value = sum[(j0/nwarps) * (I/warp_size) + i0/warp_size];
+                const float gate = ggml_cuda_shfl_xor(value, 8, warp_size);
+                fused = ggml_cuda_op_glu_single(glu_op, gate, value, glu_limit);
+            }
+            if ((has_fusion && i % 16 >= 8) || (fallback && row > i_max)) {
                 continue;
             }
 
+            if constexpr (has_fusion) {
+                dst[ids_dst[j]*stride + row] = fused;
+                continue;
+            }
             float value = sum[(j0/nwarps) * (I/warp_size) + i0/warp_size];
             if constexpr (type == GGML_TYPE_NVFP4) {
                 if (y_scale_used) {
@@ -648,9 +659,9 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
             case GGML_TYPE_Q4_0:
                 return ggml_cuda_mmq_util_funcs(
                     VDR_Q4_0_Q8_1_MMQ,
-                    ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback>,
+                    ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback, has_fusion>,
                     ggml_cuda_mmq_vec_dot_q4_0_q8_1_dp4a<type, J, fallback>,
-                    ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1>);
+                    ggml_cuda_mmq_write_back_dp4a<type, J, fallback, prec_src1, has_fusion>);
             case GGML_TYPE_Q4_1:
                 return ggml_cuda_mmq_util_funcs(
                     VDR_Q4_1_Q8_1_MMQ,
@@ -818,9 +829,9 @@ static constexpr __device__ ggml_cuda_mmq_util_funcs ggml_cuda_mmq_get_util_func
         case GGML_TYPE_Q4_0:
             return ggml_cuda_mmq_util_funcs(
                 -1,
-                ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback>,
+                ggml_cuda_mmq_load_tiles_q4_0<type, J, fallback, has_fusion>,
                 ggml_cuda_mmq_vec_dot_q8_0_q8_1_mma<type, J, fallback, MMQ_Q8_1_DS_LAYOUT_DS4>,
-                ggml_cuda_mmq_write_back_mma<type, J, fallback, prec_src1, false>);
+                ggml_cuda_mmq_write_back_mma<type, J, fallback, prec_src1, has_fusion>);
         case GGML_TYPE_Q4_1:
             return ggml_cuda_mmq_util_funcs(
                 -1,
@@ -975,7 +986,7 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         const int stride_row_x, const int ncols_y, const int stride_col_dst,
         const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop) {
     static_assert(!(fixup && has_fusion), "the fused gate/up path does not split K");
-    static_assert(!(fallback && has_fusion), "the fused gate/up path needs nrows_x % 128 == 0");
+    static_assert(!(fallback && has_fusion) || type == GGML_TYPE_Q4_0, "fused fallback requires Q4_0");
 
     constexpr int              warp_size  = ggml_cuda_get_physical_warp_size();
     constexpr int              nwarps     = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / warp_size;
@@ -1066,7 +1077,7 @@ static __global__ void mul_mat_q(
 #ifdef TURING_MMA_AVAILABLE
     constexpr bool fusion_available = true;
 #else
-    constexpr bool fusion_available = false;
+    constexpr bool fusion_available = type == GGML_TYPE_Q4_0;
 #endif // TURING_MMA_AVAILABLE
 #ifdef BLACKWELL_MMA_AVAILABLE
     constexpr bool native_fp4_available = true;
@@ -1694,7 +1705,7 @@ void mul_mat_q_switch_J(ggml_backend_cuda_context & ctx, const mmq_args & args, 
 
 template <ggml_type type, bool fallback, ggml_prec prec_src1>
 static void mul_mat_q_switch_fusion(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream) {
-    if constexpr (!fallback && ggml_cuda_mmq_fusion_supported(type)) {
+    if constexpr ((!fallback || type == GGML_TYPE_Q4_0) && ggml_cuda_mmq_fusion_supported(type)) {
         if (args.fusion.gate) {
             mul_mat_q_switch_J<type, fallback, prec_src1, true>(ctx, args, stream);
             return;

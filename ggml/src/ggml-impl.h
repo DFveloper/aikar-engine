@@ -1,5 +1,8 @@
 #pragma once
 
+// Internal MUL_MAT_ID metadata, set only on per-device expert shards. Zero disables remapping.
+#define GGML_MUL_MAT_ID_EXPERT_OFFSET (GGML_MAX_OP_PARAMS / sizeof(int32_t) - 1)
+
 // GGML internal header
 
 #include "ggml.h"

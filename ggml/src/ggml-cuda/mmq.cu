@@ -161,6 +161,34 @@ static int ggml_cuda_mmq_get_J_best(
     return J_best;
 }
 
+static __device__ int expert_batch_token(int token, int tokens) {
+    return (token % 2)*((tokens + 1)/2) + token/2;
+}
+
+static __global__ void remap_expert_ids(const int32_t * ids, int32_t * local, int count, int used, int stride, int offset, int experts) {
+    const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const int token = expert_batch_token(i/used, count/used);
+        const int64_t expert = int64_t(ids[int64_t(token)*stride + i % used]) - offset;
+        local[i] = expert >= 0 && expert < experts ? expert : INT_MAX;
+    }
+}
+
+// Interleave the two batch halves inside each expert tile, then restore physical row IDs.
+static __global__ void restore_expert_rows(
+        int32_t * src, int32_t * dst, int32_t * inverse, int count, int tokens, int used, int stride) {
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const int destination = dst[i];
+    dst[i] = expert_batch_token(destination/used, tokens)*used + destination%used;
+    if (inverse) {
+        inverse[expert_batch_token(i/used, tokens)*used + i%used] = src[i];
+    } else {
+        const int source = src[i];
+        src[i] = expert_batch_token(source/stride, tokens)*stride + source%stride;
+    }
+}
+
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
         const ggml_cuda_mm_fusion_args_host * fusion) {
@@ -195,6 +223,24 @@ void ggml_cuda_mul_mat_q(
     GGML_TENSOR_BINARY_OP_LOCALS;
 
     cudaStream_t stream = ctx.stream();
+    const ggml_tensor * global_ids = ids;
+    const int expert_offset = fusion ? fusion->expert_offset :
+        (dst->op == GGML_OP_MUL_MAT_ID ? ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1 : -1);
+    ggml_cuda_pool_alloc<int32_t> local_ids(ctx.pool());
+    ggml_tensor local_ids_tensor;
+    if (ids && expert_offset >= 0) {
+        GGML_ASSERT(ggml_nelements(ids) <= INT_MAX && ids->nb[0] == sizeof(int32_t));
+        const int count = ggml_nelements(ids);
+        local_ids.alloc(count);
+        remap_expert_ids<<<count / 256 + (count % 256 != 0), 256, 0, stream>>>(
+            static_cast<const int32_t *>(ids->data), local_ids.get(), count, ids->ne[0], ids->nb[1] / sizeof(int32_t), expert_offset, src0->ne[2]);
+        CUDA_CHECK(cudaGetLastError());
+        local_ids_tensor = *ids;
+        local_ids_tensor.data = local_ids.get();
+        local_ids_tensor.nb[1] = ids->ne[0] * sizeof(int32_t);
+        ids = &local_ids_tensor;
+        CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
+    }
 
     const int    id    = ggml_cuda_get_device();
     const int    cc    = ggml_cuda_info().devices[id].cc;
@@ -341,6 +387,11 @@ void ggml_cuda_mul_mat_q(
     // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
     const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
+    if (expert_offset >= 0) {
+        CUDA_CHECK(cudaMemsetAsync(ids_src1.get(), dedup_bcast ? 0xff : 0, ne_get_rows * sizeof(int32_t), stream));
+        CUDA_CHECK(cudaMemsetAsync(ids_dst.get(), 0, (ne_get_rows + J_best - 1) * sizeof(int32_t), stream));
+        CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, ntj * sizeof(ggml_cuda_mm_id_tile_spec), stream));
+    }
 
     {
         GGML_ASSERT(ids->nb[0] == ggml_element_size(ids));
@@ -350,6 +401,16 @@ void ggml_cuda_mul_mat_q(
         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
             ne02, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ dedup_bcast, stream);
         CUDA_CHECK(cudaGetLastError());
+    }
+
+    ggml_cuda_pool_alloc<int32_t> inverse_rows(ctx.pool());
+    const int32_t * quant_rows = ids_src1.get();
+    if (expert_offset >= 0) {
+        if (dedup_bcast) inverse_rows.alloc(ne_get_rows);
+        restore_expert_rows<<<(ne_get_rows + 255)/256, 256, 0, stream>>>(
+            ids_src1.get(), ids_dst.get(), inverse_rows.get(), ne_get_rows, ne12, n_expert_used, nb12/nb11);
+        CUDA_CHECK(cudaGetLastError());
+        if (dedup_bcast) quant_rows = inverse_rows.get();
     }
 
     const size_t nbytes_src1_q8_1 = ne12*n_expert_used*ne10_padded * y_block_size/y_values_per_block + src1_q8_1_padding;
@@ -372,17 +433,17 @@ void ggml_cuda_mul_mat_q(
             static constexpr size_t align_float8 = 32;
             const bool use_aligned_float8 = ggml_cuda_is_aligned(src1, align_float8);
             if (dedup_bcast) {
-                quantize_scatter_mmq_fp4_cuda(src1_d, ids_src1.get(), src1_q8_1.get(), src1_scale.ptr, src0->type, use_aligned_float8, ne10,
+                quantize_scatter_mmq_fp4_cuda(src1_d, quant_rows, src1_q8_1.get(), src1_scale.ptr, src0->type, use_aligned_float8, ne10,
                                         /*stride_token=*/s12, ne10_padded, ne12, ne11_flat, n_expert_used, stream);
             } else {
-                quantize_mmq_fp4_cuda(src1_d, ids_src1.get(), src1_q8_1.get(), src1_scale.ptr, src0->type, use_aligned_float8, ne10, s11, s12, s13,
+                quantize_mmq_fp4_cuda(src1_d, quant_rows, src1_q8_1.get(), src1_scale.ptr, src0->type, use_aligned_float8, ne10, s11, s12, s13,
                                         ne10_padded, ne11_flat, ne12_flat, ne13_flat, stream);
             }
         } else if (dedup_bcast) {
-            quantize_scatter_mmq_q8_1_cuda(src1_d, ids_src1.get(), src1_q8_1.get(), src0->type, ne10,
+            quantize_scatter_mmq_q8_1_cuda(src1_d, quant_rows, src1_q8_1.get(), src0->type, ne10,
                                     /*stride_token=*/s12, ne10_padded, ne12, ne11_flat, n_expert_used, stream);
         } else {
-            quantize_mmq_q8_1_cuda(src1_d, ids_src1.get(), src1_q8_1.get(), src0->type, ne10, s11, s12, s13,
+            quantize_mmq_q8_1_cuda(src1_d, quant_rows, src1_q8_1.get(), src0->type, ne10, s11, s12, s13,
                                    ne10_padded, ne11_flat, ne12_flat, ne13_flat, stream);
         }
         CUDA_CHECK(cudaGetLastError());
@@ -404,7 +465,7 @@ void ggml_cuda_mul_mat_q(
 
     if (reduce_experts) {
         args.reduction = { (const float *) dst->src[4]->data, (const float *) dst->src[5]->data,
-                (const int32_t *) ids->data, int(n_expert_used), int(ids->nb[1]/sizeof(int32_t)) };
+                (const int32_t *) global_ids->data, int(n_expert_used), int(global_ids->nb[1]/sizeof(int32_t)) };
         CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
     }
 

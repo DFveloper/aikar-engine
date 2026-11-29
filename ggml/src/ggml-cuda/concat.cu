@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // contiguous kernels
-template <typename T, int dim>
+template <typename T, int dim, bool scale_x = false>
 static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont(const T * x,
                                                                              const T * y,
                                                                              T *       dst,
@@ -12,7 +12,9 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont(con
                                                                              int64_t   ne02,
                                                                              int64_t   ne0,
                                                                              int64_t   ne1,
-                                                                             int64_t   ne2) {
+                                                                             int64_t   ne2,
+                                                                             float     scale = 1.0f,
+                                                                             float     bias = 0.0f) {
     static_assert(dim >= 0 && dim <= 2, "dim must be in [0, 2]");
 
     const int64_t n = ne0 * ne1 * ne2;
@@ -24,7 +26,12 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont(con
             const int64_t i0  = i - row * ne0;
 
             if (i0 < ne00) {
-                dst[i] = x[row * ne00 + i0];
+                const T value = x[row * ne00 + i0];
+                if constexpr (scale_x) {
+                    dst[i] = scale * value + bias;
+                } else {
+                    dst[i] = value;
+                }
             } else {
                 dst[i] = y[row * (ne0 - ne00) + (i0 - ne00)];
             }
@@ -69,7 +76,7 @@ static void concat_cont_cuda(const T * x,
 
     if (dim == 0) {
         const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(num_blocks, CUDA_CONCAT_BLOCK_SIZE, 0, stream);
-        ggml_cuda_kernel_launch(concat_cont<T, 0>, launch_params, x, y, dst, ne00, ne01, ne02, ne0, ne1, ne2);
+        ggml_cuda_kernel_launch(concat_cont<T, 0>, launch_params, x, y, dst, ne00, ne01, ne02, ne0, ne1, ne2, 1.0f, 0.0f);
         return;
     }
     if (dim == 1) {
@@ -77,6 +84,17 @@ static void concat_cont_cuda(const T * x,
         return;
     }
     concat_cont<T, 2><<<num_blocks, CUDA_CONCAT_BLOCK_SIZE, 0, stream>>>(x, y, dst, ne00, ne01, ne02, ne0, ne1, ne2);
+}
+
+void ggml_cuda_op_scale_concat(ggml_backend_cuda_context & ctx, const ggml_tensor * scale, ggml_tensor * dst) {
+    const ggml_tensor * x = scale->src[0];
+    const ggml_tensor * y = dst->src[1];
+    const int64_t blocks = (ggml_nelements(dst) + CUDA_CONCAT_BLOCK_SIZE - 1) / CUDA_CONCAT_BLOCK_SIZE;
+    const ggml_cuda_kernel_launch_params launch_params(blocks, CUDA_CONCAT_BLOCK_SIZE, 0, ctx.stream());
+    ggml_cuda_kernel_launch(concat_cont<float, 0, true>, launch_params,
+            (const float *) x->data, (const float *) y->data, (float *) dst->data,
+            x->ne[0], x->ne[1], x->ne[2], dst->ne[0], dst->ne[1], dst->ne[2],
+            ggml_get_op_params_f32(scale, 0), ggml_get_op_params_f32(scale, 1));
 }
 
 // non-contiguous kernel (slow)
