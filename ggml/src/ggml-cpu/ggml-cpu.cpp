@@ -448,6 +448,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
     }
 
     switch (op->op) {
+        case GGML_OP_PAGED_ATTN:
+            return op->src[7] == nullptr;
         case GGML_OP_FLASH_ATTN_EXT:
             if (op->src[1]->type == GGML_TYPE_NVFP4 || op->src[2]->type == GGML_TYPE_NVFP4 ||
                     op->src[1]->type == GGML_TYPE_FP4_KV || op->src[2]->type == GGML_TYPE_FP4_KV) {

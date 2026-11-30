@@ -614,10 +614,10 @@ if __name__ == '__main__':
                         tuple(B.shape),
                     )
 
-                yield (
-                    base_name,
-                    cast(torch.Tensor, LoraTorchTensor(A, B)),
-                )
+                    yield (
+                        base_name,
+                        cast(torch.Tensor, LoraTorchTensor(A, B)),
+                    )
 
             def modify_tensors(self, data_torch: Tensor, name: str, bid: int | None) -> Iterable[tuple[str, Tensor]]:
                 dest = list(super().modify_tensors(data_torch, name, bid))

@@ -38,7 +38,7 @@ static void run(
         norm = sqrt(norm);
         for (int i = 0; i < ggml_nelements(ctrl_out); i++) {
             float f = ggml_get_f32_1d(ctrl_out, i);
-            ggml_set_f32_1d(ctrl_out, i, f / norm);
+            ggml_set_f32_1d(ctrl_out, i, norm > 0.0f ? f / norm : 0.0f);
         }
 
         printf("%s: Done layer %d / %d\n", __func__, (int) il+1, (int) v_input.size());

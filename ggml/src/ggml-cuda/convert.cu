@@ -385,8 +385,8 @@ static __global__ void dequantize_block_nvfp4(
         const void * __restrict__ vx,
         dst_t * __restrict__ yy,
         const int64_t ne) {
-    const int64_t i = blockIdx.x;
-    const int     tid = threadIdx.x;
+    const int64_t i = int64_t(blockIdx.x) * (blockDim.x/WARP_SIZE) + threadIdx.x/WARP_SIZE;
+    const int     tid = threadIdx.x % WARP_SIZE;
 
     const int64_t base = i * QK_NVFP4;
     if (base >= ne) {
@@ -405,8 +405,16 @@ static __global__ void dequantize_block_nvfp4(
     const int64_t y0 = base + sub * QK_NVFP4_SUB + j;
     const int64_t y1 = y0 + QK_NVFP4_SUB / 2;
 
+#if __CUDA_ARCH__ == GGML_CUDA_CC_VOLTA && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    // Keep the E2M1 magnitudes in the byte permutation operands.
+    const int x0 = __byte_perm(0x03020100, 0x0c080604, q & 7) & 0xff;
+    const int x1 = __byte_perm(0x03020100, 0x0c080604, (q >> 4) & 7) & 0xff;
+    yy[y0] = ggml_cuda_cast<dst_t>(d * (q & 0x08 ? -x0 : x0));
+    yy[y1] = ggml_cuda_cast<dst_t>(d * (q & 0x80 ? -x1 : x1));
+#else
     yy[y0] = ggml_cuda_cast<dst_t>(d * kvalues_mxfp4[q & 0x0F]);
     yy[y1] = ggml_cuda_cast<dst_t>(d * kvalues_mxfp4[q >> 4]);
+#endif
 }
 
 template <typename dst_t>
@@ -416,8 +424,9 @@ static void dequantize_row_nvfp4_cuda(
         const int64_t k,
         cudaStream_t stream) {
     GGML_ASSERT(k % QK_NVFP4 == 0);
-    const int nb = k / QK_NVFP4;
-    dequantize_block_nvfp4<<<nb, 32, 0, stream>>>(vx, y, k);
+    const int warps = ggml_cuda_info().devices[ggml_cuda_get_device()].cc == GGML_CUDA_CC_VOLTA ? 4 : 1;
+    const int nb = (k / QK_NVFP4 + warps - 1) / warps;
+    dequantize_block_nvfp4<<<nb, warps*WARP_SIZE, 0, stream>>>(vx, y, k);
 }
 template <typename src_t, typename dst_t>
 static __global__ void convert_unary(

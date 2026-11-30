@@ -523,6 +523,7 @@ static bool backend_has_feature(ggml_backend_t backend, const char * feature_nam
     ggml_backend_dev_t dev = ggml_backend_get_device(backend);
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
 
+    if (!reg) return false;
     auto get_features = (ggml_backend_get_features_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
     if (!get_features) {
         return false;
@@ -1240,7 +1241,9 @@ static bool op_filter_entry_matches(std::string_view entry, std::string_view op_
 
 // TODO: [TAG_MUL_MAT_ID_SKIP] see https://github.com/ggml-org/llama.cpp/pull/26631
 static bool backend_lacks_skipped_ids(ggml_backend_t backend, ggml_cgraph * gf) {
-    const char * name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
+    auto * reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+    if (!reg) return false;
+    const char * name = ggml_backend_reg_name(reg);
     if (strcmp(name, "CUDA") != 0 && strcmp(name, "ROCm") != 0 && strcmp(name, "MUSA") != 0) {
         return false;
     }
@@ -1287,7 +1290,7 @@ struct test_case {
     virtual double max_nmse_err(ggml_backend_t backend) {
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
         // See https://github.com/ggml-org/llama.cpp/pull/22976 for explanation.
-        if (contains_f16 && strcmp(ggml_backend_reg_name(reg), "WebGPU") == 0) {
+        if (reg && contains_f16 && strcmp(ggml_backend_reg_name(reg), "WebGPU") == 0) {
             return std::max(max_nmse_err(), 1e-6);
         }
         return max_nmse_err();
@@ -6519,6 +6522,129 @@ struct test_mul_mat_id_grad : public test_mul_mat_id_dup {
     }
 };
 
+struct test_moe_expert_parallel : public test_case {
+    int64_t tokens;
+    int64_t hidden;
+    bool skew;
+    int64_t width;
+    int experts_count;
+    int used;
+
+    test_moe_expert_parallel(int64_t tokens, int64_t hidden, bool skew, int64_t width = 256, int experts_count = 8, int used = 2)
+        : tokens(tokens), hidden(hidden), skew(skew), width(width), experts_count(experts_count), used(used) {}
+    std::string op_desc(ggml_tensor *) override { return "MOE_EXPERT_PARALLEL"; }
+    bool run_whole_graph() override { return true; }
+    bool use_weight_context() override { return true; }
+    std::string vars() override { return VARS_TO_STR6(tokens, hidden, skew, width, experts_count, used); }
+    double max_nmse_err() override { return 5e-4; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        return build_graph(ctx, ctx);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        auto * input = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, width, 1, tokens);
+        auto * packed = ggml_new_tensor_3d(ctx_weights, GGML_TYPE_Q4_0, width, 2*hidden, experts_count);
+        auto * down = ggml_new_tensor_3d(ctx_weights, GGML_TYPE_Q4_0, hidden, width, experts_count);
+        auto * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, used, tokens);
+        ggml_set_name(packed, "ep_gate_up");
+        ggml_set_name(down, "ep_down");
+        ggml_set_name(ids, "ep_ids");
+        auto * projected = ggml_mul_mat_id(ctx, packed, input, ids);
+        auto * gate = ggml_view_3d(ctx, projected, hidden, used, tokens, projected->nb[1], projected->nb[2], 0);
+        auto * up = ggml_view_3d(ctx, projected, hidden, used, tokens, projected->nb[1], projected->nb[2], hidden*sizeof(float));
+        auto * activated = ggml_geglu_split(ctx, gate, up);
+        auto * experts = ggml_mul_mat_id(ctx, down, activated, ids);
+        auto * scales = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, experts_count);
+        auto * scale_rows = ggml_repeat(ctx, ggml_reshape_3d(ctx, scales, 1, experts_count, 1),
+            ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, experts_count, tokens));
+        experts = ggml_mul(ctx, experts, ggml_get_rows(ctx, scale_rows, ids));
+        auto * routing = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, used, tokens);
+        experts = ggml_mul(ctx, experts, routing);
+        std::vector<ggml_tensor *> slots;
+        for (int i = 0; i < used; ++i) {
+            slots.push_back(ggml_view_2d(ctx, experts, width, tokens, experts->nb[2], i*experts->nb[1]));
+        }
+        auto * sum = slots[0];
+        for (int i = 1; i < used; ++i) sum = ggml_add(ctx, sum, slots[i]);
+        return ggml_add(ctx, sum, ggml_reshape_2d(ctx, input, width, tokens));
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->op == GGML_OP_NONE && t->type != GGML_TYPE_I32) init_tensor_uniform(t);
+        }
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (strcmp(t->name, "ep_ids") != 0) continue;
+            std::vector<int32_t> values(used*tokens);
+            for (int64_t i = 0; i < tokens; ++i) {
+                for (int j = 0; j < used; ++j) {
+                    values[used*i + j] = skew ? experts_count - used + j : (i + 3*j) % experts_count;
+                }
+            }
+            ggml_backend_tensor_set(t, values.data(), 0, values.size()*sizeof(int32_t));
+        }
+    }
+};
+
+struct test_expert_attention : public test_case {
+    int64_t tokens;
+    int64_t head;
+    test_expert_attention(int64_t tokens, int64_t head) : tokens(tokens), head(head) {}
+    std::string op_desc(ggml_tensor *) override { return "EXPERT_ATTENTION"; }
+    std::string vars() override { return VARS_TO_STR2(tokens, head); }
+    bool run_whole_graph() override { return true; }
+    bool use_weight_context() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+    ggml_tensor * build_graph(ggml_context * ctx) override { return build_graph(ctx, ctx); }
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * weights) override {
+        const int64_t width = 256;
+        const int64_t heads = 8;
+        const int64_t kv_heads = 2;
+        const int64_t kv_tokens = 256;
+        auto * input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, width, tokens);
+        auto * kv_input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, width, kv_tokens);
+        auto * mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv_tokens, GGML_PAD(tokens, 32));
+        ggml_set_name(mask, "ep_attn_mask");
+        auto * qw = ggml_new_tensor_2d(weights, GGML_TYPE_Q4_0, width, head*heads);
+        auto * kw = ggml_new_tensor_2d(weights, GGML_TYPE_Q4_0, width, head*kv_heads);
+        auto * vw = ggml_new_tensor_2d(weights, GGML_TYPE_Q4_0, width, head*kv_heads);
+        auto * ow = ggml_new_tensor_2d(weights, GGML_TYPE_Q4_0, head*heads, width);
+        ggml_set_name(qw, "ep_attn_q");
+        ggml_set_name(kw, "ep_attn_k");
+        ggml_set_name(vw, "ep_attn_v");
+        ggml_set_name(ow, "ep_attn_o");
+        auto * q = ggml_rms_norm(ctx, ggml_reshape_3d(ctx, ggml_mul_mat(ctx, qw, input), head, heads, tokens), 1e-6f);
+        auto * k = ggml_rms_norm(ctx, ggml_reshape_3d(ctx, ggml_mul_mat(ctx, kw, kv_input), head, kv_heads, kv_tokens), 1e-6f);
+        auto * v = ggml_reshape_3d(ctx, ggml_mul_mat(ctx, vw, kv_input), head, kv_heads, kv_tokens);
+        q = ggml_permute(ctx, q, 0, 2, 1, 3);
+        k = ggml_cast(ctx, ggml_permute(ctx, k, 0, 2, 1, 3), GGML_TYPE_F16);
+        v = ggml_cast(ctx, ggml_permute(ctx, v, 0, 2, 1, 3), GGML_TYPE_F16);
+        auto * attn = ggml_flash_attn_ext(ctx, q, k, v, mask, 1.0f/std::sqrt(float(head)), 0.0f, 0.0f);
+        auto * projected = ggml_mul_mat(ctx, ow, ggml_reshape_2d(ctx, attn, head*heads, tokens));
+        return ggml_add(ctx, input, projected);
+    }
+    void initialize_tensors(ggml_context * ctx) override {
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->op != GGML_OP_NONE) continue;
+            if (strcmp(t->name, "ep_attn_mask") == 0) ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
+            else init_tensor_uniform(t, -1.0f, 1.0f);
+        }
+    }
+};
+
+// Register only when explicitly selected; normal backend tests need no multi-GPU setup.
+static ggml_backend_meta_split_state test_expert_split(const ggml_tensor * t, void *) {
+    if (strncmp(t->name, "ep_attn_", 8) == 0 && strcmp(t->name, "ep_attn_mask") != 0) {
+        const auto axis = strcmp(t->name, "ep_attn_o") == 0 ? GGML_BACKEND_SPLIT_AXIS_0 : GGML_BACKEND_SPLIT_AXIS_1;
+        return {axis, {t->ne[axis]/2, t->ne[axis]/2}, {1}, 1};
+    }
+    if (strcmp(t->name, "ep_gate_up") == 0 || strcmp(t->name, "ep_down") == 0) {
+        return {GGML_BACKEND_SPLIT_AXIS_2, {t->ne[2]/3, t->ne[2] - t->ne[2]/3}, {1}, 1};
+    }
+    return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+}
+
 struct test_moe_training_grad : public test_case {
     std::string op_desc(ggml_tensor *) override { return "MOE_TRAINING_GRAD"; }
     std::string vars() override { return "experts=4,used=2,fused_gate_up=1,shared=1"; }
@@ -8095,6 +8221,22 @@ struct test_conv_3d : public test_case {
     }
 };
 
+struct test_scale_concat : public test_case {
+    const int64_t rows;
+
+    explicit test_scale_concat(int64_t rows) : rows(rows) {}
+
+    std::string vars() override { return VARS_TO_STR1(rows); }
+    std::string op_desc(ggml_tensor *) override { return "SCALE_CONCAT"; }
+    bool run_whole_graph() override { return true; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2816, rows);
+        auto * h = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2816, rows);
+        return ggml_concat(ctx, ggml_scale_bias(ctx, x, 0.75f, 0.125f), h, 0);
+    }
+};
+
 // GGML_OP_CONCAT
 struct test_concat : public test_case {
     const ggml_type type;
@@ -8221,22 +8363,6 @@ struct test_argsort : public test_case {
             }
         }
     }
-struct test_scale_concat : public test_case {
-    const int64_t rows;
-
-    explicit test_scale_concat(int64_t rows) : rows(rows) {}
-
-    std::string vars() override { return VARS_TO_STR1(rows); }
-    std::string op_desc(ggml_tensor *) override { return "SCALE_CONCAT"; }
-    bool run_whole_graph() override { return true; }
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        auto * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2816, rows);
-        auto * h = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2816, rows);
-        return ggml_concat(ctx, ggml_scale_bias(ctx, x, 0.75f, 0.125f), h, 0);
-    }
-};
-
 };
 
 // GGML_OP_TOP_K
@@ -14822,6 +14948,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_rope(GGML_TYPE_F32, {256,  8, 512, 1}, 256, GGML_ROPE_TYPE_NEOX,   512, 1.0f, 0.0f, 1.0f, false, 0, true)); // gemma4 E2B sliding
     test_cases.emplace_back(new test_rope(GGML_TYPE_F32, {512,  8, 512, 1}, 128, GGML_ROPE_TYPE_NEOX,   512, 1.0f, 0.0f, 1.0f, true,  0, true)); // gemma4 E4B global
 
+    test_cases.emplace_back(new test_scale_concat(1));
+    test_cases.emplace_back(new test_scale_concat(7));
     for (int v : { 0, 1, 2, 3, 16 }) {
         for (int dim : { 0, 1, 2, 3, }) {
             test_cases.emplace_back(new test_concat(GGML_TYPE_F32, {11, 12, 13, 14}, 7, dim, v));
@@ -14948,8 +15076,6 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, { 1100, 33000, 1, 1 }, 16));
 
     // qwen4exp QSA indexer top-k fusion (get_rows + f16 mask + top_k)
-    test_cases.emplace_back(new test_scale_concat(1));
-    test_cases.emplace_back(new test_scale_concat(7));
     test_cases.emplace_back(new test_topk_qsa(512,  2048,  1, 1, 1500));
     test_cases.emplace_back(new test_topk_qsa(512,  2048,  2, 1, 1500));
     test_cases.emplace_back(new test_topk_qsa(256,  2048,  4, 2, 2000));
@@ -15166,6 +15292,22 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 
     for (int target : { 1, 2 }) {
         test_cases.emplace_back(new test_flash_attn_ext_grad(false, 0.0f, 0.0f, target));
+    }
+    for (int64_t tokens : {5, 32, 128}) {
+        for (int64_t head : {64, 256, 512}) {
+            test_cases.emplace_back(new test_expert_attention(tokens, head));
+        }
+    }
+    for (int64_t tokens : {1, 5, 32, 127, 256}) {
+        for (int64_t hidden : {64, 96, 128, 704}) {
+            for (bool skew : {false, true}) {
+                test_cases.emplace_back(new test_moe_expert_parallel(tokens, hidden, skew));
+            }
+        }
+    }
+    for (int64_t tokens : {1, 5, 127, 256}) {
+        test_cases.emplace_back(new test_moe_expert_parallel(tokens, 704, false, 256, 16, 8));
+        test_cases.emplace_back(new test_moe_expert_parallel(tokens, 704, true, 256, 16, 8));
     }
     test_cases.emplace_back(new test_moe_training_grad());
     test_cases.emplace_back(new test_mul_mat_id_grad(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 3, 2, 4));
@@ -15960,6 +16102,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
 // Test cases for performance evaluation: should be representative of real-world use cases
 static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+    for (int64_t tokens : {32, 128, 512, 2048}) {
+        test_cases.emplace_back(new test_moe_expert_parallel(tokens, 704, false, 2816, 128, 8));
+    }
+
     for (int tokens : {1, 256}) {
         test_cases.emplace_back(new test_mul_mat_id_weighted_sum(tokens, 2816, 128));
         test_cases.emplace_back(new test_mul_mat_id_weighted_sum(tokens, 2816, 128, 8, true));
@@ -17225,6 +17371,17 @@ int main(int argc, char ** argv) {
     // load and enumerate backends
     ggml_backend_load_all();
 
+    if (backend_filter && strcmp(backend_filter, "Meta(CUDA0,CUDA1)") == 0) {
+        auto * first = ggml_backend_dev_by_name("CUDA0");
+        auto * second = ggml_backend_dev_by_name("CUDA1");
+        if (!first || !second) {
+            fprintf(stderr, "expert parallel test requires CUDA0 and CUDA1\n");
+            return 1;
+        }
+        ggml_backend_dev_t devices[] = {first, second};
+        ggml_backend_device_register(ggml_backend_meta_device(devices, 2, test_expert_split, nullptr));
+    }
+
     if (backend_filter != NULL) {
         bool found = false;
         std::string names;
@@ -17277,7 +17434,7 @@ int main(int argc, char ** argv) {
         GGML_ASSERT(backend != NULL);
 
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-        auto ggml_backend_set_n_threads_fn = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
+        auto ggml_backend_set_n_threads_fn = reg ? (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads") : nullptr;
         if (ggml_backend_set_n_threads_fn) {
             ggml_backend_set_n_threads_fn(backend.get(), std::max<int>(1, N_THREADS/2));
         }

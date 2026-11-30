@@ -6,14 +6,45 @@
 #include "llama-impl.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
+#include "ggml-paged-prope.h"
 
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <set>
 #include <stdexcept>
+
+static ggml_tensor * paged_prope_norm(const llama_layer & layer, int64_t dim) {
+    auto * norm = layer.attn_k_norm;
+    auto * freqs = layer.rope_freqs;
+    if (dim != GGML_PAGED_PROPE_DIM || layer.wv || layer.wqkv || !norm || !freqs ||
+            !norm->buffer || !freqs->buffer ||
+            norm->type != GGML_TYPE_F32 || ggml_nelements(norm) != dim ||
+            freqs->type != GGML_TYPE_F32 || ggml_nelements(freqs) != dim/2) {
+        return nullptr;
+    }
+    std::array<float, GGML_PAGED_PROPE_DIM/2> factors;
+    std::array<float, GGML_PAGED_PROPE_DIM> weights;
+    ggml_backend_tensor_get(freqs, factors.data(), 0, sizeof(factors));
+    ggml_backend_tensor_get(norm, weights.data(), 0, sizeof(weights));
+    for (size_t i = 0; i < factors.size(); ++i) {
+        if (factors[i] != (i < GGML_PAGED_PROPE_PAIRS ? 1.0f : 1e30f)) {
+            return nullptr;
+        }
+    }
+    for (size_t i = 0; i < weights.size(); ++i) {
+        if (i%(GGML_PAGED_PROPE_DIM/2) < GGML_PAGED_PROPE_PAIRS) {
+            continue;
+        }
+        if (!std::isfinite(weights[i]) || weights[i] <= 0.0f || weights[i] > 1.0f) {
+            return nullptr;
+        }
+    }
+    return norm;
+}
 
 llama_kv_cache_paged::llama_kv_cache_paged(
         const llama_model & model, const llama_memory_params & params, const llama_cparams & cp) :
@@ -40,6 +71,9 @@ llama_kv_cache_paged::llama_kv_cache_paged(
         for (size_t i = 0; i < table_cache[dom].size(); i += 2) { table_cache[dom][i] = -1; }
     }
     std::set<ggml_backend_dev_t> accelerators;
+    const char * prope_env = std::getenv("LLAMA_PAGED_KV_PROPE");
+    const bool use_prope = prope_env && std::strcmp(prope_env, "1") == 0;
+    uint32_t prope_layers = 0;
     for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) {
         if (!model.hparams.has_kv(il)) { throw std::runtime_error("paged KV does not support shared KV layers"); }
         const bool swa = model.hparams.is_swa(il);
@@ -58,6 +92,7 @@ llama_kv_cache_paged::llama_kv_cache_paged(
             accelerators.insert(weight_dev);
         }
         auto * dev = cp.offload_kqv ? weight_dev : nullptr;
+        ggml_tensor * prope_norm = nullptr;
         auto * buft = dev ? ggml_backend_dev_buffer_type(dev) : ggml_backend_cpu_buffer_type();
         if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
             accelerators.insert(dev);
@@ -66,18 +101,27 @@ llama_kv_cache_paged::llama_kv_cache_paged(
             if (!strcmp(name, "Vulkan") && type_k != GGML_TYPE_F16 && type_k != GGML_TYPE_Q8_KV) {
                 throw std::runtime_error("Vulkan paged KV supports F16 and Q8_KV only");
             }
+            if (use_prope && !swa && type_k == GGML_TYPE_F16 && !strcmp(name, "CUDA") &&
+                    model.hparams.rope_type == LLAMA_ROPE_TYPE_NEOX && model.hparams.n_rot(il) == dim) {
+                prope_norm = paged_prope_norm(model.layers[il], dim);
+            }
         }
         if (accelerators.size() > 1) { throw std::runtime_error("paged KV supports CPU plus one GPU device"); }
         ggml_init_params ip = {ggml_tensor_overhead(), nullptr, true};
         ggml_context_ptr ctx(ggml_init(ip));
         if (!ctx) { throw std::runtime_error("failed to create paged KV context"); }
-        ggml_tensor * cache = ggml_new_tensor_4d(ctx.get(), type_k, dim, block_size, 2*hk, current[swa].capacity);
+        ggml_tensor * cache = ggml_new_tensor_4d(ctx.get(), type_k, prope_norm ? GGML_PAGED_PROPE_STRIDE : dim,
+                block_size, prope_norm ? hk : 2*hk, current[swa].capacity);
         ggml_format_name(cache, "paged_kv_l%u", il);
         ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft));
         if (!buf) { throw std::runtime_error("failed to allocate paged KV pool"); }
         ggml_backend_buffer_clear(buf.get(), 0);
-        layers.push_back({swa, cache, dev});
+        layers.push_back({swa, cache, dev, nullptr, prope_norm});
+        prope_layers += prope_norm != nullptr;
         contexts.push_back(std::move(ctx)); buffers.push_back(std::move(buf));
+    }
+    if (use_prope) {
+        LLAMA_LOG_INFO("%s: using 1.6 bpw p-RoPE correction on %u global CUDA layers\n", __func__, prope_layers);
     }
     LLAMA_LOG_INFO("%s: paged KV block_size=%u, full pages=%u, SWA pages=%u\n", __func__, block_size, base_pages, swa_pages);
     auto * table_buft = ggml_backend_cpu_buffer_type();
@@ -575,6 +619,9 @@ void llama_kv_cache_paged::set_kv_hadamard_policy(bool k, bool v, bool ks, bool 
     std::array<int64_t, 2> next_k = {}, next_v = {};
     for (const auto & l : layers) {
         const int dom = l.swa;
+        if (l.prope_norm && (keys[dom] || values[dom])) {
+            throw std::runtime_error("paged p-RoPE correction does not support Hadamard rotation");
+        }
         if (keys[dom]) {
             const int64_t d = l.cache->ne[0], n = d & -d;
             next_k[dom] = next_k[dom] ? std::min(next_k[dom], n) : n;

@@ -32,16 +32,6 @@
 //////////////////////////////////////////////////
 // utils
 
-template <class Iter>
-static std::string tokens_to_str(llama_context * ctx, Iter begin, Iter end) {
-    std::string ret;
-    for (; begin != end; ++begin) {
-        ret += common_token_to_piece(ctx, *begin);
-    }
-
-    return ret;
-}
-
 static void print_usage(int, char ** argv) {
     printf("\nexample usage:\n");
     printf("\n    CPU only:   %s -m ./llama-3.Q4_K_M.gguf\n", argv[0]);
@@ -56,118 +46,105 @@ static void print_usage(int, char ** argv) {
 
 // cb_eval is reused for each pair of positive - negative prompt
 struct callback_data {
-    ggml_context * ctx_ggml = nullptr;   // holds v_pos, v_neg, v_diff_filtered
+    ggml_context * ctx_ggml = nullptr;
 
-    int n_layers = 0;
     int n_tokens = 0;
     bool is_eval_pos = true;
+    std::vector<std::pair<bool, int>> mixed_rows;
+    std::vector<float> mixed_storage;
 
     // each element of the vector correspond to one layer
     std::vector<struct ggml_tensor *> v_pos; // vector of matrices of size [n_embd, n_tokens]
     std::vector<struct ggml_tensor *> v_neg; // vector of matrices of size [n_embd, n_tokens]
-    std::vector<struct ggml_tensor *> v_diff_filtered;   // vector of matrices of size [n_embd, n_nonzero_rows]. NOTE: n_nonzero_rows maybe different for each layer
 
-    // save a tensor into either v_pos or v_neg (decided by is_eval_pos)
-    void save_tensor_for_layer(struct ggml_tensor * t) {
-        GGML_ASSERT(t->type == GGML_TYPE_F32);
+    std::vector<int> layers;
+    std::vector<int64_t> rows_pos;
+    std::vector<int64_t> rows_neg;
+    std::vector<std::vector<float>> storage_pos;
+    std::vector<std::vector<float>> storage_neg;
 
-        if (ctx_ggml == nullptr) {
-            // alloc a new ctx_ggml if needed
-            struct ggml_init_params params_ggml = {
-                /*.mem_size   =*/ ggml_tensor_overhead() * n_layers * 3u,
-                /*.mem_buffer =*/ NULL,
-                /*.no_alloc   =*/ true,
-            };
-            ctx_ggml = ggml_init(params_ggml);
+    ggml_tensor * tensor_for_layer(struct ggml_tensor * t, size_t layer) {
+        GGML_ASSERT(t->type == GGML_TYPE_F32 && ggml_is_contiguous(t));
+        if (!ctx_ggml) {
+            ggml_init_params allocation = { ggml_tensor_overhead() * layers.size() * 2, nullptr, true };
+            ctx_ggml = ggml_init(allocation);
+            GGML_ASSERT(ctx_ggml);
         }
-
-        // copy tensor data
-        auto n_bytes = ggml_nbytes(t);
-        struct ggml_tensor * t_layer = ggml_new_tensor_2d(ctx_ggml, t->type, t->ne[0], t->ne[1]);
-        t_layer->data = malloc(n_bytes); // TODO @ngxson : get rid of this malloc somehow
-        ggml_backend_tensor_get(t, t_layer->data, 0, n_bytes);
-        ggml_set_name(t_layer, ggml_get_name(t));
-        //print_debug_tensor(t_layer);
-
-        if (is_eval_pos) {
-            v_pos.push_back(t_layer);
-        } else {
-            v_neg.push_back(t_layer);
+        auto & tensors = is_eval_pos ? v_pos : v_neg;
+        auto & rows = is_eval_pos ? rows_pos : rows_neg;
+        if (tensors.empty()) {
+            tensors.resize(layers.size(), nullptr);
+            rows.resize(layers.size(), 0);
         }
+        auto * & output = tensors[layer];
+        if (!output) {
+            output = ggml_new_tensor_2d(ctx_ggml, t->type, t->ne[0], n_tokens);
+            auto & storage = is_eval_pos ? storage_pos : storage_neg;
+            if (storage.empty()) storage.resize(layers.size());
+            storage[layer].resize(ggml_nelements(output));
+            output->data = storage[layer].data();
+        }
+        return output;
     }
 
-    // calculate diff (v_pos - v_neg) and place the result back to v_pos
-    // all zero rows in the diff tensor will also be removed
-    // NOTE: final layer is ignored. we only have (n_layers - 1) to process
-    std::vector<struct ggml_tensor *> calc_diff() {
-        for (float il = 0; il < v_pos.size(); il++) {
-            float * a = (float *) v_pos[il]->data;
-            float * b = (float *) v_neg[il]->data;
-            size_t n_elem = ggml_nelements(v_pos[il]);
-            for (size_t j = 0; j < n_elem; j++) {
-                a[j] -= b[j];
-            }
-            //print_debug_tensor(v_pos[i]);
-            auto diff_filtered = filter_nonzero_rows(v_pos[il]);
-            v_diff_filtered.push_back(diff_filtered);
-        }
-        return v_diff_filtered; // for convenient, we return the result std::vector
-    }
-
-    // delete zero rows from a given 2D tensor
-    struct ggml_tensor * filter_nonzero_rows(struct ggml_tensor * a) {
-        //printf("filter_nonzero_rows\n");
-        auto is_row_all_zeros = [](struct ggml_tensor * t, int row, float eps) -> bool {
-            // check if given row containing all zero elements
-            int n_cols = t->ne[0]; // hint: should be equal to n_embd
-            for (int col = 0; col < n_cols; ++col) {
-                if (ggml_get_f32_nd(t, col, row, 0, 0) > eps) {
-                    return false;
+    void save_tensor_for_layer(struct ggml_tensor * t, size_t layer) {
+        if (!mixed_rows.empty()) {
+            GGML_ASSERT(t->ne[1] == int64_t(mixed_rows.size()));
+            mixed_storage.resize(ggml_nelements(t));
+            ggml_backend_tensor_get(t, mixed_storage.data(), 0, ggml_nbytes(t));
+            for (bool positive : {true, false}) {
+                is_eval_pos = positive;
+                auto * output = tensor_for_layer(t, layer);
+                auto & rows = positive ? rows_pos : rows_neg;
+                for (size_t row = 0; row < mixed_rows.size(); ++row) {
+                    if (mixed_rows[row].first != positive) continue;
+                    const int destination = mixed_rows[row].second;
+                    GGML_ASSERT(destination >= 0 && destination < n_tokens);
+                    memcpy(static_cast<float *>(output->data) + int64_t(destination)*t->ne[0],
+                           mixed_storage.data() + row*t->ne[0], t->nb[1]);
+                    ++rows[layer];
                 }
             }
-            return true;
-        };
-        std::vector<int> rows_to_copy; // the idx of non-zero cols (to be copied to row of diff_filtered)
-        for (int i_row = 0; i_row < a->ne[1]; i_row++) {
-            if (!is_row_all_zeros(a, i_row, 1e-6)) {
-                rows_to_copy.push_back(i_row);
-            }
+            return;
         }
+        auto * output = tensor_for_layer(t, layer);
+        auto & rows = is_eval_pos ? rows_pos : rows_neg;
+        GGML_ASSERT(t->ne[1] > 0 && rows[layer] + t->ne[1] <= n_tokens);
+        auto * destination = static_cast<uint8_t *>(output->data) + rows[layer] * output->nb[1];
+        ggml_backend_tensor_get(t, destination, 0, ggml_nbytes(t));
+        rows[layer] += t->ne[1];
+    }
 
-        // get "n_nonzero_rows" for the output "diff_filtered"
-        int n_nonzero_rows = rows_to_copy.size();
-        //printf("n_nonzero_rows: %d\n", n_nonzero_rows);
-        int n_embd = a->ne[0];
-        GGML_ASSERT(n_nonzero_rows > 0);
-
-        // diff_filtered: [n_embd, n_nonzero_rows]
-        struct ggml_tensor * diff_filtered = ggml_new_tensor_2d(
-            ctx_ggml, GGML_TYPE_F32, n_embd, n_nonzero_rows);
-        ggml_format_name(diff_filtered, "diff_filtered_%s", a->name);
-        diff_filtered->data = malloc(ggml_nbytes(diff_filtered));
-
-        // copy non-zero rows
-        for (int dest_row = 0; dest_row < n_nonzero_rows; dest_row++) {
-            int src_row = rows_to_copy[dest_row];
-            for (int i = 0; i < n_embd; i++) {
-                float src_elem = ggml_get_f32_nd(a, i, src_row, 0, 0);
-                ggml_set_f32_nd(diff_filtered, i, dest_row, 0, 0, src_elem);
+    // Compact the differences in place, keeping negative-only rows too.
+    std::vector<struct ggml_tensor *> calc_diff() {
+        GGML_ASSERT(v_pos.size() == layers.size() && v_neg.size() == layers.size());
+        for (size_t il = 0; il < layers.size(); ++il) {
+            GGML_ASSERT(rows_pos[il] == n_tokens && rows_neg[il] == n_tokens);
+            auto * output = v_pos[il];
+            auto * a = static_cast<float *>(output->data);
+            const auto * b = static_cast<const float *>(v_neg[il]->data);
+            const int64_t width = output->ne[0];
+            int64_t kept = 0;
+            for (int row = 0; row < n_tokens; ++row) {
+                bool nonzero = false;
+                for (int64_t col = 0; col < width; ++col) {
+                    float value = a[row * width + col] - b[row * width + col];
+                    a[kept * width + col] = value;
+                    nonzero |= std::abs(value) > 1e-6f;
+                }
+                kept += nonzero;
             }
+            output->ne[1] = kept;
         }
-
-        //print_debug_tensor(diff_filtered);
-
-        return diff_filtered;
+        return v_pos;
     }
 
     // we don't implement destructor, because we want to reuse callback_data. we just want to free the tensors
     void reset() {
-        for (auto ptr : v_pos) free(ptr->data);
-        for (auto ptr : v_neg) free(ptr->data);
-        for (auto ptr : v_diff_filtered) free(ptr->data);
         v_pos.clear();
         v_neg.clear();
-        v_diff_filtered.clear();
+        rows_pos.clear();
+        rows_neg.clear();
         if (ctx_ggml) {
             ggml_free(ctx_ggml);
         }
@@ -183,6 +160,7 @@ struct train_context {
     ggml_context * ctx_ggml;
     int n_embd;
     int n_layers;
+    bool use_mean;
 
     /* pair of prompts to be used for generating final vector */
     std::vector<std::string> positive_entries;
@@ -198,7 +176,7 @@ struct train_context {
     // v_diff_tmp will get converted unto v_diff later on
     std::vector<std::vector<uint8_t>> v_diff_tmp;
 
-    train_context(int n_embd_, int n_layers_) {
+    train_context(int n_embd_, int n_layers_, bool mean) : use_mean(mean) {
         n_embd = n_embd_;
         n_layers = n_layers_;
         struct ggml_init_params params_ggml = {
@@ -222,9 +200,22 @@ struct train_context {
         for (int il = 0; il < n_layers - 1; il++) {
             auto t = diff_filtered[il];
             auto & diff_tmp = v_diff_tmp[il];
-            size_t curr_size = diff_tmp.size();
-            diff_tmp.resize(curr_size + ggml_nbytes(t));
-            memcpy(diff_tmp.data() + curr_size, t->data, ggml_nbytes(t));
+            if (use_mean) {
+                if (diff_tmp.empty()) {
+                    diff_tmp.resize(size_t(n_embd) * sizeof(float), 0);
+                }
+                auto * sums = reinterpret_cast<float *>(diff_tmp.data());
+                const auto * values = static_cast<const float *>(t->data);
+                for (int64_t row = 0; row < t->ne[1]; ++row) {
+                    for (int col = 0; col < n_embd; ++col) {
+                        sums[col] += values[row * n_embd + col];
+                    }
+                }
+            } else {
+                size_t curr_size = diff_tmp.size();
+                diff_tmp.resize(curr_size + ggml_nbytes(t));
+                memcpy(diff_tmp.data() + curr_size, t->data, ggml_nbytes(t));
+            }
         }
     }
 
@@ -258,7 +249,7 @@ struct train_context {
             v_diff.push_back(diff);
             print_debug_tensor(diff);
             // free memory of diff_tmp
-            diff_tmp.resize(0);
+            std::vector<uint8_t>().swap(diff_tmp);
         }
     }
 
@@ -328,33 +319,76 @@ static std::vector<std::string> ctrlvec_load_prompt_file(std::string path, bool 
 
 static bool cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
     auto * cb_data = (callback_data *) user_data;
-    static const char * l_out_name = "l_out";
-    const bool is_l_out = strncmp(t->name, l_out_name, strlen(l_out_name)) == 0;
-
+    int layer = -1;
+    char suffix;
+    if (strncmp(t->name, "l_out-", 6) != 0 || sscanf(t->name, "l_out-%d%c", &layer, &suffix) != 1) {
+        return ask ? false : true;
+    }
+    auto found = std::find(cb_data->layers.begin(), cb_data->layers.end(), layer);
     if (ask) {
-        return is_l_out;
+        return found != cb_data->layers.end();
     }
-
-    if (!is_l_out || t->ne[1] != cb_data->n_tokens) {
-        return true;
-    }
-
-    // save the tensor to current context
-    cb_data->save_tensor_for_layer(t);
-    return true;
-}
-
-static bool get_hidden_layers(llama_context * ctx, std::vector<llama_token> & tokens) {
-    llama_memory_clear(llama_get_memory(ctx), true);
-    common_batch batch = common_batch_get_one(ctx, tokens);
-    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
-        fprintf(stderr, "%s : failed to eval\n", __func__);
-        return false;
+    if (found != cb_data->layers.end()) {
+        cb_data->save_tensor_for_layer(t, found - cb_data->layers.begin());
     }
     return true;
 }
 
-static void export_gguf(const std::vector<struct ggml_tensor *> & v_ctrl, const std::string fname, const std::string model_hint) {
+static bool get_hidden_layers(llama_context * ctx, const std::vector<tokenized_prompt> & prompts,
+                              size_t begin, size_t end, bool positive) {
+    llama_memory_clear(llama_get_memory(ctx), false);
+    common_batch batch(ctx);
+    for (size_t i = begin; i < end; ++i) {
+        const auto & tokens = positive ? prompts[i].tokens_pos : prompts[i].tokens_neg;
+        for (size_t pos = 0; pos < tokens.size(); ++pos) {
+            batch.add(tokens[pos], pos, i - begin, false);
+        }
+    }
+    const int32_t chunk = std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+    for (int32_t offset = 0; offset < batch.size(); offset += chunk) {
+        const int32_t count = std::min(chunk, batch.size() - offset);
+        // Keep one output so models may crop the final layer and the LM head.
+        batch.set_output(offset + count - 1, true);
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get_sub_batch(offset, count))) {
+            fprintf(stderr, "%s: failed to evaluate batch\n", __func__);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool get_hidden_layers_paired(llama_context * ctx, const std::vector<tokenized_prompt> & prompts,
+                                     size_t begin, size_t end, callback_data & data) {
+    llama_memory_clear(llama_get_memory(ctx), false);
+    common_batch batch(ctx);
+    std::vector<std::pair<bool, int>> rows;
+    const int32_t chunk = std::min(llama_n_batch(ctx), llama_n_ubatch(ctx));
+    const size_t step = std::max(1, chunk/2);
+    int destination = 0;
+    for (size_t i = begin; i < end; ++i) {
+        const auto & prompt = prompts[i];
+        for (size_t pos = 0; pos < prompt.max_seq_len; pos += step) {
+            for (bool positive : {true, false}) {
+                const auto & tokens = positive ? prompt.tokens_pos : prompt.tokens_neg;
+                for (size_t j = pos; j < std::min(pos + step, tokens.size()); ++j) {
+                    batch.add(tokens[j], j, 2*(i - begin) + !positive, false);
+                    rows.emplace_back(positive, destination + j);
+                }
+            }
+        }
+        destination += prompt.max_seq_len;
+    }
+    for (int32_t offset = 0; offset < batch.size(); offset += chunk) {
+        const int32_t count = std::min(chunk, batch.size() - offset);
+        data.mixed_rows.assign(rows.begin() + offset, rows.begin() + offset + count);
+        batch.set_output(offset + count - 1, true);
+        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get_sub_batch(offset, count))) return false;
+    }
+    data.mixed_rows.clear();
+    return true;
+}
+
+static void export_gguf(const std::vector<struct ggml_tensor *> & v_ctrl, const std::string fname, const std::string model_hint, const std::vector<int> & layers, int n_layers, bool selected) {
     struct gguf_context * ctx = gguf_init_empty();
 
     const std::string arch = "controlvector";
@@ -362,7 +396,18 @@ static void export_gguf(const std::vector<struct ggml_tensor *> & v_ctrl, const 
     gguf_set_val_str(ctx, (arch + ".model_hint").c_str(), model_hint.c_str());
     gguf_set_val_i32(ctx, (arch + ".layer_count").c_str(), v_ctrl.size());
 
+    if (selected) {
+        gguf_set_val_i32(ctx, "controlvector.model_layer_count", n_layers);
+        gguf_set_val_str(ctx, "controlvector.target", "layer_output");
+        std::string names;
+        for (int layer : layers) {
+            if (!names.empty()) names += ",";
+            names += std::to_string(layer);
+        }
+        gguf_set_val_str(ctx, "controlvector.layers", names.c_str());
+    }
     for (size_t i = 0; i < v_ctrl.size(); ++i) {
+        ggml_format_name(v_ctrl[i], "direction.%d", selected ? layers[i] : layers[i] + 1);
         gguf_add_tensor(ctx, v_ctrl[i]);
         print_debug_tensor(v_ctrl[i]);
         printf("Added tensor: %s\n", v_ctrl[i]->name);
@@ -414,6 +459,14 @@ int main(int argc, char ** argv) {
     }
 
 
+    if (params.n_parallel < 1 || params.n_parallel > 64) {
+        fprintf(stderr, "parallel sequences must be between 1 and 64\n");
+        return 1;
+    }
+    const int parallel_pairs = params.n_parallel;
+    const bool paired_batch = !getenv("LLAMA_CVECTOR_SEPARATE_SIGNS");
+    if (paired_batch) params.n_parallel *= 2;
+    params.kv_unified = params.kv_unified || params.n_parallel > 1;
     callback_data cb_data;
 
     // pass the callback to the backend scheduler
@@ -432,6 +485,13 @@ int main(int argc, char ** argv) {
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
 
+    if (!model || !ctx) {
+        return 1;
+    }
+    if (parallel_pairs > 1 && (llama_model_is_recurrent(model) || llama_model_is_hybrid(model))) {
+        fprintf(stderr, "parallel activation collection requires an attention model\n");
+        return 1;
+    }
     // int n_ctx = llama_n_ctx(ctx);
     int n_layers = llama_model_n_layer(model);
     int n_embd = llama_model_n_embd(model);
@@ -441,10 +501,23 @@ int main(int argc, char ** argv) {
     llama_model_meta_val_str(model, "general.architecture", model_hint, 128);
 
     // init train_context
-    train_context ctx_train(n_embd, n_layers);
+    if (params.cvector_layers.empty()) {
+        for (int il = 0; il < n_layers - 1; ++il) {
+            cb_data.layers.push_back(il);
+        }
+    } else {
+        for (int il : params.cvector_layers) {
+            if (il < 0 || il >= n_layers - 1) {
+                fprintf(stderr, "control vector layers must be between 0 and %d\n", n_layers - 2);
+                return 1;
+            }
+        }
+        cb_data.layers = params.cvector_layers;
+    }
+    train_context ctx_train(n_embd, cb_data.layers.size() + 1, params.cvector_dimre_method == DIMRE_METHOD_MEAN);
 
     // load and prepare entries for training
-    prepare_entries(params, ctx_train);
+    if (prepare_entries(params, ctx_train)) return 1;
 
     // we have to pretokenize everything because otherwise we don't know how much overhead to allocate ctx_diffs_wrapped
     std::vector<tokenized_prompt> tokenized_prompts;
@@ -457,38 +530,42 @@ int main(int argc, char ** argv) {
 
     std::cout << "n_total_tokens: " << n_total_tokens << std::endl;
 
-    for(size_t i = 0; i < ctx_train.positive_entries.size(); ++i) {
-        bool success = false;
-        tokenized_prompt t = tokenized_prompts[i];
-        cb_data.n_layers = n_layers;
-        cb_data.n_tokens = t.max_seq_len;
-
-        printf("Evaluating prompt[%d/%d]: \"%s\" - \"%s\" (%d tokens)\n",
-            (int) i+1, (int) ctx_train.positive_entries.size(),
-            tokens_to_str(ctx, t.tokens_pos.cbegin(), t.tokens_pos.cend()).c_str(),
-            tokens_to_str(ctx, t.tokens_neg.cbegin(), t.tokens_neg.cend()).c_str(),
-            (int) t.max_seq_len);
-
-        cb_data.is_eval_pos = true;
-        success = get_hidden_layers(ctx, t.tokens_pos);
-        if (!success) break;
-
-        cb_data.is_eval_pos = false;
-        success = get_hidden_layers(ctx, t.tokens_neg);
-        if (!success) break;
-
-        // calculate diff and remove all zero rows
-        auto v_diff_filtered = cb_data.calc_diff();
-
-        // save & concat the filtered v_diff to ctx_train
-        ctx_train.concat_diff_tmp(v_diff_filtered);
-
-        // reset for next iteration
+    const double started = ggml_time_us() * 1e-6;
+    for (size_t begin = 0; begin < tokenized_prompts.size();) {
+        size_t end = begin;
+        size_t tokens = 0;
+        while (end < tokenized_prompts.size() && end - begin < size_t(parallel_pairs)) {
+            size_t length = tokenized_prompts[end].max_seq_len;
+            if (length > llama_n_ctx_seq(ctx)) {
+                fprintf(stderr, "prompt %zu needs %zu tokens, context per sequence is %u\n", end + 1, length, llama_n_ctx_seq(ctx));
+                return 1;
+            }
+            if (tokens + length > llama_n_ctx(ctx)) break;
+            tokens += length;
+            ++end;
+        }
+        GGML_ASSERT(end > begin && tokens <= INT_MAX);
+        cb_data.n_tokens = tokens;
+        if (paired_batch && end - begin == 1 && 2*tokens <= llama_n_ctx(ctx) && !llama_model_is_recurrent(model) && !llama_model_is_hybrid(model)) {
+            if (!get_hidden_layers_paired(ctx, tokenized_prompts, begin, end, cb_data)) return 1;
+        } else {
+            cb_data.is_eval_pos = true;
+            if (!get_hidden_layers(ctx, tokenized_prompts, begin, end, true)) return 1;
+            cb_data.is_eval_pos = false;
+            if (!get_hidden_layers(ctx, tokenized_prompts, begin, end, false)) return 1;
+        }
+        ctx_train.concat_diff_tmp(cb_data.calc_diff());
         cb_data.reset();
+        printf("Evaluated prompts %zu-%zu/%zu (%zu tokens per sign), elapsed %.3f s\n",
+               begin + 1, end, tokenized_prompts.size(), tokens, ggml_time_us() * 1e-6 - started);
+        fflush(stdout);
+        begin = end;
     }
 
     // done with the model, we can now free it to make gain some memory
-    printf("Done evaluate prompts, unload model...\n");
+    printf("Done evaluating prompts.\n");
+    llama_perf_context_print(ctx);
+    llama_init.reset();
 
     bool use_pca = params.cvector_dimre_method == DIMRE_METHOD_PCA;
 
@@ -508,7 +585,7 @@ int main(int argc, char ** argv) {
     }
 
     // write output vectors to gguf
-    export_gguf(ctx_train.v_final, params.out_file, model_hint);
+    export_gguf(ctx_train.v_final, params.out_file, model_hint, cb_data.layers, n_layers, !params.cvector_layers.empty());
 
     llama_backend_free();
 

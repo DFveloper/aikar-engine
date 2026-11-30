@@ -909,6 +909,7 @@ struct common_params {
     bool parse_special          = false; // whether to parse special tokens during imatrix tokenization
 
     // cvector-generator params
+    std::vector<int> cvector_layers;
     int n_pca_batch = 100;
     int n_pca_iterations = 1000;
     dimre_method cvector_dimre_method = DIMRE_METHOD_PCA;

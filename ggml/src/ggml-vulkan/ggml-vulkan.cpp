@@ -17404,7 +17404,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                 return true;
             }
         case GGML_OP_PAGED_ATTN:
-            return op->src[0]->ne[0] <= 1024 && op->src[0]->ne[0]%64 == 0 &&
+            return !op->src[7] && op->src[0]->ne[0] <= 1024 && op->src[0]->ne[0]%64 == 0 &&
                 (op->src[3]->type == GGML_TYPE_F16 || op->src[3]->type == GGML_TYPE_Q8_KV) &&
                 ggml_nbytes(op->src[3])/2 <= UINT32_MAX;
         case GGML_OP_FLASH_ATTN_BACK: {

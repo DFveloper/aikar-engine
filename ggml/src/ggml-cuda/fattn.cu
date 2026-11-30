@@ -917,7 +917,13 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
 
     // only the MMA kernel reads K/V through kv_rows
     if (kv_rows) {
-        return GGML_CUDA_CC_IS_NVIDIA(cc) && turing_mma_available(cc) && mask && Q->ne[0] != 40 && Q->ne[0] != 72 ?
+        for (const ggml_tensor * tensor : {K, V}) {
+            if (tensor->type == GGML_TYPE_F16) continue;
+            const bool convertible = ggml_is_contiguously_allocated(tensor) ?
+                ggml_get_to_fp16_cuda(tensor->type) != nullptr : ggml_get_to_fp16_nc_cuda(tensor->type) != nullptr;
+            if (!convertible) return BEST_FATTN_KERNEL_NONE;
+        }
+        return GGML_CUDA_CC_IS_NVIDIA(cc) && volta_mma_available(cc) && mask && Q->ne[0] != 40 && Q->ne[0] != 72 ?
             BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
     }
 

@@ -1,6 +1,83 @@
 // Adapted from llama.cpp PR #22569 (matiaslin).
 #include "pagedattn.cuh"
 #include "cpy-utils.cuh"
+#include "ggml-paged-prope.h"
+
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+struct paged_prope_codes {
+    uint16_t bits[256] = {};
+
+    constexpr paged_prope_codes() {
+        for (int i = 0; i < 243; ++i) {
+            int code = i;
+            for (int j = 0; j < 5; ++j) {
+                bits[i] |= (code%3) << (2*j);
+                code /= 3;
+            }
+        }
+    }
+};
+
+static __device__ const paged_prope_codes paged_prope_decode;
+
+static __device__ __forceinline__ half paged_prope_predict(half value, float norm) {
+    return __float2half_rn(__fmul_rn(__half2float(value), norm));
+}
+
+static __global__ void paged_write_prope(
+        const float * k, const float * v, const float * norm, char * cache, const int * slots,
+        int hk, int ns, int bs, size_t token_stride, size_t head_stride, size_t page_stride) {
+    constexpr int dim = GGML_PAGED_PROPE_DIM, pairs = GGML_PAGED_PROPE_PAIRS;
+    constexpr int half_dim = dim/2, nonrot_half = half_dim - pairs;
+    const int h = blockIdx.x%hk, t = blockIdx.x/hk, i = threadIdx.x;
+    k += blockIdx.x*dim;
+    v += blockIdx.x*dim;
+    for (int seq = 0; seq < ns; ++seq) {
+        const int slot = slots[t*ns + seq];
+        if (slot < 0) {
+            continue;
+        }
+        auto * row = reinterpret_cast<half *>(cache + (slot/bs)*page_stride + h*head_stride + (slot%bs)*token_stride);
+        row[i] = __float2half_rn(v[i]);
+        if (i%half_dim < pairs) {
+            row[dim + (i/half_dim)*pairs + i%half_dim] = __float2half_rn(k[i]);
+        }
+        if (i < GGML_PAGED_PROPE_BYTES) {
+            unsigned code = 0;
+            unsigned place = 1;
+            for (int j = 0; j < 5 && 5*i + j < GGML_PAGED_PROPE_TRITS; ++j) {
+                const int nonrot = 5*i + j;
+                const int d = (nonrot/nonrot_half)*half_dim + pairs + nonrot%nonrot_half;
+                const auto target = __half_as_ushort(__float2half_rn(k[d]));
+                const auto base = __half_as_ushort(paged_prope_predict(__float2half_rn(v[d]), norm[d]));
+                const int delta = int(target) - int(base);
+                if (unsigned(delta + 1) > 2) {
+                    // This row cannot be represented without losing FP16 bits.
+                    asm("trap;");
+                }
+                code += unsigned(delta + 1)*place;
+                place *= 3;
+            }
+            reinterpret_cast<uint8_t *>(row + dim + 2*pairs)[i] = code;
+        }
+    }
+}
+
+static __device__ __forceinline__ float paged_read_prope_k(const char * row, half value, float norm, int d) {
+    constexpr int dim = GGML_PAGED_PROPE_DIM, pairs = GGML_PAGED_PROPE_PAIRS;
+    constexpr int half_dim = dim/2;
+    const auto * values = reinterpret_cast<const half *>(row);
+    const int half_index = d%half_dim;
+    if (half_index < pairs) {
+        return __half2float(values[dim + (d/half_dim)*pairs + half_index]);
+    }
+    const int nonrot = d - (d/half_dim + 1)*pairs;
+    const auto * codes = reinterpret_cast<const uint8_t *>(values + dim + 2*pairs);
+    const int delta = int((paged_prope_decode.bits[codes[nonrot/5]] >> (2*(nonrot%5))) & 3) - 1;
+    const auto prediction = __half_as_ushort(paged_prope_predict(value, norm));
+    return __half2float(__ushort_as_half(prediction + delta));
+}
+#endif
 
 static __device__ float paged_sum(float value, float * scratch) {
     const int lane = threadIdx.x%32, warp = threadIdx.x/32;
@@ -106,13 +183,50 @@ static __device__ float paged_read(const char * row, int i, float iq4_value) {
     }
 }
 
-template<ggml_type cache_type, bool split = false, int dimension = 0, int head_group = 1>
+static __global__ void paged_q8_swa_scores(
+        const float * q, const char * cache, const int * table, const int * queries, float * scores,
+        int nh, int hk, int np, int bs, int window, float scale,
+        size_t token_stride, size_t head_stride, size_t page_stride) {
+    const int h = blockIdx.y, lane = threadIdx.x%32;
+    const int seq = queries[1], pos = queries[0];
+    const int first = max(0, pos - window + 1);
+    const int offset = (blockIdx.x*4 + threadIdx.x/32)*8;
+    const int hkv = h/(nh/hk);
+    float query[8];
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        query[j] = q[h*256 + lane + 32*j];
+    }
+    for (int j = offset; j < min(offset + 8, window); ++j) {
+        if (j > pos - first) { break; }
+        const int token = first + j;
+        const int in_page = token%bs;
+        const int ix = 2*(seq*np + (token/bs)*((bs + 31)/32) + in_page/32);
+        const int physical = table[ix];
+        const uint32_t mask = (uint32_t) table[ix + 1];
+        if (physical < 0 || !(mask & (1u << (in_page%32)))) { continue; }
+        const auto * blocks = (const block_q8_kv *)(cache + physical*page_stride + hkv*head_stride + in_page*token_stride);
+        float dot = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < 8; k += 2) {
+            const auto & block = blocks[k/2];
+            const float dequant_scale = __half2float(block.d);
+            dot += query[k]*(dequant_scale*block.qs[lane]);
+            dot += query[k + 1]*(dequant_scale*block.qs[lane + 32]);
+        }
+        for (int delta = 16; delta; delta /= 2) { dot += __shfl_xor_sync(0xffffffffu, dot, delta); }
+        if (lane == 0) { scores[h*window + j] = dot*scale; }
+    }
+}
+
+template<ggml_type cache_type, bool split = false, int dimension = 0, int head_group = 1, bool staged = false, bool prope = false>
 static __global__ void paged_decode(
         const float * __restrict__ q, const char * __restrict__ cache, const int * __restrict__ table, const int * __restrict__ queries,
         float * __restrict__ out, int runtime_d, int nh, int hk, int nt, int np, int bs, int window, float scale, int n_kv, bool causal,
-        size_t token_stride, size_t head_stride, size_t page_stride, int nsplits = 1) {
+        size_t token_stride, size_t head_stride, size_t page_stride, int nsplits = 1, const float * scores = nullptr,
+        const float * prope_norm = nullptr) {
     const int d = dimension ? dimension : runtime_d;
-    const int row_id = (blockIdx.x*4 + threadIdx.x/32)*head_group, lane = threadIdx.x%32;
+    const int row_id = (blockIdx.x*(blockDim.x/32) + threadIdx.x/32)*head_group, lane = threadIdx.x%32;
     if (row_id >= nh*nt) { return; }
     const int h = row_id%nh, t = row_id/nh;
     const int hkv = h/(nh/hk), pos = queries[2*t], seq = queries[2*t + 1];
@@ -139,6 +253,7 @@ static __global__ void paged_decode(
         const int physical = table[ix];
         const uint32_t mask = (uint32_t) table[ix + 1];
         const int offset_begin = page_begin%bs;
+        const int page_start = page_begin - offset_begin;
         const int offset_end = min(min(bs - 1, (offset_begin/32 + 1)*32 - 1), offset_begin + end - page_begin);
         page_begin += offset_end - offset_begin + 1;
         if (physical < 0 || !mask) { continue; }
@@ -148,7 +263,27 @@ static __global__ void paged_decode(
             const char * kr = page + offset*token_stride;
             const char * vr = kr + hk*head_stride;
             float keys[(dimension ? dimension : 1024)/32], values[(dimension ? dimension : 1024)/32];
-            if constexpr (cache_type == GGML_TYPE_Q8_KV) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+            if constexpr (prope) {
+                #pragma unroll
+                for (int component = 0; component < d/32; ++component) {
+                    const int index = lane + 32*component;
+                    const half value = reinterpret_cast<const half *>(kr)[index];
+                    keys[component] = paged_read_prope_k(kr, value, prope_norm[index], index);
+                    values[component] = __half2float(value);
+                }
+            } else
+#endif
+            if constexpr (staged) {
+                const auto * blocks = (const block_q8_kv *) vr;
+                #pragma unroll
+                for (int k = 0; k < d/32; k += 2) {
+                    const auto & block = blocks[k/2];
+                    const float dequant_scale = __half2float(block.d);
+                    values[k] = dequant_scale*block.qs[lane];
+                    values[k + 1] = dequant_scale*block.qs[lane + 32];
+                }
+            } else if constexpr (cache_type == GGML_TYPE_Q8_KV) {
                 const auto * key_blocks = (const block_q8_kv *) kr;
                 const auto * value_blocks = (const block_q8_kv *) vr;
                 #pragma unroll
@@ -172,10 +307,14 @@ static __global__ void paged_decode(
             #pragma unroll
             for (int head = 0; head < head_group; ++head) {
                 float dot = 0.0f;
-                #pragma unroll
-                for (int j = 0; j < d/32; ++j) { dot += query[head][j]*keys[j]; }
-                for (int delta = 16; delta; delta /= 2) { dot += __shfl_xor_sync(0xffffffffu, dot, delta); }
-                dot *= scale;
+                if constexpr (staged) {
+                    dot = scores[(row_id + head)*span + page_start + offset - first];
+                } else {
+                    #pragma unroll
+                    for (int j = 0; j < d/32; ++j) { dot += query[head][j]*keys[j]; }
+                    for (int delta = 16; delta; delta /= 2) { dot += __shfl_xor_sync(0xffffffffu, dot, delta); }
+                    dot *= scale;
+                }
                 const float next = fmaxf(maxima[head], dot), old = expf(maxima[head] - next), weight = expf(dot - next);
                 #pragma unroll
                 for (int j = 0; j < d/32; ++j) { acc[head][j] = acc[head][j]*old + weight*values[j]; }
@@ -276,7 +415,6 @@ void ggml_cuda_op_paged_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
             (fused_setting ? strcmp(fused_setting, "0") != 0 : nt >= 128);
     const int head_group = fused && d == 512 && (nh/hk)%4 == 0 ? 4 :
             fused && d == 256 && (nh/hk)%2 == 0 ? 2 : 1;
-    const int nblocks = (nh*nt + 3)/4;
     const int launch_blocks = (nh*nt/head_group + 3)/4;
     const int target_blocks = 4*ggml_cuda_info().devices[ctx.device].nsm;
     // Short splits keep small Volta decode batches from leaving most SMs idle.
@@ -285,11 +423,47 @@ void ggml_cuda_op_paged_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
             ((cache->type == GGML_TYPE_Q8_KV && (d == 256 || d == 512)) ||
              (cache->type == GGML_TYPE_IQ4_NL && d == 512 && span <= 16384)) && causal && nt <= 32 &&
             (!split_setting || strcmp(split_setting, "0") != 0);
+    const bool f16_single_warp = split_setting && strcmp(split_setting, "1") == 0 &&
+            cache->type == GGML_TYPE_F16 && (d == 256 || d == 512) && causal && nt <= 8 && span >= 512;
+    const char * staged_setting = getenv("GGML_CUDA_PAGED_Q8_STAGED");
+    const bool grouped_q8 = staged_setting && strcmp(staged_setting, "1") == 0 &&
+            cache->type == GGML_TYPE_Q8_KV && (d == 256 || d == 512) && causal && nt <= 8 && span >= 512;
     const int split_size = short_split ? (q8_decode && fused ? 16 : cache->type == GGML_TYPE_IQ4_NL && span >= 4096 ? 64 : 32) : 256;
+    // Keep the reference split boundaries when changing the decode launch shape.
+    const bool narrow_block = f16_single_warp || grouped_q8;
+    const int warps = narrow_block ? 1 : 4;
+    const bool group_decode = narrow_block && (!fused_setting || strcmp(fused_setting, "0") != 0);
+    const int decode_group = group_decode && d == 512 && (nh/hk)%4 == 0 ? 4 :
+            group_decode && d == 256 && (nh/hk)%2 == 0 ? 2 : head_group;
+    const int nblocks = (nh*nt + warps - 1)/warps;
+    const int fused_blocks = (nh*nt/decode_group + warps - 1)/warps;
     const int nsplits = std::min((span - 1)/split_size + 1, std::max(1, (target_blocks + launch_blocks - 1)/launch_blocks));
     ggml_cuda_pool_alloc<float> partial(ctx.pool());
     float * output = (float *) dst->data;
     if (nsplits > 1) { output = partial.alloc(size_t(nt)*nh*nsplits*(d + 2)); }
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (dst->src[7]) {
+        const auto * norm = static_cast<const float *>(dst->src[7]->data);
+        paged_write_prope<<<hk*nt, d, 0, ctx.stream()>>>(
+                (const float *) k->data, (const float *) v->data, norm, (char *) cache->data, slots,
+                hk, ns, bs, cache->nb[1], cache->nb[2], cache->nb[3]);
+#define PAGED_PROPE(split, group) \
+        paged_decode<GGML_TYPE_F16, split, GGML_PAGED_PROPE_DIM, group, false, true> \
+                <<<dim3((nh*nt/group + warps - 1)/warps, nsplits), 32*warps, 0, ctx.stream()>>>( \
+                (const float *) q->data, (const char *) cache->data, (const int *) table->data, queries, \
+                output, d, nh, hk, nt, np, bs, window, scale, max_tokens, causal, cache->nb[1], cache->nb[2], cache->nb[3], \
+                nsplits, nullptr, norm)
+        if (decode_group == 4) {
+            if (nsplits > 1) { PAGED_PROPE(true, 4); } else { PAGED_PROPE(false, 4); }
+        } else {
+            if (nsplits > 1) { PAGED_PROPE(true, 1); } else { PAGED_PROPE(false, 1); }
+        }
+#undef PAGED_PROPE
+        if (nsplits > 1) { paged_combine<<<nh*nt, d, 0, ctx.stream()>>>(output, (float *) dst->data, nsplits); }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+#endif
     if (cache->type == GGML_TYPE_Q8_KV) {
         paged_write<true><<<hk*nt, d, d/32*sizeof(float), ctx.stream()>>>(
             (const float *) k->data, (const float *) v->data, (char *) cache->data, slots,
@@ -312,16 +486,16 @@ void ggml_cuda_op_paged_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
         (const float *) q->data, (const char *) cache->data, (const int *) table->data, queries, \
         output, nh, hk, np, bs, window, scale, max_tokens, causal, cache->nb[1], cache->nb[2], cache->nb[3], nsplits)
 #define PAGED_PREFILL(quantized, split, dimension) \
-    paged_decode<quantized, split, dimension><<<dim3(nblocks, nsplits), 128, 0, ctx.stream()>>>( \
+    paged_decode<quantized, split, dimension><<<dim3(nblocks, nsplits), 32*warps, 0, ctx.stream()>>>( \
         (const float *) q->data, (const char *) cache->data, (const int *) table->data, queries, \
         output, d, nh, hk, nt, np, bs, window, scale, max_tokens, causal, cache->nb[1], cache->nb[2], cache->nb[3], nsplits)
 #define PAGED_FUSED(quantized, split, dimension, head_group) \
-    paged_decode<quantized, split, dimension, head_group><<<dim3((nh*nt/head_group + 3)/4, nsplits), 128, 0, ctx.stream()>>>( \
+    paged_decode<quantized, split, dimension, head_group><<<dim3(fused_blocks, nsplits), 32*warps, 0, ctx.stream()>>>( \
         (const float *) q->data, (const char *) cache->data, (const int *) table->data, queries, \
         output, d, nh, hk, nt, np, bs, window, scale, max_tokens, causal, cache->nb[1], cache->nb[2], cache->nb[3], nsplits)
 #define PAGED_DISPATCH(quantized, split) \
-    if (head_group == 2) { PAGED_FUSED(quantized, split, 256, 2); } \
-    else if (head_group == 4) { PAGED_FUSED(quantized, split, 512, 4); } \
+    if (decode_group == 2) { PAGED_FUSED(quantized, split, 256, 2); } \
+    else if (decode_group == 4) { PAGED_FUSED(quantized, split, 512, 4); } \
     else if (fused && d == 256) { PAGED_FUSED(quantized, split, 256, 1); } \
     else if (fused && d == 512) { PAGED_FUSED(quantized, split, 512, 1); } \
     else if (d == 256) { PAGED_PREFILL(quantized, split, 256); } \
@@ -331,7 +505,25 @@ void ggml_cuda_op_paged_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
 #define PAGED_FORMAT(type) \
     if (nsplits > 1) { PAGED_DISPATCH(type, true); } \
     else { PAGED_DISPATCH(type, false); }
-    switch (cache->type) {
+    const bool staged_q8 = grouped_q8 && d == 256 && nt == 1 && span == window && span <= 4096 && nh <= 256;
+    ggml_cuda_pool_alloc<float> scores(ctx.pool());
+    if (staged_q8) {
+        // Compute independent scores in parallel and keep the existing softmax fold.
+        scores.alloc(size_t(nh)*window);
+        paged_q8_swa_scores<<<dim3((window + 31)/32, nh), 128, 0, ctx.stream()>>>(
+                (const float *) q->data, (const char *) cache->data, (const int *) table->data, queries,
+                scores.ptr, nh, hk, np, bs, window, scale, cache->nb[1], cache->nb[2], cache->nb[3]);
+#define PAGED_STAGED(split, group) \
+        paged_decode<GGML_TYPE_Q8_KV, split, 256, group, true><<<dim3((nh/group + warps - 1)/warps, nsplits), 32*warps, 0, ctx.stream()>>>( \
+                (const float *) q->data, (const char *) cache->data, (const int *) table->data, queries, \
+                output, d, nh, hk, nt, np, bs, window, scale, max_tokens, causal, cache->nb[1], cache->nb[2], cache->nb[3], nsplits, scores.ptr)
+        if (decode_group == 2) {
+            if (nsplits > 1) { PAGED_STAGED(true, 2); } else { PAGED_STAGED(false, 2); }
+        } else {
+            if (nsplits > 1) { PAGED_STAGED(true, 1); } else { PAGED_STAGED(false, 1); }
+        }
+#undef PAGED_STAGED
+    } else switch (cache->type) {
         case GGML_TYPE_F16:    { PAGED_FORMAT(GGML_TYPE_F16);    } break;
         case GGML_TYPE_Q8_KV:  { PAGED_FORMAT(GGML_TYPE_Q8_KV);  } break;
         case GGML_TYPE_Q4_0:   { PAGED_FORMAT(GGML_TYPE_Q4_0);   } break;

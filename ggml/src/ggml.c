@@ -4,6 +4,7 @@
 #include "ggml-version.h"
 #include "ggml-backend.h"
 #include "ggml-impl.h"
+#include "ggml-paged-prope.h"
 #include "ggml-threading.h"
 #include "ggml-cpu.h"
 #include "ggml.h"
@@ -9628,12 +9629,12 @@ bool ggml_threadpool_params_match(const struct ggml_threadpool_params * p0, cons
     return memcmp(p0->cpumask, p1->cpumask, GGML_MAX_N_THREADS) == 0;
 }
 
-struct ggml_tensor * ggml_paged_attn(
+static struct ggml_tensor * ggml_paged_attn_impl(
         struct ggml_context * ctx,
         struct ggml_tensor * q, struct ggml_tensor * k_new, struct ggml_tensor * v_new,
         struct ggml_tensor * cache, struct ggml_tensor * table,
         struct ggml_tensor * slots, struct ggml_tensor * queries,
-        float scale, int32_t block_size, int32_t window) {
+        struct ggml_tensor * k_norm, float scale, int32_t block_size, int32_t window) {
     GGML_ASSERT(q->type == GGML_TYPE_F32 && k_new->type == GGML_TYPE_F32 && v_new->type == GGML_TYPE_F32);
     GGML_ASSERT(cache->type == GGML_TYPE_F16 || cache->type == GGML_TYPE_Q8_KV ||
                 cache->type == GGML_TYPE_Q4_0 || cache->type == GGML_TYPE_IQ4_NL);
@@ -9641,7 +9642,15 @@ struct ggml_tensor * ggml_paged_attn(
     GGML_ASSERT(block_size > 0 && (block_size <= 32 || block_size == 64 || block_size == 128) && window >= 0);
     GGML_ASSERT(q->ne[0] == k_new->ne[0] && ggml_are_same_shape(k_new, v_new));
     GGML_ASSERT(q->ne[1] % k_new->ne[1] == 0 && q->ne[2] == k_new->ne[2] && q->ne[3] == 1);
-    GGML_ASSERT(cache->ne[0] == q->ne[0] && cache->ne[1] == block_size && cache->ne[2] == 2*k_new->ne[1]);
+    GGML_ASSERT(cache->ne[1] == block_size);
+    if (k_norm) {
+        GGML_ASSERT(window == 0 && q->ne[0] == GGML_PAGED_PROPE_DIM && cache->type == GGML_TYPE_F16);
+        GGML_ASSERT(cache->ne[0] == GGML_PAGED_PROPE_STRIDE && cache->ne[2] == k_new->ne[1]);
+        GGML_ASSERT(k_norm->type == GGML_TYPE_F32 && ggml_is_vector(k_norm) &&
+                    k_norm->ne[0] == GGML_PAGED_PROPE_DIM && ggml_is_contiguous(k_norm));
+    } else {
+        GGML_ASSERT(cache->ne[0] == q->ne[0] && cache->ne[2] == 2*k_new->ne[1]);
+    }
     GGML_ASSERT(table->ne[0] == 2 && table->ne[3] == 1);
     GGML_ASSERT(slots->ne[0] == table->ne[2] && slots->ne[1] == q->ne[2] && ggml_is_matrix(slots));
     GGML_ASSERT(queries->ne[0] == 2 && queries->ne[1] == q->ne[2] && ggml_is_matrix(queries));
@@ -9651,6 +9660,7 @@ struct ggml_tensor * ggml_paged_attn(
     result->op = GGML_OP_PAGED_ATTN;
     result->src[0] = q; result->src[1] = k_new; result->src[2] = v_new;
     result->src[3] = cache; result->src[4] = table; result->src[5] = slots; result->src[6] = queries;
+    result->src[7] = k_norm;
     ggml_set_op_params_f32(result, 0, scale);
     ggml_set_op_params_i32(result, 1, block_size);
     ggml_set_op_params_i32(result, 2, window);
@@ -9661,6 +9671,21 @@ struct ggml_tensor * ggml_paged_attn(
     ggml_set_op_params_i32(result, 3, (int32_t) (table->ne[1]*table_block_size));
     ggml_set_op_params_i32(result, 4, 0);
     return result;
+}
+
+struct ggml_tensor * ggml_paged_attn(
+        struct ggml_context * ctx, struct ggml_tensor * q, struct ggml_tensor * k_new, struct ggml_tensor * v_new,
+        struct ggml_tensor * cache, struct ggml_tensor * table, struct ggml_tensor * slots, struct ggml_tensor * queries,
+        float scale, int32_t block_size, int32_t window) {
+    return ggml_paged_attn_impl(ctx, q, k_new, v_new, cache, table, slots, queries, NULL, scale, block_size, window);
+}
+
+struct ggml_tensor * ggml_paged_attn_prope(
+        struct ggml_context * ctx, struct ggml_tensor * q, struct ggml_tensor * k_new, struct ggml_tensor * v_new,
+        struct ggml_tensor * cache, struct ggml_tensor * table, struct ggml_tensor * slots, struct ggml_tensor * queries,
+        struct ggml_tensor * k_norm, float scale, int32_t block_size) {
+    GGML_ASSERT(k_norm);
+    return ggml_paged_attn_impl(ctx, q, k_new, v_new, cache, table, slots, queries, k_norm, scale, block_size, 0);
 }
 
 void ggml_paged_attn_set_causal(struct ggml_tensor * a, bool causal) {

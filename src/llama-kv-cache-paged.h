@@ -46,6 +46,7 @@ public:
         ggml_tensor * cache;
         ggml_backend_dev_t device;
         mutable ggml_backend_t backend = nullptr;
+        ggml_tensor * prope_norm = nullptr;
     };
 
     llama_kv_cache_paged(const llama_model & model, const llama_memory_params & params, const llama_cparams & cparams);

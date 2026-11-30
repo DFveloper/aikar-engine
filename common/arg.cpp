@@ -4170,6 +4170,24 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
+        {"--cvector-layers"}, "L0,L1,...",
+        "collect these zero-based layer outputs (default: all except the final layer)",
+        [](common_params & params, const std::string & value) {
+            params.cvector_layers.clear();
+            for (const auto & item : string_split(value, ",")) {
+                size_t used = 0;
+                int layer = std::stoi(item, &used);
+                if (used != item.size() || layer < 0 || std::find(params.cvector_layers.begin(), params.cvector_layers.end(), layer) != params.cvector_layers.end()) {
+                    throw std::invalid_argument("invalid or duplicate control vector layer");
+                }
+                params.cvector_layers.push_back(layer);
+            }
+            if (params.cvector_layers.empty()) {
+                throw std::invalid_argument("at least one control vector layer is required");
+            }
+        }
+    ).set_examples({LLAMA_EXAMPLE_CVECTOR_GENERATOR}));
+    add_opt(common_arg(
         {"--positive-file"}, "FNAME",
         string_format("positive prompts file, one prompt per line (default: '%s')", params.cvector_positive_file.c_str()),
         [](common_params & params, const std::string & value) {

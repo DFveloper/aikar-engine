@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#10111a"><title>WSP · Bench Monitor</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header class="topbar"><a href="/" class="brand"><span class="brand-icon">W</span><span>WSP <b>Observatory</b></span></a><div class="header-right"><span class="live" id="connection">연결 중</span><button class="icon-button" id="refresh" title="새로고침" aria-label="새로고침">↻</button></div></header>
+<main>
+<section class="heading"><div><div class="eyebrow">BENCHMARK MONITOR</div><h1>모든 벡터, 한눈에.</h1><p>벡터 하나에 그리드 하나. 같은 위치의 칸은 같은 문항입니다.</p></div><label class="run-control">실험 선택<select id="run-select" aria-label="실험 선택"></select></label></section>
+<section class="stats" aria-label="평가 진행 현황"><div><span>전체 진행</span><strong id="overall">—</strong><small id="overall-sub">결과를 불러오는 중</small></div><div><span>현재 벡터</span><strong id="active">—</strong><small id="active-sub">—</small></div><div><span id="best-label">완료된 최고 점수 · 필터 적용</span><strong id="best">—</strong><small id="best-sub">완료된 벡터 기준</small></div><div><span>전체 예상 잔여 시간</span><strong id="eta">—</strong><small id="eta-sub">최근 처리 속도 기준 추정</small></div></section>
+<div class="overall-track"><div id="overall-bar"></div></div>
+<section class="toolbar"><div class="section-label"><h2>벡터 그리드</h2><span id="grid-count" class="badge">—</span></div><div class="legend" aria-label="문항 상태 범례"><span><i class="cell-empty"></i>미측정</span><span><i class="cell-not-applicable"></i>다른 과목</span><span><i class="cell-correct"></i>정답</span><span><i class="cell-wrong"></i>오답</span><span><i class="cell-recovered-correct"></i>추론에서 복구한 정답</span><span><i class="cell-recovered-wrong"></i>추론에서 복구한 오답</span><span><i class="cell-quality-rejected-correct"></i>클리셰 제외 · 원래 정답</span><span><i class="cell-quality-rejected"></i>클리셰 제외 · 원래 오답</span><span><i class="cell-context"></i>컨텍스트 초과</span><span><i class="cell-limit"></i>생성 한도</span><span><i class="cell-parse"></i>답안 해석 실패</span><span><i class="cell-error"></i>오류</span></div></section>
+<div class="config" id="config"></div>
+<aside id="mode-probe" class="post-eval-job" aria-label="GPU 모드 속도 비교" hidden></aside>
+<aside id="post-eval-job" class="post-eval-job" hidden></aside>
+<div id="error" class="error-message" hidden></div>
+<section id="cards" class="cards" aria-label="벡터별 문항 그리드"><div class="loading">실제 벤치 결과를 불러오고 있습니다.</div></section>
+<footer><span id="updated">—</span><span>5초마다 자동 갱신 · 문항을 눌러 답변과 추론 확인</span></footer>
+<details class="system-panel"><summary>GPU 상태 및 실행 로그 <span id="gpu-brief"></span></summary><div id="gpus" class="gpus"></div><div class="log-heading"><span id="log-label">실행 로그</span><button class="text-button" id="load-logs">로그 갱신</button></div><pre id="logs">로그 갱신을 눌러 확인하세요.</pre></details>
+</main>
+<dialog id="case-dialog"><div class="dialog-header"><div><span class="eyebrow" id="detail-kicker">QUESTION</span><h2 id="detail-title">문항 상세</h2></div><button id="close-dialog" class="icon-button" aria-label="닫기">✕</button></div><div id="detail-body"></div></dialog>
+<div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+<script src="/app.js" defer></script>
+</body></html>

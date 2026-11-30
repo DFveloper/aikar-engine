@@ -1,0 +1,3 @@
+[submodule "vendor/volta-forever"]
+	path = vendor/volta-forever
+	url = https://github.com/nbald/volta-forever.git

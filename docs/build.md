@@ -18,6 +18,7 @@ The following sections describe how to build with different backends and options
 * [Metal Build](#metal-build)
 * [SYCL](#sycl)
 * [CUDA](#cuda)
+* [Volta Forever (CUDA 13 on Tesla V100)](#volta-forever)
 * [MUSA](#musa)
 * [HIP](#hip)
 * [Vulkan](#vulkan)
@@ -326,11 +327,11 @@ The environment variable `GGML_CUDA_P2P` can be set to enable peer-to-peer acces
 Requires driver support (usually restricted to workstation/datacenter GPUs).
 May cause crashes or corrupted outputs for some motherboards and BIOS settings (e.g. IOMMU).
 
-### Performance Tuning
 With two peer-accessible NVIDIA GPUs, `GGML_CUDA_AR_P2P_DIRECT=1` uses a single peer-memory kernel for FP32 reductions up to 64 KiB. Set it with `GGML_CUDA_P2P` and `GGML_CUDA_ALLREDUCE=internal`.
 
 For Gemma 4 in `--split-mode expert`, `LLAMA_EXPERT_MIRROR_SHARED_FFN=1` replicates the shared FFN weights on every GPU. This saves a reduction per shared FFN and uses additional VRAM.
 
+### Performance Tuning
 
 The following compilation options are also available to tweak performance:
 
@@ -340,6 +341,30 @@ The following compilation options are also available to tweak performance:
 | GGML_CUDA_FORCE_CUBLAS        | Boolean                | false   | Force the use of FP16 cuBLAS instead of custom matrix multiplication kernels for quantized models. There may be issues with numerical overflows (except for V100, CDNA and RDNA4 which use FP32 compute type by default) and memory use will be higher. Prompt processing may become faster on recent datacenter GPUs (the custom kernels were tuned primarily for RTX 3000/4000).   |
 | GGML_CUDA_FA_QUANTS           | `all` or `type_K-type_V` list | q4_0-q4_0;q8_0-q8_0;f16-f16;bf16-bf16 | Select which K/V type combinations to compile the FlashAttention CUDA kernels for. `all` compiles every combination, but compilation takes much longer. Otherwise a `;`-separated list of `type_K-type_V` pairs; f16-f16 is always compiled. Combinations that were not compiled fall back to f16-f16 kernel with a warning. Legal types: f16, bf16, q4_0, q4_1, q5_0, q5_1, q8_0. |
 | GGML_CUDA_FA_ALL_QUANTS       | Boolean                | false   | Deprecated alias for `GGML_CUDA_FA_QUANTS=all`.                                                                                                                                                                                                                                                                                                                               |
+
+## Volta Forever
+
+AIKAR Engine supports running its CUDA 13 `llama-server` on a Tesla V100 through the [Volta Forever](https://github.com/nbald/volta-forever) compatibility layer. The build uses the existing GGML CUDA backend and targets Turing PTX for `vf` to retarget to Volta at runtime.
+
+On Linux x86-64 with glibc 2.34 or later, use the NVIDIA R580 driver, Rust 1.88 or later, a C/C++ toolchain, CMake, Ninja, Python 3, tar, and xz. With `--fetch`, the build script installs the required CUDA 12.9.2 and 13.5 components inside the submodule. For later builds, run the script without `--fetch`.
+
+```bash
+git submodule update --init -- vendor/volta-forever
+./scripts/build-volta-forever.sh --fetch
+```
+
+The build writes `build-volta-forever/bin/llama-server`. On a system with multiple GPUs, use `nvidia-smi -L` to find the V100 UUID and set `CUDA_VISIBLE_DEVICES` to that UUID. Check that `vf` exposes the V100 before starting the server with a local GGUF file.
+
+```bash
+./vendor/volta-forever/scripts/vf ./build-volta-forever/bin/llama-server --list-devices
+./vendor/volta-forever/scripts/vf ./build-volta-forever/bin/llama-server -m /path/to/model.gguf -ngl 999 --host 127.0.0.1
+```
+
+For FP16 paged KV on V100, `GGML_CUDA_PAGED_SHORT_SPLIT=1` enables 32-thread CUDA attention blocks and shared K/V loads across compatible query heads for small decode batches. This preserves the standard KV splits and reduction order. Use it with `--kv-paged -ctk f16 -ctv f16`.
+
+For Q8_KV paged KV on V100, `GGML_CUDA_PAGED_Q8_STAGED=1` shares K/V loads across compatible query heads and computes sliding-window attention scores in parallel before the standard softmax reduction. Use it with `--kv-paged -ctk q8_kv -ctv q8_kv`.
+
+For the upstream V100 setup and smoke test, see the [Volta Forever llama.cpp guide](https://github.com/nbald/volta-forever/blob/main/docs/guides/llamacpp.md).
 
 ## MUSA
 

@@ -258,6 +258,21 @@ static void test(void) {
     assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_COMMON));
 
     {
+        common_params cvector_params;
+        argv = {"binary_name", "-m", "model.gguf", "--cvector-layers", "11,17,23,28", "--parallel", "4"};
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), cvector_params, LLAMA_EXAMPLE_CVECTOR_GENERATOR));
+        assert(cvector_params.cvector_layers == std::vector<int>({11, 17, 23, 28}));
+        assert(cvector_params.n_parallel == 4);
+        argv = {"binary_name", "-m", "model.gguf", "--split-mode", "expert"};
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), cvector_params, LLAMA_EXAMPLE_CVECTOR_GENERATOR));
+        assert(cvector_params.split_mode == LLAMA_SPLIT_MODE_EXPERT);
+        for (const std::string invalid : {"11,11", "-1", "11x", "", "2147483648"}) {
+            argv = {"binary_name", "-m", "model.gguf", "--cvector-layers", invalid};
+            assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), cvector_params, LLAMA_EXAMPLE_CVECTOR_GENERATOR));
+        }
+    }
+
+    {
         common_params qat_params;
         argv = {"binary_name", "-m", "model.gguf", "--qat-adapter-only", "--qat-adapter-out", "adapter.gguf",
                 "--save-every", "2", "--save-first-at", "1"};

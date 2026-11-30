@@ -134,29 +134,22 @@ static float dot_product_error(const ggml_type_traits_cpu * qfns_cpu, ggml_type 
     return std::max({err(result[0], ref00), err(result[1], ref10), err(result[bs], ref01), err(result[bs + 1], ref11)});
 }
 
-static int test_nvfp4_master_scale(bool verbose) {
+static int test_nvfp4_rows(bool verbose) {
     const auto * traits = ggml_get_type_traits(GGML_TYPE_NVFP4);
     int failures = 0;
     for (int n : {64, 128, 512}) {
         const size_t row_size = ggml_row_size(GGML_TYPE_NVFP4, n);
-        assert(row_size == sizeof(float) + size_t(n / 64) * 36);
+        assert(row_size == size_t(n / 64) * 36);
         std::vector<float> input(3*n, 0.0f), output(n);
         std::vector<uint8_t> packed(3*row_size + 16, 0xab);
         for (int i = 0; i < n; ++i) {
-            input[i] = float(i % 17 - 8) * 1e-8f;
-            input[n + i] = float(i % 17 - 8) * 1e8f;
+            input[i] = float(i % 17 - 8) * 0.125f;
+            input[n + i] = float(i % 17 - 8) * 128.0f;
             input[2*n + i] = std::sin(float(i)) * 0.75f;
         }
         ggml_quantize_chunk(GGML_TYPE_NVFP4, input.data(), packed.data(), 0, 3, n, nullptr);
         for (int row = 0; row < 3; ++row) {
             const uint8_t * data = packed.data() + row*row_size;
-            float scale;
-            memcpy(&scale, data, sizeof(scale));
-            float amax = 0.0f;
-            for (int i = 0; i < n; ++i) {
-                amax = std::max(amax, std::abs(input[row*n + i]));
-            }
-            assert(scale == amax / 2688.0f);
             traits->to_float(data, output.data(), n);
             std::vector<ggml_fp16_t> expected(n), actual(n);
             std::vector<float> scratch(n);
@@ -182,7 +175,7 @@ static int test_nvfp4_master_scale(bool verbose) {
         }
     }
     if (verbose || failures) {
-        printf("nvfp4 FP32 row scales: %s\n", RESULT_STR[failures != 0]);
+        printf("NVFP4 row layout and roundtrip: %s\n", RESULT_STR[failures != 0]);
     }
     return failures;
 }
@@ -202,7 +195,7 @@ static int test_fp4_kv(bool verbose) {
         traits->to_float(packed.data(), output.data(), n);
         std::vector<ggml_fp16_t> actual(n), expected(n);
         ggml_fp32_to_fp16_row(output.data(), expected.data(), n);
-        ggml_cpu_dequantize_row_fp4_f16(packed.data(), actual.data(), n, scratch.data(), false);
+        ggml_cpu_dequantize_row_fp4_f16(packed.data(), actual.data(), n, scratch.data());
         failures += actual != expected;
         double error = 0, norm = 0;
         for (int i = 0; i < n; ++i) {
@@ -685,7 +678,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_q8_kv_row(verbose);
     num_failed += test_f8_e4m3(verbose);
     num_failed += test_vec_dot_q(verbose);
-    num_failed += test_nvfp4_master_scale(verbose);
+    num_failed += test_nvfp4_rows(verbose);
     num_failed += test_fp4_kv(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
 

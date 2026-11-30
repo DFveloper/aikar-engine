@@ -1,0 +1,4610 @@
+{
+  "version": "choice-name-romanizations-v1",
+  "source": "Murder-choice names with deterministic syllable romanizations and compatible explicit bilingual declarations; no reference answers or predictions used",
+  "aliases": {
+    "ayeon": [
+      "아연"
+    ],
+    "ayeong": [
+      "아영"
+    ],
+    "ayoung": [
+      "아영"
+    ],
+    "bohyeon": [
+      "보현"
+    ],
+    "bohyun": [
+      "보현"
+    ],
+    "bomi": [
+      "보미"
+    ],
+    "bongjoon": [
+      "봉준"
+    ],
+    "bongjun": [
+      "봉준"
+    ],
+    "byeonggyu": [
+      "병규"
+    ],
+    "byeongjoon": [
+      "병준"
+    ],
+    "byeongjun": [
+      "병준"
+    ],
+    "byeongkyu": [
+      "병규"
+    ],
+    "byunggyu": [
+      "병규"
+    ],
+    "byungjoon": [
+      "병준"
+    ],
+    "byungjun": [
+      "병준"
+    ],
+    "byungkyu": [
+      "병규"
+    ],
+    "chaea": [
+      "채아"
+    ],
+    "chanyeong": [
+      "찬영"
+    ],
+    "chanyoung": [
+      "찬영"
+    ],
+    "dabin": [
+      "다빈"
+    ],
+    "dahee": [
+      "다희"
+    ],
+    "dahui": [
+      "다희"
+    ],
+    "daon": [
+      "다온"
+    ],
+    "dayeon": [
+      "다연"
+    ],
+    "dayeong": [
+      "다영"
+    ],
+    "dayoung": [
+      "다영"
+    ],
+    "doeon": [
+      "도언"
+    ],
+    "doeun": [
+      "도은"
+    ],
+    "doha": [
+      "도하"
+    ],
+    "donghoon": [
+      "동훈"
+    ],
+    "donghun": [
+      "동훈"
+    ],
+    "donghyeok": [
+      "동혁"
+    ],
+    "donghyeon": [
+      "동현"
+    ],
+    "donghyuk": [
+      "동혁"
+    ],
+    "donghyun": [
+      "동현"
+    ],
+    "dongju": [
+      "동주"
+    ],
+    "donguk": [
+      "동욱"
+    ],
+    "dongwook": [
+      "동욱"
+    ],
+    "doyeon": [
+      "도연"
+    ],
+    "doyeong": [
+      "도영"
+    ],
+    "doyoung": [
+      "도영"
+    ],
+    "eunjean": [
+      "은진"
+    ],
+    "eunjeong": [
+      "은정"
+    ],
+    "eunjin": [
+      "은진"
+    ],
+    "eunjung": [
+      "은정"
+    ],
+    "eunu": [
+      "은우"
+    ],
+    "eunwoo": [
+      "은우"
+    ],
+    "gaeun": [
+      "가은"
+    ],
+    "gahee": [
+      "가희"
+    ],
+    "gahui": [
+      "가희"
+    ],
+    "gahyeon": [
+      "가현"
+    ],
+    "gahyun": [
+      "가현"
+    ],
+    "gangho": [
+      "강호"
+    ],
+    "gangmin": [
+      "강민"
+    ],
+    "gangu": [
+      "강우"
+    ],
+    "gangwoo": [
+      "강우"
+    ],
+    "geonyeong": [
+      "건영"
+    ],
+    "geonyoung": [
+      "건영"
+    ],
+    "giju": [
+      "기주"
+    ],
+    "gimin": [
+      "기민"
+    ],
+    "gyumin": [
+      "규민"
+    ],
+    "haegyeong": [
+      "해경"
+    ],
+    "haejean": [
+      "해진"
+    ],
+    "haejin": [
+      "해진"
+    ],
+    "haekyeong": [
+      "해경"
+    ],
+    "haekyung": [
+      "해경"
+    ],
+    "haewon": [
+      "해원"
+    ],
+    "hagyeong": [
+      "하경"
+    ],
+    "hakyeong": [
+      "하경"
+    ],
+    "hakyung": [
+      "하경"
+    ],
+    "hanbin": [
+      "한빈"
+    ],
+    "haneul": [
+      "하늘"
+    ],
+    "hangyeol": [
+      "한결"
+    ],
+    "haseong": [
+      "하성"
+    ],
+    "hasung": [
+      "하성"
+    ],
+    "haun": [
+      "하운"
+    ],
+    "hayeong": [
+      "하영"
+    ],
+    "hayoon": [
+      "하윤"
+    ],
+    "hayoung": [
+      "하영"
+    ],
+    "hayun": [
+      "하윤"
+    ],
+    "heejoon": [
+      "희준"
+    ],
+    "heeju": [
+      "희주"
+    ],
+    "heejun": [
+      "희준"
+    ],
+    "hojoon": [
+      "호준"
+    ],
+    "hojun": [
+      "호준"
+    ],
+    "huijoon": [
+      "희준"
+    ],
+    "huiju": [
+      "희주"
+    ],
+    "huijun": [
+      "희준"
+    ],
+    "hyeonbin": [
+      "현빈"
+    ],
+    "hyeoncheol": [
+      "현철"
+    ],
+    "hyeondo": [
+      "현도"
+    ],
+    "hyeongu": [
+      "형우"
+    ],
+    "hyeongwoo": [
+      "형우"
+    ],
+    "hyeonjean": [
+      "현진"
+    ],
+    "hyeonjin": [
+      "현진"
+    ],
+    "hyeonjoon": [
+      "현준"
+    ],
+    "hyeonjun": [
+      "현준"
+    ],
+    "hyeonmin": [
+      "현민"
+    ],
+    "hyeonseo": [
+      "현서"
+    ],
+    "hyeonsik": [
+      "현식"
+    ],
+    "hyeonsu": [
+      "현수"
+    ],
+    "hyunbin": [
+      "현빈"
+    ],
+    "hyuncheol": [
+      "현철"
+    ],
+    "hyundo": [
+      "현도"
+    ],
+    "hyunjean": [
+      "현진"
+    ],
+    "hyunjin": [
+      "현진"
+    ],
+    "hyunjoon": [
+      "현준"
+    ],
+    "hyunjun": [
+      "현준"
+    ],
+    "hyunmin": [
+      "현민"
+    ],
+    "hyunseo": [
+      "현서"
+    ],
+    "hyunsik": [
+      "현식"
+    ],
+    "hyunsu": [
+      "현수"
+    ],
+    "ijean": [
+      "이진"
+    ],
+    "ijin": [
+      "이진"
+    ],
+    "ire": [
+      "이레"
+    ],
+    "jaegyun": [
+      "재균"
+    ],
+    "jaeha": [
+      "재하"
+    ],
+    "jaehyeong": [
+      "재형"
+    ],
+    "jaekyun": [
+      "재균"
+    ],
+    "jaemin": [
+      "재민"
+    ],
+    "jaeseong": [
+      "재성"
+    ],
+    "jaesung": [
+      "재성"
+    ],
+    "jaewon": [
+      "재원"
+    ],
+    "jayeong": [
+      "자영"
+    ],
+    "jayoung": [
+      "자영"
+    ],
+    "jeanho": [
+      "진호"
+    ],
+    "jeanhyeok": [
+      "진혁"
+    ],
+    "jeanhyuk": [
+      "진혁"
+    ],
+    "jeegyeong": [
+      "지경"
+    ],
+    "jeeheun": [
+      "지흔"
+    ],
+    "jeehwan": [
+      "지환"
+    ],
+    "jeehyang": [
+      "지향"
+    ],
+    "jeehyeon": [
+      "지현"
+    ],
+    "jeehyun": [
+      "지현"
+    ],
+    "jeekyeong": [
+      "지경"
+    ],
+    "jeekyung": [
+      "지경"
+    ],
+    "jeeon": [
+      "지온"
+    ],
+    "jeewan": [
+      "지완"
+    ],
+    "jeeyu": [
+      "지유"
+    ],
+    "jeeyul": [
+      "지율"
+    ],
+    "jei": [
+      "제이"
+    ],
+    "jeongeun": [
+      "정은"
+    ],
+    "jeongmin": [
+      "정민"
+    ],
+    "jeuk": [
+      "제욱"
+    ],
+    "jewook": [
+      "제욱"
+    ],
+    "jigyeong": [
+      "지경"
+    ],
+    "jiheun": [
+      "지흔"
+    ],
+    "jihwan": [
+      "지환"
+    ],
+    "jihyang": [
+      "지향"
+    ],
+    "jihyeon": [
+      "지현"
+    ],
+    "jihyun": [
+      "지현"
+    ],
+    "jikyeong": [
+      "지경"
+    ],
+    "jikyung": [
+      "지경"
+    ],
+    "jinho": [
+      "진호"
+    ],
+    "jinhyeok": [
+      "진혁"
+    ],
+    "jinhyuk": [
+      "진혁"
+    ],
+    "jion": [
+      "지온"
+    ],
+    "jiwan": [
+      "지완"
+    ],
+    "jiyu": [
+      "지유"
+    ],
+    "jiyul": [
+      "지율"
+    ],
+    "joonhyeok": [
+      "준혁"
+    ],
+    "joonhyuk": [
+      "준혁"
+    ],
+    "joonseo": [
+      "준서"
+    ],
+    "joonu": [
+      "준우"
+    ],
+    "joonwoo": [
+      "준우"
+    ],
+    "jua": [
+      "주아"
+    ],
+    "juhyeon": [
+      "주현"
+    ],
+    "juhyun": [
+      "주현"
+    ],
+    "jungeun": [
+      "정은"
+    ],
+    "jungmin": [
+      "정민"
+    ],
+    "junhyeok": [
+      "준혁"
+    ],
+    "junhyuk": [
+      "준혁"
+    ],
+    "junseo": [
+      "준서"
+    ],
+    "junu": [
+      "준우"
+    ],
+    "junwoo": [
+      "준우"
+    ],
+    "juran": [
+      "주란"
+    ],
+    "juri": [
+      "주리"
+    ],
+    "juyeon": [
+      "주연"
+    ],
+    "kyumin": [
+      "규민"
+    ],
+    "mingyu": [
+      "민규"
+    ],
+    "minhee": [
+      "민희"
+    ],
+    "minhui": [
+      "민희"
+    ],
+    "minjee": [
+      "민지"
+    ],
+    "minjeong": [
+      "민정"
+    ],
+    "minji": [
+      "민지"
+    ],
+    "minjoon": [
+      "민준"
+    ],
+    "minjun": [
+      "민준"
+    ],
+    "minjung": [
+      "민정"
+    ],
+    "minkyu": [
+      "민규"
+    ],
+    "minseo": [
+      "민서"
+    ],
+    "minseong": [
+      "민성"
+    ],
+    "minsu": [
+      "민수"
+    ],
+    "minsung": [
+      "민성"
+    ],
+    "minyeong": [
+      "민영"
+    ],
+    "minyoung": [
+      "민영"
+    ],
+    "miso": [
+      "미소"
+    ],
+    "myeongseok": [
+      "명석"
+    ],
+    "nahee": [
+      "나희"
+    ],
+    "nahui": [
+      "나희"
+    ],
+    "nayeong": [
+      "나영"
+    ],
+    "nayoung": [
+      "나영"
+    ],
+    "rahee": [
+      "라희"
+    ],
+    "rahui": [
+      "라희"
+    ],
+    "runa": [
+      "루나"
+    ],
+    "saebom": [
+      "새봄"
+    ],
+    "sangho": [
+      "상호"
+    ],
+    "sanghyeon": [
+      "상현"
+    ],
+    "sanghyun": [
+      "상현"
+    ],
+    "sangu": [
+      "상우"
+    ],
+    "sangwoo": [
+      "상우"
+    ],
+    "semi": [
+      "세미"
+    ],
+    "seoa": [
+      "서아"
+    ],
+    "seoeun": [
+      "서은"
+    ],
+    "seoi": [
+      "서이"
+    ],
+    "seoin": [
+      "서인"
+    ],
+    "seojoon": [
+      "서준"
+    ],
+    "seojun": [
+      "서준"
+    ],
+    "seongbin": [
+      "성빈"
+    ],
+    "seonghyeok": [
+      "성혁"
+    ],
+    "seonghyuk": [
+      "성혁"
+    ],
+    "seongjoon": [
+      "성준"
+    ],
+    "seongjun": [
+      "성준"
+    ],
+    "seongryeol": [
+      "성렬"
+    ],
+    "seongyeong": [
+      "성영"
+    ],
+    "seongyoung": [
+      "성영"
+    ],
+    "seoyeon": [
+      "서연"
+    ],
+    "seoyul": [
+      "서율"
+    ],
+    "sera": [
+      "세라"
+    ],
+    "seungmin": [
+      "승민"
+    ],
+    "sewon": [
+      "세원"
+    ],
+    "seyeon": [
+      "세연"
+    ],
+    "sia": [
+      "시아"
+    ],
+    "sichan": [
+      "시찬"
+    ],
+    "sihwan": [
+      "시환"
+    ],
+    "sihyeon": [
+      "시현"
+    ],
+    "sihyun": [
+      "시현"
+    ],
+    "siu": [
+      "시우"
+    ],
+    "siuk": [
+      "시욱"
+    ],
+    "siwoo": [
+      "시우"
+    ],
+    "siwook": [
+      "시욱"
+    ],
+    "siyeon": [
+      "시연"
+    ],
+    "siyoon": [
+      "시윤"
+    ],
+    "siyun": [
+      "시윤"
+    ],
+    "sohye": [
+      "소혜"
+    ],
+    "solbi": [
+      "솔비"
+    ],
+    "somin": [
+      "소민"
+    ],
+    "soyeon": [
+      "소연"
+    ],
+    "sua": [
+      "수아"
+    ],
+    "subin": [
+      "수빈"
+    ],
+    "suho": [
+      "수호"
+    ],
+    "suhye": [
+      "수혜"
+    ],
+    "sujean": [
+      "수진"
+    ],
+    "sujin": [
+      "수진"
+    ],
+    "sumin": [
+      "수민"
+    ],
+    "sungbin": [
+      "성빈"
+    ],
+    "sunghyeok": [
+      "성혁"
+    ],
+    "sunghyuk": [
+      "성혁"
+    ],
+    "sungjoon": [
+      "성준"
+    ],
+    "sungjun": [
+      "성준"
+    ],
+    "sungmin": [
+      "승민"
+    ],
+    "sungryeol": [
+      "성렬"
+    ],
+    "sungyeong": [
+      "성영"
+    ],
+    "sungyoung": [
+      "성영"
+    ],
+    "sunyeong": [
+      "순영"
+    ],
+    "sunyoung": [
+      "순영"
+    ],
+    "suyeon": [
+      "수연"
+    ],
+    "taehee": [
+      "태희"
+    ],
+    "taehui": [
+      "태희"
+    ],
+    "taehyeon": [
+      "태현"
+    ],
+    "taehyun": [
+      "태현"
+    ],
+    "taemin": [
+      "태민"
+    ],
+    "ubin": [
+      "우빈"
+    ],
+    "uhan": [
+      "우한"
+    ],
+    "useong": [
+      "우성"
+    ],
+    "usung": [
+      "우성"
+    ],
+    "wonchan": [
+      "원찬"
+    ],
+    "woobin": [
+      "우빈"
+    ],
+    "woohan": [
+      "우한"
+    ],
+    "wooseong": [
+      "우성"
+    ],
+    "woosung": [
+      "우성"
+    ],
+    "yebin": [
+      "예빈"
+    ],
+    "yejee": [
+      "예지"
+    ],
+    "yeji": [
+      "예지"
+    ],
+    "yena": [
+      "예나"
+    ],
+    "yeonggyu": [
+      "영규"
+    ],
+    "yeongho": [
+      "영호"
+    ],
+    "yeongkyu": [
+      "영규"
+    ],
+    "yeonjean": [
+      "연진"
+    ],
+    "yeonjin": [
+      "연진"
+    ],
+    "yeonju": [
+      "연주"
+    ],
+    "yeonu": [
+      "연우"
+    ],
+    "yeonwoo": [
+      "연우"
+    ],
+    "yerin": [
+      "예린"
+    ],
+    "yeseong": [
+      "예성"
+    ],
+    "yeseul": [
+      "예슬"
+    ],
+    "yesung": [
+      "예성"
+    ],
+    "yewon": [
+      "예원"
+    ],
+    "yoona": [
+      "윤아"
+    ],
+    "yoongi": [
+      "윤기"
+    ],
+    "yoonhee": [
+      "윤희"
+    ],
+    "yoonhui": [
+      "윤희"
+    ],
+    "yoonseong": [
+      "윤성"
+    ],
+    "yoonsung": [
+      "윤성"
+    ],
+    "yoontae": [
+      "윤태"
+    ],
+    "yoonuk": [
+      "윤욱"
+    ],
+    "yoonwook": [
+      "윤욱"
+    ],
+    "younggyu": [
+      "영규"
+    ],
+    "youngho": [
+      "영호"
+    ],
+    "youngkyu": [
+      "영규"
+    ],
+    "yuchan": [
+      "유찬"
+    ],
+    "yuha": [
+      "유하"
+    ],
+    "yuhye": [
+      "유혜"
+    ],
+    "yuhyeon": [
+      "유현"
+    ],
+    "yuhyun": [
+      "유현"
+    ],
+    "yujean": [
+      "유진"
+    ],
+    "yujin": [
+      "유진"
+    ],
+    "yuna": [
+      "유나",
+      "윤아"
+    ],
+    "yungi": [
+      "윤기"
+    ],
+    "yunhee": [
+      "윤희"
+    ],
+    "yunhui": [
+      "윤희"
+    ],
+    "yunseong": [
+      "윤성"
+    ],
+    "yunsung": [
+      "윤성"
+    ],
+    "yuntae": [
+      "윤태"
+    ],
+    "yunuk": [
+      "윤욱"
+    ],
+    "yunwook": [
+      "윤욱"
+    ],
+    "yuyeon": [
+      "유연"
+    ]
+  },
+  "evidence": {
+    "yerin": {
+      "예린": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0017-q202.json",
+        "declaration": "예린 (Yerin)"
+      }
+    },
+    "jaeha": {
+      "재하": {
+        "source": "syllable_romanization",
+        "name": "재하"
+      }
+    },
+    "byeonggyu": {
+      "병규": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0004-q46.json",
+        "declaration": "병규 (Byeong-gyu)"
+      }
+    },
+    "byunggyu": {
+      "병규": {
+        "source": "syllable_romanization",
+        "name": "병규"
+      }
+    },
+    "byeongkyu": {
+      "병규": {
+        "source": "syllable_romanization",
+        "name": "병규"
+      }
+    },
+    "byungkyu": {
+      "병규": {
+        "source": "syllable_romanization",
+        "name": "병규"
+      }
+    },
+    "hangyeol": {
+      "한결": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0019-q216.json",
+        "declaration": "한결 (Han-gyeol)"
+      }
+    },
+    "siuk": {
+      "시욱": {
+        "source": "syllable_romanization",
+        "name": "시욱"
+      }
+    },
+    "siwook": {
+      "시욱": {
+        "source": "syllable_romanization",
+        "name": "시욱"
+      }
+    },
+    "sewon": {
+      "세원": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0003-q33.json",
+        "declaration": "세원 (Sewon)"
+      }
+    },
+    "solbi": {
+      "솔비": {
+        "source": "syllable_romanization",
+        "name": "솔비"
+      }
+    },
+    "suhye": {
+      "수혜": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0010-q108.json",
+        "declaration": "Suhye (수혜)"
+      }
+    },
+    "jion": {
+      "지온": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0017-q194.json",
+        "declaration": "지온 (Jion)"
+      }
+    },
+    "jeeon": {
+      "지온": {
+        "source": "syllable_romanization",
+        "name": "지온"
+      }
+    },
+    "yuhyeon": {
+      "유현": {
+        "source": "syllable_romanization",
+        "name": "유현"
+      }
+    },
+    "yuhyun": {
+      "유현": {
+        "source": "syllable_romanization",
+        "name": "유현"
+      }
+    },
+    "seoa": {
+      "서아": {
+        "source": "syllable_romanization",
+        "name": "서아"
+      }
+    },
+    "eunwoo": {
+      "은우": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0008-q84.json",
+        "declaration": "은우 (Eun-woo)"
+      }
+    },
+    "eunu": {
+      "은우": {
+        "source": "syllable_romanization",
+        "name": "은우"
+      }
+    },
+    "minhee": {
+      "민희": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q189.json",
+        "declaration": "Min-hee (민희)"
+      }
+    },
+    "minhui": {
+      "민희": {
+        "source": "syllable_romanization",
+        "name": "민희"
+      }
+    },
+    "suho": {
+      "수호": {
+        "source": "syllable_romanization",
+        "name": "수호"
+      }
+    },
+    "chaea": {
+      "채아": {
+        "source": "syllable_romanization",
+        "name": "채아"
+      }
+    },
+    "usung": {
+      "우성": {
+        "source": "syllable_romanization",
+        "name": "우성"
+      }
+    },
+    "woosung": {
+      "우성": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0012-q138.json",
+        "declaration": "우성 (Woosung)"
+      }
+    },
+    "wooseong": {
+      "우성": {
+        "source": "syllable_romanization",
+        "name": "우성"
+      }
+    },
+    "useong": {
+      "우성": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0012-q138.json",
+        "declaration": "Useong (우성)"
+      }
+    },
+    "doyeon": {
+      "도연": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q479.json",
+        "declaration": "Doyeon (도연)"
+      }
+    },
+    "ire": {
+      "이레": {
+        "source": "syllable_romanization",
+        "name": "이레"
+      }
+    },
+    "joonseo": {
+      "준서": {
+        "source": "syllable_romanization",
+        "name": "준서"
+      }
+    },
+    "junseo": {
+      "준서": {
+        "source": "syllable_romanization",
+        "name": "준서"
+      }
+    },
+    "seongyeong": {
+      "성영": {
+        "source": "syllable_romanization",
+        "name": "성영"
+      }
+    },
+    "sungyoung": {
+      "성영": {
+        "source": "syllable_romanization",
+        "name": "성영"
+      }
+    },
+    "sungyeong": {
+      "성영": {
+        "source": "syllable_romanization",
+        "name": "성영"
+      }
+    },
+    "seongyoung": {
+      "성영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0020-q235.json",
+        "declaration": "성영 (Seongyoung)"
+      }
+    },
+    "ayoung": {
+      "아영": {
+        "source": "syllable_romanization",
+        "name": "아영"
+      }
+    },
+    "ayeong": {
+      "아영": {
+        "source": "syllable_romanization",
+        "name": "아영"
+      }
+    },
+    "juhyeon": {
+      "주현": {
+        "source": "syllable_romanization",
+        "name": "주현"
+      }
+    },
+    "juhyun": {
+      "주현": {
+        "source": "syllable_romanization",
+        "name": "주현"
+      }
+    },
+    "heeju": {
+      "희주": {
+        "source": "syllable_romanization",
+        "name": "희주"
+      }
+    },
+    "huiju": {
+      "희주": {
+        "source": "syllable_romanization",
+        "name": "희주"
+      }
+    },
+    "sungjun": {
+      "성준": {
+        "source": "syllable_romanization",
+        "name": "성준"
+      }
+    },
+    "sungjoon": {
+      "성준": {
+        "source": "syllable_romanization",
+        "name": "성준"
+      }
+    },
+    "seongjun": {
+      "성준": {
+        "source": "syllable_romanization",
+        "name": "성준"
+      }
+    },
+    "seongjoon": {
+      "성준": {
+        "source": "syllable_romanization",
+        "name": "성준"
+      }
+    },
+    "doeun": {
+      "도은": {
+        "source": "syllable_romanization",
+        "name": "도은"
+      }
+    },
+    "jua": {
+      "주아": {
+        "source": "syllable_romanization",
+        "name": "주아"
+      }
+    },
+    "sera": {
+      "세라": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0006-q63.json",
+        "declaration": "세라 (Sera)"
+      }
+    },
+    "eunjung": {
+      "은정": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0009-q99.json",
+        "declaration": "은정 (Eun-jung)"
+      }
+    },
+    "eunjeong": {
+      "은정": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0009-q99.json",
+        "declaration": "은정 (Eunjeong)"
+      }
+    },
+    "geonyoung": {
+      "건영": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0016-q189.json",
+        "declaration": "건영 (Geon-young)"
+      }
+    },
+    "geonyeong": {
+      "건영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q189.json",
+        "declaration": "Geon-yeong (건영)"
+      }
+    },
+    "yuna": {
+      "윤아": {
+        "source": "syllable_romanization",
+        "name": "윤아"
+      },
+      "유나": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0037-q434.json",
+        "declaration": "Yuna (유나)"
+      }
+    },
+    "yoona": {
+      "윤아": {
+        "source": "syllable_romanization",
+        "name": "윤아"
+      }
+    },
+    "hasung": {
+      "하성": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0010-q108.json",
+        "declaration": "Hasung (하성)"
+      }
+    },
+    "haseong": {
+      "하성": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q180.json",
+        "declaration": "하성 (Ha-seong)"
+      }
+    },
+    "seoyul": {
+      "서율": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0005-q52.json",
+        "declaration": "Seo-yul (서율)"
+      }
+    },
+    "yungi": {
+      "윤기": {
+        "source": "syllable_romanization",
+        "name": "윤기"
+      }
+    },
+    "yoongi": {
+      "윤기": {
+        "source": "syllable_romanization",
+        "name": "윤기"
+      }
+    },
+    "siyun": {
+      "시윤": {
+        "source": "syllable_romanization",
+        "name": "시윤"
+      }
+    },
+    "siyoon": {
+      "시윤": {
+        "source": "syllable_romanization",
+        "name": "시윤"
+      }
+    },
+    "joonhyeok": {
+      "준혁": {
+        "source": "syllable_romanization",
+        "name": "준혁"
+      }
+    },
+    "joonhyuk": {
+      "준혁": {
+        "source": "syllable_romanization",
+        "name": "준혁"
+      }
+    },
+    "junhyuk": {
+      "준혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q180.json",
+        "declaration": "준혁 (Jun-hyuk)"
+      }
+    },
+    "junhyeok": {
+      "준혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0016-q181.json",
+        "declaration": "준혁 (Jun-hyeok)"
+      }
+    },
+    "yunhee": {
+      "윤희": {
+        "source": "syllable_romanization",
+        "name": "윤희"
+      }
+    },
+    "yunhui": {
+      "윤희": {
+        "source": "syllable_romanization",
+        "name": "윤희"
+      }
+    },
+    "yoonhui": {
+      "윤희": {
+        "source": "syllable_romanization",
+        "name": "윤희"
+      }
+    },
+    "yoonhee": {
+      "윤희": {
+        "source": "syllable_romanization",
+        "name": "윤희"
+      }
+    },
+    "seoin": {
+      "서인": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0002-q19.json",
+        "declaration": "서인 (Seoin)"
+      }
+    },
+    "sangu": {
+      "상우": {
+        "source": "syllable_romanization",
+        "name": "상우"
+      }
+    },
+    "sangwoo": {
+      "상우": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q161.json",
+        "declaration": "상우 (Sang-woo)"
+      }
+    },
+    "taehee": {
+      "태희": {
+        "source": "syllable_romanization",
+        "name": "태희"
+      }
+    },
+    "taehui": {
+      "태희": {
+        "source": "syllable_romanization",
+        "name": "태희"
+      }
+    },
+    "yejee": {
+      "예지": {
+        "source": "syllable_romanization",
+        "name": "예지"
+      }
+    },
+    "yeji": {
+      "예지": {
+        "source": "syllable_romanization",
+        "name": "예지"
+      }
+    },
+    "youngkyu": {
+      "영규": {
+        "source": "syllable_romanization",
+        "name": "영규"
+      }
+    },
+    "yeonggyu": {
+      "영규": {
+        "source": "syllable_romanization",
+        "name": "영규"
+      }
+    },
+    "younggyu": {
+      "영규": {
+        "source": "syllable_romanization",
+        "name": "영규"
+      }
+    },
+    "yeongkyu": {
+      "영규": {
+        "source": "syllable_romanization",
+        "name": "영규"
+      }
+    },
+    "jaewon": {
+      "재원": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0021-q244.json",
+        "declaration": "Jaewon (재원)"
+      }
+    },
+    "seojoon": {
+      "서준": {
+        "source": "syllable_romanization",
+        "name": "서준"
+      }
+    },
+    "seojun": {
+      "서준": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0044-q519.json",
+        "declaration": "Seojun (서준)"
+      }
+    },
+    "hyeonsu": {
+      "현수": {
+        "source": "syllable_romanization",
+        "name": "현수"
+      }
+    },
+    "hyunsu": {
+      "현수": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q406.json",
+        "declaration": "Hyunsu (현수)"
+      }
+    },
+    "sua": {
+      "수아": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0063-q744.json",
+        "declaration": "Sua (수아)"
+      }
+    },
+    "yuntae": {
+      "윤태": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0011-q129.json",
+        "declaration": "윤태 (Yuntae)"
+      }
+    },
+    "yoontae": {
+      "윤태": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0011-q129.json",
+        "declaration": "윤태 (Yoon-tae)"
+      }
+    },
+    "seoyeon": {
+      "서연": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0022-q262.json",
+        "declaration": "서연 (Seo-yeon)"
+      }
+    },
+    "seoi": {
+      "서이": {
+        "source": "syllable_romanization",
+        "name": "서이"
+      }
+    },
+    "jaemin": {
+      "재민": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0020-q233.json",
+        "declaration": "재민 (Jae-min)"
+      }
+    },
+    "nayeong": {
+      "나영": {
+        "source": "syllable_romanization",
+        "name": "나영"
+      }
+    },
+    "nayoung": {
+      "나영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0060-q716.json",
+        "declaration": "Nayoung (나영)"
+      }
+    },
+    "hyeonjoon": {
+      "현준": {
+        "source": "syllable_romanization",
+        "name": "현준"
+      }
+    },
+    "hyunjoon": {
+      "현준": {
+        "source": "syllable_romanization",
+        "name": "현준"
+      }
+    },
+    "hyunjun": {
+      "현준": {
+        "source": "syllable_romanization",
+        "name": "현준"
+      }
+    },
+    "hyeonjun": {
+      "현준": {
+        "source": "syllable_romanization",
+        "name": "현준"
+      }
+    },
+    "miso": {
+      "미소": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0017-q200.json",
+        "declaration": "미소 (Miso)"
+      }
+    },
+    "eunjin": {
+      "은진": {
+        "source": "syllable_romanization",
+        "name": "은진"
+      }
+    },
+    "eunjean": {
+      "은진": {
+        "source": "syllable_romanization",
+        "name": "은진"
+      }
+    },
+    "sujean": {
+      "수진": {
+        "source": "syllable_romanization",
+        "name": "수진"
+      }
+    },
+    "sujin": {
+      "수진": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0061-q729.json",
+        "declaration": "Sujin (수진)"
+      }
+    },
+    "sunyoung": {
+      "순영": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0016-q190.json",
+        "declaration": "순영 (Sun-young)"
+      }
+    },
+    "sunyeong": {
+      "순영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q190.json",
+        "declaration": "순영 (Sun-yeong)"
+      }
+    },
+    "minseong": {
+      "민성": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0012-q133.json",
+        "declaration": "민성 (Minseong)"
+      }
+    },
+    "minsung": {
+      "민성": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0012-q133.json",
+        "declaration": "민성 (Minsung)"
+      }
+    },
+    "yeonjin": {
+      "연진": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0007-q81.json",
+        "declaration": "연진 (Yeon-jin)"
+      }
+    },
+    "yeonjean": {
+      "연진": {
+        "source": "syllable_romanization",
+        "name": "연진"
+      }
+    },
+    "gimin": {
+      "기민": {
+        "source": "syllable_romanization",
+        "name": "기민"
+      }
+    },
+    "donghyeok": {
+      "동혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0037-q434.json",
+        "declaration": "동혁 (Donghyeok)"
+      }
+    },
+    "donghyuk": {
+      "동혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0037-q434.json",
+        "declaration": "Donghyuk (동혁)"
+      }
+    },
+    "suyeon": {
+      "수연": {
+        "source": "syllable_romanization",
+        "name": "수연"
+      }
+    },
+    "jewook": {
+      "제욱": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0008-q86.json",
+        "declaration": "제욱 (Je-wook)"
+      }
+    },
+    "jeuk": {
+      "제욱": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0008-q86.json",
+        "declaration": "Je-uk (제욱)"
+      }
+    },
+    "uhan": {
+      "우한": {
+        "source": "syllable_romanization",
+        "name": "우한"
+      }
+    },
+    "woohan": {
+      "우한": {
+        "source": "syllable_romanization",
+        "name": "우한"
+      }
+    },
+    "huijoon": {
+      "희준": {
+        "source": "syllable_romanization",
+        "name": "희준"
+      }
+    },
+    "huijun": {
+      "희준": {
+        "source": "syllable_romanization",
+        "name": "희준"
+      }
+    },
+    "heejun": {
+      "희준": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0002-q12.json",
+        "declaration": "Heejun (희준)"
+      }
+    },
+    "heejoon": {
+      "희준": {
+        "source": "syllable_romanization",
+        "name": "희준"
+      }
+    },
+    "yeseong": {
+      "예성": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0011-q127.json",
+        "declaration": "Ye-seong (예성)"
+      }
+    },
+    "yesung": {
+      "예성": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0011-q127.json",
+        "declaration": "예성 (Yesung)"
+      }
+    },
+    "kyumin": {
+      "규민": {
+        "source": "syllable_romanization",
+        "name": "규민"
+      }
+    },
+    "gyumin": {
+      "규민": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0002-q12.json",
+        "declaration": "Gyumin (규민)"
+      }
+    },
+    "seyeon": {
+      "세연": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0003-q27.json",
+        "declaration": "세연 (Seyeon)"
+      }
+    },
+    "myeongseok": {
+      "명석": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0013-q154.json",
+        "declaration": "명석 (Myeong-seok)"
+      }
+    },
+    "chanyoung": {
+      "찬영": {
+        "source": "syllable_romanization",
+        "name": "찬영"
+      }
+    },
+    "chanyeong": {
+      "찬영": {
+        "source": "syllable_romanization",
+        "name": "찬영"
+      }
+    },
+    "dayeong": {
+      "다영": {
+        "source": "syllable_romanization",
+        "name": "다영"
+      }
+    },
+    "dayoung": {
+      "다영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0009-q99.json",
+        "declaration": "다영 (Dayoung)"
+      }
+    },
+    "yena": {
+      "예나": {
+        "source": "syllable_romanization",
+        "name": "예나"
+      }
+    },
+    "gahyeon": {
+      "가현": {
+        "source": "syllable_romanization",
+        "name": "가현"
+      }
+    },
+    "gahyun": {
+      "가현": {
+        "source": "syllable_romanization",
+        "name": "가현"
+      }
+    },
+    "jiyu": {
+      "지유": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0019-q216.json",
+        "declaration": "지유 (Ji-yu)"
+      }
+    },
+    "jeeyu": {
+      "지유": {
+        "source": "syllable_romanization",
+        "name": "지유"
+      }
+    },
+    "jikyeong": {
+      "지경": {
+        "source": "syllable_romanization",
+        "name": "지경"
+      }
+    },
+    "jigyeong": {
+      "지경": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0015-q170.json",
+        "declaration": "지경 (Ji-gyeong)"
+      }
+    },
+    "jeekyeong": {
+      "지경": {
+        "source": "syllable_romanization",
+        "name": "지경"
+      }
+    },
+    "jeegyeong": {
+      "지경": {
+        "source": "syllable_romanization",
+        "name": "지경"
+      }
+    },
+    "jikyung": {
+      "지경": {
+        "source": "syllable_romanization",
+        "name": "지경"
+      }
+    },
+    "jeekyung": {
+      "지경": {
+        "source": "syllable_romanization",
+        "name": "지경"
+      }
+    },
+    "doyoung": {
+      "도영": {
+        "source": "syllable_romanization",
+        "name": "도영"
+      }
+    },
+    "doyeong": {
+      "도영": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0018-q214.json",
+        "declaration": "도영 (Do-yeong)"
+      }
+    },
+    "jeongeun": {
+      "정은": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0008-q86.json",
+        "declaration": "Jeong-eun (정은)"
+      }
+    },
+    "jungeun": {
+      "정은": {
+        "source": "syllable_romanization",
+        "name": "정은"
+      }
+    },
+    "hyunmin": {
+      "현민": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0020-q228.json",
+        "declaration": "Hyun-min (현민)"
+      }
+    },
+    "hyeonmin": {
+      "현민": {
+        "source": "syllable_romanization",
+        "name": "현민"
+      }
+    },
+    "hyuncheol": {
+      "현철": {
+        "source": "syllable_romanization",
+        "name": "현철"
+      }
+    },
+    "hyeoncheol": {
+      "현철": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0009-q103.json",
+        "declaration": "Hyeon-cheol (현철)"
+      }
+    },
+    "minjoon": {
+      "민준": {
+        "source": "syllable_romanization",
+        "name": "민준"
+      }
+    },
+    "minjun": {
+      "민준": {
+        "source": "syllable_romanization",
+        "name": "민준"
+      }
+    },
+    "siwoo": {
+      "시우": {
+        "source": "syllable_romanization",
+        "name": "시우"
+      }
+    },
+    "siu": {
+      "시우": {
+        "source": "syllable_romanization",
+        "name": "시우"
+      }
+    },
+    "ayeon": {
+      "아연": {
+        "source": "syllable_romanization",
+        "name": "아연"
+      }
+    },
+    "bongjun": {
+      "봉준": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0019-q224.json",
+        "declaration": "봉준 (Bong-jun)"
+      }
+    },
+    "bongjoon": {
+      "봉준": {
+        "source": "syllable_romanization",
+        "name": "봉준"
+      }
+    },
+    "siyeon": {
+      "시연": {
+        "source": "syllable_romanization",
+        "name": "시연"
+      }
+    },
+    "jihyeon": {
+      "지현": {
+        "source": "syllable_romanization",
+        "name": "지현"
+      }
+    },
+    "jeehyeon": {
+      "지현": {
+        "source": "syllable_romanization",
+        "name": "지현"
+      }
+    },
+    "jeehyun": {
+      "지현": {
+        "source": "syllable_romanization",
+        "name": "지현"
+      }
+    },
+    "jihyun": {
+      "지현": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0055-q658.json",
+        "declaration": "Jihyun (지현)"
+      }
+    },
+    "hyeongu": {
+      "형우": {
+        "source": "syllable_romanization",
+        "name": "형우"
+      }
+    },
+    "hyeongwoo": {
+      "형우": {
+        "source": "syllable_romanization",
+        "name": "형우"
+      }
+    },
+    "dabin": {
+      "다빈": {
+        "source": "syllable_romanization",
+        "name": "다빈"
+      }
+    },
+    "hayoon": {
+      "하윤": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0003-q33.json",
+        "declaration": "하윤 (Hayoon)"
+      }
+    },
+    "hayun": {
+      "하윤": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0003-q33.json",
+        "declaration": "하윤 (Hayun)"
+      }
+    },
+    "minseo": {
+      "민서": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0005-q50.json",
+        "declaration": "민서 (Min-seo)"
+      }
+    },
+    "jeeheun": {
+      "지흔": {
+        "source": "syllable_romanization",
+        "name": "지흔"
+      }
+    },
+    "jiheun": {
+      "지흔": {
+        "source": "syllable_romanization",
+        "name": "지흔"
+      }
+    },
+    "donghyeon": {
+      "동현": {
+        "source": "syllable_romanization",
+        "name": "동현"
+      }
+    },
+    "donghyun": {
+      "동현": {
+        "source": "syllable_romanization",
+        "name": "동현"
+      }
+    },
+    "yeseul": {
+      "예슬": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0011-q127.json",
+        "declaration": "Ye-seul (예슬)"
+      }
+    },
+    "juyeon": {
+      "주연": {
+        "source": "syllable_romanization",
+        "name": "주연"
+      }
+    },
+    "yeonju": {
+      "연주": {
+        "source": "syllable_romanization",
+        "name": "연주"
+      }
+    },
+    "sihyun": {
+      "시현": {
+        "source": "syllable_romanization",
+        "name": "시현"
+      }
+    },
+    "sihyeon": {
+      "시현": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0002-q23.json",
+        "declaration": "시현 (Si-hyeon)"
+      }
+    },
+    "wonchan": {
+      "원찬": {
+        "source": "syllable_romanization",
+        "name": "원찬"
+      }
+    },
+    "minjee": {
+      "민지": {
+        "source": "syllable_romanization",
+        "name": "민지"
+      }
+    },
+    "minji": {
+      "민지": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0059-q707.json",
+        "declaration": "Minji (민지)"
+      }
+    },
+    "dongju": {
+      "동주": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0015-q177.json",
+        "declaration": "동주 (Dong-ju)"
+      }
+    },
+    "haejean": {
+      "해진": {
+        "source": "syllable_romanization",
+        "name": "해진"
+      }
+    },
+    "haejin": {
+      "해진": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0008-q84.json",
+        "declaration": "해진 (Hae-jin)"
+      }
+    },
+    "bohyeon": {
+      "보현": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0015-q170.json",
+        "declaration": "보현 (Bo-hyeon)"
+      }
+    },
+    "bohyun": {
+      "보현": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0015-q170.json",
+        "declaration": "Bohyun (보현)"
+      }
+    },
+    "yeonwoo": {
+      "연우": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0017-q200.json",
+        "declaration": "연우 (Yeon-woo)"
+      }
+    },
+    "yeonu": {
+      "연우": {
+        "source": "syllable_romanization",
+        "name": "연우"
+      }
+    },
+    "gangmin": {
+      "강민": {
+        "source": "syllable_romanization",
+        "name": "강민"
+      }
+    },
+    "gahui": {
+      "가희": {
+        "source": "syllable_romanization",
+        "name": "가희"
+      }
+    },
+    "gahee": {
+      "가희": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0020-q235.json",
+        "declaration": "가희 (Gahee)"
+      }
+    },
+    "saebom": {
+      "새봄": {
+        "source": "syllable_romanization",
+        "name": "새봄"
+      }
+    },
+    "seungmin": {
+      "승민": {
+        "source": "syllable_romanization",
+        "name": "승민"
+      }
+    },
+    "sungmin": {
+      "승민": {
+        "source": "syllable_romanization",
+        "name": "승민"
+      }
+    },
+    "junwoo": {
+      "준우": {
+        "source": "syllable_romanization",
+        "name": "준우"
+      }
+    },
+    "joonwoo": {
+      "준우": {
+        "source": "syllable_romanization",
+        "name": "준우"
+      }
+    },
+    "joonu": {
+      "준우": {
+        "source": "syllable_romanization",
+        "name": "준우"
+      }
+    },
+    "junu": {
+      "준우": {
+        "source": "syllable_romanization",
+        "name": "준우"
+      }
+    },
+    "gangwoo": {
+      "강우": {
+        "source": "syllable_romanization",
+        "name": "강우"
+      }
+    },
+    "gangu": {
+      "강우": {
+        "source": "syllable_romanization",
+        "name": "강우"
+      }
+    },
+    "hojoon": {
+      "호준": {
+        "source": "syllable_romanization",
+        "name": "호준"
+      }
+    },
+    "hojun": {
+      "호준": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "Ho-jun (호준)"
+      }
+    },
+    "jiwan": {
+      "지완": {
+        "source": "syllable_romanization",
+        "name": "지완"
+      }
+    },
+    "jeewan": {
+      "지완": {
+        "source": "syllable_romanization",
+        "name": "지완"
+      }
+    },
+    "taehyun": {
+      "태현": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0059-q707.json",
+        "declaration": "Taehyun (태현)"
+      }
+    },
+    "taehyeon": {
+      "태현": {
+        "source": "syllable_romanization",
+        "name": "태현"
+      }
+    },
+    "dahui": {
+      "다희": {
+        "source": "syllable_romanization",
+        "name": "다희"
+      }
+    },
+    "dahee": {
+      "다희": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0015-q175.json",
+        "declaration": "다희 (Da-hee)"
+      }
+    },
+    "hyeonseo": {
+      "현서": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0021-q248.json",
+        "declaration": "Hyeon-seo (현서)"
+      }
+    },
+    "hyunseo": {
+      "현서": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-05/response-r0021-q248.json",
+        "declaration": "현서 (Hyunseo)"
+      }
+    },
+    "sangho": {
+      "상호": {
+        "source": "syllable_romanization",
+        "name": "상호"
+      }
+    },
+    "jungmin": {
+      "정민": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q329.json",
+        "declaration": "정민 (Jung-min)"
+      }
+    },
+    "jeongmin": {
+      "정민": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0028-q332.json",
+        "declaration": "정민 (Jeong-min)"
+      }
+    },
+    "hyunjin": {
+      "현진": {
+        "source": "syllable_romanization",
+        "name": "현진"
+      }
+    },
+    "hyunjean": {
+      "현진": {
+        "source": "syllable_romanization",
+        "name": "현진"
+      }
+    },
+    "hyeonjean": {
+      "현진": {
+        "source": "syllable_romanization",
+        "name": "현진"
+      }
+    },
+    "hyeonjin": {
+      "현진": {
+        "source": "syllable_romanization",
+        "name": "현진"
+      }
+    },
+    "dayeon": {
+      "다연": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0011-q125.json",
+        "declaration": "다연 (Da-yeon)"
+      }
+    },
+    "runa": {
+      "루나": {
+        "source": "syllable_romanization",
+        "name": "루나"
+      }
+    },
+    "juran": {
+      "주란": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0012-q138.json",
+        "declaration": "주란 (Juran)"
+      }
+    },
+    "juri": {
+      "주리": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0015-q177.json",
+        "declaration": "주리 (Ju-ri)"
+      }
+    },
+    "yuchan": {
+      "유찬": {
+        "source": "syllable_romanization",
+        "name": "유찬"
+      }
+    },
+    "minsu": {
+      "민수": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0014-q161.json",
+        "declaration": "민수 (Min-su)"
+      }
+    },
+    "sumin": {
+      "수민": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0055-q658.json",
+        "declaration": "Sumin (수민)"
+      }
+    },
+    "giju": {
+      "기주": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0010-q115.json",
+        "declaration": "기주 (Giju)"
+      }
+    },
+    "sichan": {
+      "시찬": {
+        "source": "syllable_romanization",
+        "name": "시찬"
+      }
+    },
+    "doha": {
+      "도하": {
+        "source": "syllable_romanization",
+        "name": "도하"
+      }
+    },
+    "woobin": {
+      "우빈": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0006-q63.json",
+        "declaration": "우빈 (Woobin)"
+      }
+    },
+    "ubin": {
+      "우빈": {
+        "source": "syllable_romanization",
+        "name": "우빈"
+      }
+    },
+    "haewon": {
+      "해원": {
+        "source": "syllable_romanization",
+        "name": "해원"
+      }
+    },
+    "minjeong": {
+      "민정": {
+        "source": "syllable_romanization",
+        "name": "민정"
+      }
+    },
+    "minjung": {
+      "민정": {
+        "source": "syllable_romanization",
+        "name": "민정"
+      }
+    },
+    "jiyul": {
+      "지율": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0007-q78.json",
+        "declaration": "지율 (Jiyul)"
+      }
+    },
+    "jeeyul": {
+      "지율": {
+        "source": "syllable_romanization",
+        "name": "지율"
+      }
+    },
+    "rahui": {
+      "라희": {
+        "source": "syllable_romanization",
+        "name": "라희"
+      }
+    },
+    "rahee": {
+      "라희": {
+        "source": "syllable_romanization",
+        "name": "라희"
+      }
+    },
+    "hanbin": {
+      "한빈": {
+        "source": "syllable_romanization",
+        "name": "한빈"
+      }
+    },
+    "haun": {
+      "하운": {
+        "source": "syllable_romanization",
+        "name": "하운"
+      }
+    },
+    "hayoung": {
+      "하영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0005-q49.json",
+        "declaration": "하영 (Hayoung)"
+      }
+    },
+    "hayeong": {
+      "하영": {
+        "source": "syllable_romanization",
+        "name": "하영"
+      }
+    },
+    "hyunsik": {
+      "현식": {
+        "source": "syllable_romanization",
+        "name": "현식"
+      }
+    },
+    "hyeonsik": {
+      "현식": {
+        "source": "syllable_romanization",
+        "name": "현식"
+      }
+    },
+    "seongryeol": {
+      "성렬": {
+        "source": "syllable_romanization",
+        "name": "성렬"
+      }
+    },
+    "sungryeol": {
+      "성렬": {
+        "source": "syllable_romanization",
+        "name": "성렬"
+      }
+    },
+    "yebin": {
+      "예빈": {
+        "source": "syllable_romanization",
+        "name": "예빈"
+      }
+    },
+    "sihwan": {
+      "시환": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q189.json",
+        "declaration": "Sihwan (시환)"
+      }
+    },
+    "somin": {
+      "소민": {
+        "source": "syllable_romanization",
+        "name": "소민"
+      }
+    },
+    "semi": {
+      "세미": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q159.json",
+        "declaration": "Semi (세미)"
+      }
+    },
+    "hagyeong": {
+      "하경": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0016-q190.json",
+        "declaration": "하경 (Ha-gyeong)"
+      }
+    },
+    "hakyeong": {
+      "하경": {
+        "source": "syllable_romanization",
+        "name": "하경"
+      }
+    },
+    "hakyung": {
+      "하경": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-05/response-r0016-q190.json",
+        "declaration": "하경 (Ha-kyung)"
+      }
+    },
+    "minyeong": {
+      "민영": {
+        "source": "syllable_romanization",
+        "name": "민영"
+      }
+    },
+    "minyoung": {
+      "민영": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0009-q99.json",
+        "declaration": "민영 (Min-young)"
+      }
+    },
+    "hyundo": {
+      "현도": {
+        "source": "syllable_romanization",
+        "name": "현도"
+      }
+    },
+    "hyeondo": {
+      "현도": {
+        "source": "syllable_romanization",
+        "name": "현도"
+      }
+    },
+    "subin": {
+      "수빈": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "수빈 (Subin)"
+      }
+    },
+    "jaeseong": {
+      "재성": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0001-q1.json",
+        "declaration": "재성 (Jae-seong)"
+      }
+    },
+    "jaesung": {
+      "재성": {
+        "source": "syllable_romanization",
+        "name": "재성"
+      }
+    },
+    "jaehyeong": {
+      "재형": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0021-q244.json",
+        "declaration": "Jae-hyeong (재형)"
+      }
+    },
+    "hyeonbin": {
+      "현빈": {
+        "source": "syllable_romanization",
+        "name": "현빈"
+      }
+    },
+    "hyunbin": {
+      "현빈": {
+        "source": "syllable_romanization",
+        "name": "현빈"
+      }
+    },
+    "ijean": {
+      "이진": {
+        "source": "syllable_romanization",
+        "name": "이진"
+      }
+    },
+    "ijin": {
+      "이진": {
+        "source": "syllable_romanization",
+        "name": "이진"
+      }
+    },
+    "taemin": {
+      "태민": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-final-val-20261123/vector-43/response-749.json",
+        "declaration": "Taemin (태민)"
+      }
+    },
+    "sohye": {
+      "소혜": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0004-q46.json",
+        "declaration": "소혜 (So-hye)"
+      }
+    },
+    "jeanhyeok": {
+      "진혁": {
+        "source": "syllable_romanization",
+        "name": "진혁"
+      }
+    },
+    "jinhyeok": {
+      "진혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0006-q67.json",
+        "declaration": "Jin-hyeok (진혁)"
+      }
+    },
+    "jeanhyuk": {
+      "진혁": {
+        "source": "syllable_romanization",
+        "name": "진혁"
+      }
+    },
+    "jinhyuk": {
+      "진혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0006-q67.json",
+        "declaration": "진혁 (Jinhyuk)"
+      }
+    },
+    "donghun": {
+      "동훈": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0010-q115.json",
+        "declaration": "동훈 (Dong-hun)"
+      }
+    },
+    "donghoon": {
+      "동훈": {
+        "source": "syllable_romanization",
+        "name": "동훈"
+      }
+    },
+    "haekyung": {
+      "해경": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0007-q81.json",
+        "declaration": "해경 (Haekyung)"
+      }
+    },
+    "haekyeong": {
+      "해경": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0019-q219.json",
+        "declaration": "해경 (Haekyeong)"
+      }
+    },
+    "haegyeong": {
+      "해경": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0021-q248.json",
+        "declaration": "Hae-gyeong (해경)"
+      }
+    },
+    "soyeon": {
+      "소연": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0047-q554.json",
+        "declaration": "Soyeon (소연)"
+      }
+    },
+    "doeon": {
+      "도언": {
+        "source": "syllable_romanization",
+        "name": "도언"
+      }
+    },
+    "donguk": {
+      "동욱": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0041-q485.json",
+        "declaration": "Donguk (동욱)"
+      }
+    },
+    "dongwook": {
+      "동욱": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "동욱 (Dongwook)"
+      }
+    },
+    "sia": {
+      "시아": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0020-q228.json",
+        "declaration": "Sia (시아)"
+      }
+    },
+    "daon": {
+      "다온": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0002-q19.json",
+        "declaration": "다온 (Daon)"
+      }
+    },
+    "jei": {
+      "제이": {
+        "source": "syllable_romanization",
+        "name": "제이"
+      }
+    },
+    "seongbin": {
+      "성빈": {
+        "source": "syllable_romanization",
+        "name": "성빈"
+      }
+    },
+    "sungbin": {
+      "성빈": {
+        "source": "syllable_romanization",
+        "name": "성빈"
+      }
+    },
+    "sunghyeok": {
+      "성혁": {
+        "source": "syllable_romanization",
+        "name": "성혁"
+      }
+    },
+    "sunghyuk": {
+      "성혁": {
+        "source": "syllable_romanization",
+        "name": "성혁"
+      }
+    },
+    "seonghyeok": {
+      "성혁": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0020-q228.json",
+        "declaration": "Seong-hyeok (성혁)"
+      }
+    },
+    "seonghyuk": {
+      "성혁": {
+        "source": "syllable_romanization",
+        "name": "성혁"
+      }
+    },
+    "gangho": {
+      "강호": {
+        "source": "syllable_romanization",
+        "name": "강호"
+      }
+    },
+    "nahui": {
+      "나희": {
+        "source": "syllable_romanization",
+        "name": "나희"
+      }
+    },
+    "nahee": {
+      "나희": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0009-q103.json",
+        "declaration": "Na-hee (나희)"
+      }
+    },
+    "yuhye": {
+      "유혜": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q157.json",
+        "declaration": "Yu-hye (유혜)"
+      }
+    },
+    "yujin": {
+      "유진": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q397.json",
+        "declaration": "Yujin (유진)"
+      }
+    },
+    "yujean": {
+      "유진": {
+        "source": "syllable_romanization",
+        "name": "유진"
+      }
+    },
+    "yuha": {
+      "유하": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0002-q21.json",
+        "declaration": "유하 (Yu-ha)"
+      }
+    },
+    "byeongjun": {
+      "병준": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q159.json",
+        "declaration": "Byeongjun (병준)"
+      }
+    },
+    "byungjoon": {
+      "병준": {
+        "source": "syllable_romanization",
+        "name": "병준"
+      }
+    },
+    "byungjun": {
+      "병준": {
+        "source": "syllable_romanization",
+        "name": "병준"
+      }
+    },
+    "byeongjoon": {
+      "병준": {
+        "source": "syllable_romanization",
+        "name": "병준"
+      }
+    },
+    "yunuk": {
+      "윤욱": {
+        "source": "syllable_romanization",
+        "name": "윤욱"
+      }
+    },
+    "yunwook": {
+      "윤욱": {
+        "source": "syllable_romanization",
+        "name": "윤욱"
+      }
+    },
+    "yoonuk": {
+      "윤욱": {
+        "source": "syllable_romanization",
+        "name": "윤욱"
+      }
+    },
+    "yoonwook": {
+      "윤욱": {
+        "source": "syllable_romanization",
+        "name": "윤욱"
+      }
+    },
+    "sanghyeon": {
+      "상현": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q329.json",
+        "declaration": "상현 (Sang-hyeon)"
+      }
+    },
+    "sanghyun": {
+      "상현": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0028-q329.json",
+        "declaration": "Sang-hyun (상현)"
+      }
+    },
+    "gaeun": {
+      "가은": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0009-q97.json",
+        "declaration": "가은 (Gaeun)"
+      }
+    },
+    "bomi": {
+      "보미": {
+        "source": "syllable_romanization",
+        "name": "보미"
+      }
+    },
+    "jinho": {
+      "진호": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0021-q246.json",
+        "declaration": "진호 (Jinho)"
+      }
+    },
+    "jeanho": {
+      "진호": {
+        "source": "syllable_romanization",
+        "name": "진호"
+      }
+    },
+    "mingyu": {
+      "민규": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0027-q319.json",
+        "declaration": "민규 (Mingyu)"
+      }
+    },
+    "minkyu": {
+      "민규": {
+        "source": "syllable_romanization",
+        "name": "민규"
+      }
+    },
+    "jihwan": {
+      "지환": {
+        "source": "syllable_romanization",
+        "name": "지환"
+      }
+    },
+    "jeehwan": {
+      "지환": {
+        "source": "syllable_romanization",
+        "name": "지환"
+      }
+    },
+    "yunsung": {
+      "윤성": {
+        "source": "syllable_romanization",
+        "name": "윤성"
+      }
+    },
+    "yoonsung": {
+      "윤성": {
+        "source": "syllable_romanization",
+        "name": "윤성"
+      }
+    },
+    "yoonseong": {
+      "윤성": {
+        "source": "syllable_romanization",
+        "name": "윤성"
+      }
+    },
+    "yunseong": {
+      "윤성": {
+        "source": "syllable_romanization",
+        "name": "윤성"
+      }
+    },
+    "yeongho": {
+      "영호": {
+        "source": "syllable_romanization",
+        "name": "영호"
+      }
+    },
+    "youngho": {
+      "영호": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0061-q729.json",
+        "declaration": "Youngho (영호)"
+      }
+    },
+    "jaegyun": {
+      "재균": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0001-q4.json",
+        "declaration": "Jae-gyun (재균)"
+      }
+    },
+    "jaekyun": {
+      "재균": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q159.json",
+        "declaration": "재균 (Jaekyun)"
+      }
+    },
+    "jayeong": {
+      "자영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q156.json",
+        "declaration": "자영 (Ja-yeong)"
+      }
+    },
+    "jayoung": {
+      "자영": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0014-q157.json",
+        "declaration": "Ja-young (자영)"
+      }
+    },
+    "jihyang": {
+      "지향": {
+        "source": "syllable_romanization",
+        "name": "지향"
+      }
+    },
+    "jeehyang": {
+      "지향": {
+        "source": "syllable_romanization",
+        "name": "지향"
+      }
+    },
+    "seoeun": {
+      "서은": {
+        "source": "syllable_romanization",
+        "name": "서은"
+      }
+    },
+    "yuyeon": {
+      "유연": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0017-q194.json",
+        "declaration": "유연 (Yuyeon)"
+      }
+    },
+    "yewon": {
+      "예원": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0019-q224.json",
+        "declaration": "예원 (Ye-won)"
+      }
+    },
+    "haneul": {
+      "하늘": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "하늘 (Haneul)"
+      }
+    }
+  },
+  "location_aliases": {
+    "attheentrancedesk": [
+      "출입구 책상"
+    ],
+    "attheinformationdesk": [
+      "안내 데스크"
+    ],
+    "atthewaitingroom": [
+      "신부 대기실"
+    ],
+    "backpack": [
+      "배낭"
+    ],
+    "bag": [
+      "가방"
+    ],
+    "bedsidetable": [
+      "침대 옆 테이블"
+    ],
+    "bench": [
+      "벤치"
+    ],
+    "bigbag": [
+      "큰 가방"
+    ],
+    "bookshelf": [
+      "자료실 서가",
+      "책장",
+      "책장 위"
+    ],
+    "bridalwaitingroom": [
+      "신부 대기실"
+    ],
+    "cabinet": [
+      "보관 캐비닛",
+      "찬장"
+    ],
+    "cartrunk": [
+      "차 트렁크"
+    ],
+    "chair": [
+      "의자"
+    ],
+    "cubicle": [
+      "조용한 개인 칸막이"
+    ],
+    "cupboard": [
+      "찬장"
+    ],
+    "desk": [
+      "실험실 책상",
+      "작업 책상",
+      "책상",
+      "출입구 책상"
+    ],
+    "deskdrawer": [
+      "책상 서랍"
+    ],
+    "diningtable": [
+      "식탁"
+    ],
+    "drawer": [
+      "방 안 서랍",
+      "서랍",
+      "실험실 서랍",
+      "작업대 서랍",
+      "화장대 서랍"
+    ],
+    "drawerintheroom": [
+      "방 안 서랍"
+    ],
+    "dressingroomlocker": [
+      "대기실 보관함"
+    ],
+    "dressingroomtable": [
+      "분장실 테이블"
+    ],
+    "dressingtabledrawer": [
+      "화장대 서랍"
+    ],
+    "entrancedesk": [
+      "출입구 책상"
+    ],
+    "entrancedrawer": [
+      "현관 서랍"
+    ],
+    "entranceshelf": [
+      "현관 선반"
+    ],
+    "entrywaydrawer": [
+      "현관 서랍"
+    ],
+    "entrywayshelf": [
+      "현관 선반"
+    ],
+    "equipmentlocker": [
+      "장비 보관함"
+    ],
+    "equipmentstoragebox": [
+      "장비 보관함"
+    ],
+    "equipmentstoragelocker": [
+      "장비 보관함"
+    ],
+    "fridge": [
+      "냉장고"
+    ],
+    "frontdoorshelf": [
+      "현관 선반"
+    ],
+    "inequipmentstoragelocker": [
+      "장비 보관함"
+    ],
+    "infodesk": [
+      "안내 데스크"
+    ],
+    "informationdesk": [
+      "안내 데스크"
+    ],
+    "inreferenceroomshelves": [
+      "자료실 서가"
+    ],
+    "insidethekitchencupboard": [
+      "주방 찬장"
+    ],
+    "insidethelocker": [
+      "사물함"
+    ],
+    "insidethestoragecabinet": [
+      "보관 캐비닛"
+    ],
+    "inthebackpack": [
+      "배낭"
+    ],
+    "inthebag": [
+      "가방"
+    ],
+    "inthecartrunk": [
+      "차 트렁크"
+    ],
+    "inthecupboard": [
+      "찬장"
+    ],
+    "inthedeskdrawer": [
+      "책상 서랍"
+    ],
+    "inthedrawer": [
+      "방 안 서랍",
+      "서랍"
+    ],
+    "intheequipmentlocker": [
+      "장비 보관함"
+    ],
+    "inthekitchencupboard": [
+      "주방 찬장"
+    ],
+    "inthelibraryshelves": [
+      "자료실 서가"
+    ],
+    "inthelibrarystacks": [
+      "자료실 서가"
+    ],
+    "inthelocker": [
+      "사물함"
+    ],
+    "inthelockerroom": [
+      "락커룸"
+    ],
+    "inthelounge": [
+      "휴게실"
+    ],
+    "inthereferenceroom": [
+      "자료실 서가"
+    ],
+    "intheroomdrawer": [
+      "방 안 서랍"
+    ],
+    "inthesecuritysafe": [
+      "보안 금고"
+    ],
+    "inthestoragebox": [
+      "보관함"
+    ],
+    "inthestoragecabinet": [
+      "보관 캐비닛"
+    ],
+    "inthewaitingroom": [
+      "대기실 선반"
+    ],
+    "kitchencupboard": [
+      "주방 찬장"
+    ],
+    "kitchenshelf": [
+      "주방 선반"
+    ],
+    "kitchentable": [
+      "주방 테이블"
+    ],
+    "labdesk": [
+      "실험실 책상"
+    ],
+    "labdrawer": [
+      "실험실 서랍"
+    ],
+    "largebag": [
+      "큰 가방"
+    ],
+    "lectern": [
+      "교탁",
+      "연단"
+    ],
+    "librarybookshelf": [
+      "자료실 서가"
+    ],
+    "libraryshelves": [
+      "자료실 서가"
+    ],
+    "librarystacks": [
+      "자료실 서가"
+    ],
+    "livingroomshelf": [
+      "거실 선반"
+    ],
+    "livingroomtable": [
+      "거실 탁자"
+    ],
+    "locker": [
+      "개인 사물함",
+      "대기실 보관함",
+      "사물함",
+      "장비 보관함"
+    ],
+    "lockerroom": [
+      "락커룸"
+    ],
+    "lounge": [
+      "휴게실"
+    ],
+    "ofthestoragebox": [
+      "보관함"
+    ],
+    "ofthestoragecabinet": [
+      "보관 캐비닛"
+    ],
+    "onthebedsidetable": [
+      "침대 옆 테이블"
+    ],
+    "onthebookshelf": [
+      "책장",
+      "책장 위"
+    ],
+    "onthechair": [
+      "의자"
+    ],
+    "onthecupboard": [
+      "찬장"
+    ],
+    "onthedesk": [
+      "책상",
+      "책상 위"
+    ],
+    "onthediningtable": [
+      "식탁"
+    ],
+    "onthekitchenshelf": [
+      "주방 선반"
+    ],
+    "onthekitchentable": [
+      "주방 테이블"
+    ],
+    "onthelabdesk": [
+      "실험실 책상"
+    ],
+    "ontheshelf": [
+      "선반"
+    ],
+    "onthetable": [
+      "탁자",
+      "탁자 위"
+    ],
+    "ontheworkdesk": [
+      "작업 책상"
+    ],
+    "partition": [
+      "조용한 개인 칸막이"
+    ],
+    "personalcubicle": [
+      "조용한 개인 칸막이"
+    ],
+    "personallocker": [
+      "개인 사물함"
+    ],
+    "personalpartition": [
+      "조용한 개인 칸막이"
+    ],
+    "pocket": [
+      "주머니"
+    ],
+    "podium": [
+      "교탁",
+      "연단"
+    ],
+    "practiceroomshelf": [
+      "연습실 선반"
+    ],
+    "privatecubicle": [
+      "조용한 개인 칸막이"
+    ],
+    "privatelocker": [
+      "개인 사물함"
+    ],
+    "quietpersonalcubicle": [
+      "조용한 개인 칸막이"
+    ],
+    "quietpersonalpartition": [
+      "조용한 개인 칸막이"
+    ],
+    "quietprivatecubicle": [
+      "조용한 개인 칸막이"
+    ],
+    "readingroomtable": [
+      "열람실 테이블"
+    ],
+    "referenceroom": [
+      "자료실 서가"
+    ],
+    "referenceroombookshelf": [
+      "자료실 서가"
+    ],
+    "referenceroombookshelves": [
+      "자료실 서가"
+    ],
+    "referenceroomshelves": [
+      "자료실 서가"
+    ],
+    "refrigerator": [
+      "냉장고"
+    ],
+    "roomdesk": [
+      "방 책상"
+    ],
+    "roomdrawer": [
+      "방 안 서랍"
+    ],
+    "safe": [
+      "보안 금고"
+    ],
+    "securitysafe": [
+      "보안 금고"
+    ],
+    "shelf": [
+      "거실 선반",
+      "대기실 선반",
+      "무대 옆 선반",
+      "선반",
+      "연습실 선반",
+      "주방 선반",
+      "창고 선반"
+    ],
+    "shelfbesidethestage": [
+      "무대 옆 선반"
+    ],
+    "shelfinwaitingroom": [
+      "대기실 선반"
+    ],
+    "shelfofthestage": [
+      "무대 옆 선반"
+    ],
+    "shelves": [
+      "자료실 서가"
+    ],
+    "sideshelf": [
+      "무대 옆 선반"
+    ],
+    "sofa": [
+      "소파"
+    ],
+    "stacks": [
+      "자료실 서가"
+    ],
+    "stagesideshelf": [
+      "무대 옆 선반"
+    ],
+    "storagebox": [
+      "보관함"
+    ],
+    "storagecabinet": [
+      "보관 캐비닛"
+    ],
+    "storagelocker": [
+      "장비 보관함"
+    ],
+    "storageshelf": [
+      "창고 선반"
+    ],
+    "table": [
+      "거실 탁자",
+      "분장실 테이블",
+      "식탁",
+      "열람실 테이블",
+      "주방 테이블",
+      "탁자",
+      "테이블"
+    ],
+    "thebag": [
+      "가방"
+    ],
+    "thebench": [
+      "벤치"
+    ],
+    "thebookshelf": [
+      "책장"
+    ],
+    "thebridalwaitingroom": [
+      "신부 대기실"
+    ],
+    "thecupboard": [
+      "찬장"
+    ],
+    "thedesk": [
+      "책상"
+    ],
+    "thedeskdrawer": [
+      "책상 서랍"
+    ],
+    "thedrawer": [
+      "방 안 서랍",
+      "서랍"
+    ],
+    "thedressingroomlocker": [
+      "대기실 보관함"
+    ],
+    "thedressingroomtable": [
+      "분장실 테이블"
+    ],
+    "thedressingtabledrawer": [
+      "화장대 서랍"
+    ],
+    "theequipmentstoragebox": [
+      "장비 보관함"
+    ],
+    "theequipmentstoragelocker": [
+      "장비 보관함"
+    ],
+    "thefrontdoorshelf": [
+      "현관 선반"
+    ],
+    "theinformationdesk": [
+      "안내 데스크"
+    ],
+    "thekitchenshelf": [
+      "주방 선반"
+    ],
+    "thelabdesk": [
+      "실험실 책상"
+    ],
+    "thelivingroomshelf": [
+      "거실 선반"
+    ],
+    "thelivingroomtable": [
+      "거실 탁자"
+    ],
+    "thelocker": [
+      "개인 사물함"
+    ],
+    "thelounge": [
+      "휴게실"
+    ],
+    "thepracticeroomshelf": [
+      "연습실 선반"
+    ],
+    "thereadingroomtable": [
+      "열람실 테이블"
+    ],
+    "thereferenceroomshelves": [
+      "자료실 서가"
+    ],
+    "theroom": [
+      "신부 대기실"
+    ],
+    "theshelf": [
+      "대기실 선반"
+    ],
+    "theshelves": [
+      "자료실 서가"
+    ],
+    "thestagesideshelf": [
+      "무대 옆 선반"
+    ],
+    "thetable": [
+      "열람실 테이블",
+      "탁자"
+    ],
+    "thewaitingroom": [
+      "신부 대기실"
+    ],
+    "thewaitingroomlocker": [
+      "대기실 보관함"
+    ],
+    "thewaitingroomshelf": [
+      "대기실 선반"
+    ],
+    "theworkbenchdrawer": [
+      "작업대 서랍"
+    ],
+    "theworkdesk": [
+      "작업 책상"
+    ],
+    "vanitydrawer": [
+      "화장대 서랍"
+    ],
+    "waitingroom": [
+      "신부 대기실"
+    ],
+    "waitingroomlocker": [
+      "대기실 보관함"
+    ],
+    "waitingroomshelf": [
+      "대기실 선반"
+    ],
+    "wallet": [
+      "지갑"
+    ],
+    "windowtable": [
+      "창가 테이블"
+    ],
+    "workbenchdrawer": [
+      "작업대 서랍"
+    ],
+    "workdesk": [
+      "작업 책상"
+    ]
+  },
+  "location_evidence": {
+    "onthetable": {
+      "탁자 위": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-final-val-20261123/vector-63/response-496.json",
+        "declaration": "On the table (탁자 위)"
+      },
+      "탁자": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-final-val-20261123/vector-59/response-496.json",
+        "declaration": "On the table (탁자)"
+      }
+    },
+    "onthebookshelf": {
+      "책장 위": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-final-val-20261123/vector-63/response-496.json",
+        "declaration": "On the bookshelf (책장 위)"
+      },
+      "책장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0038-q449.json",
+        "declaration": "On the bookshelf (책장)"
+      }
+    },
+    "bookshelf": {
+      "책장 위": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-19-27-20261122/vector-19/response-496.json",
+        "declaration": "Bookshelf (책장 위)"
+      },
+      "책장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0038-q452.json",
+        "declaration": "책장 (Bookshelf)"
+      },
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0023-q270.json",
+        "declaration": "자료실 서가 (Bookshelf)"
+      }
+    },
+    "table": {
+      "탁자": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0026-q309.json",
+        "declaration": "탁자 (Table)"
+      },
+      "열람실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "열람실 테이블 (Table)"
+      },
+      "분장실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "분장실 테이블 (Table)"
+      },
+      "테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q367.json",
+        "declaration": "테이블 (Table)"
+      },
+      "식탁": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-02/response-r0040-q477.json",
+        "declaration": "식탁 (Table)"
+      },
+      "거실 탁자": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0027-q316.json",
+        "declaration": "거실 탁자 (Table)"
+      },
+      "주방 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0032-q382.json",
+        "declaration": "주방 테이블 (Table)"
+      }
+    },
+    "bag": {
+      "가방": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q470.json",
+        "declaration": "가방 (Bag)"
+      }
+    },
+    "drawer": {
+      "서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q460.json",
+        "declaration": "서랍 (Drawer)"
+      },
+      "방 안 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0027-q316.json",
+        "declaration": "방 안 서랍 (Drawer)"
+      },
+      "작업대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "작업대 서랍 (Drawer)"
+      },
+      "실험실 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0032-q377.json",
+        "declaration": "실험실 서랍 (Drawer)"
+      },
+      "화장대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0041-q491.json",
+        "declaration": "화장대 서랍 (Drawer)"
+      }
+    },
+    "thetable": {
+      "탁자": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-ab-20261122/vector-04/response-498.json",
+        "declaration": "The table (탁자)"
+      },
+      "열람실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0023-q270.json",
+        "declaration": "열람실 테이블 (The table)"
+      }
+    },
+    "thebookshelf": {
+      "책장": {
+        "file": "/home/user/aikar-engine/experiments/musr-vector-final-val-20261123/vector-63/response-496.json",
+        "declaration": "the Bookshelf (책장)"
+      }
+    },
+    "thedrawer": {
+      "서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0034-q397.json",
+        "declaration": "The drawer (서랍)"
+      },
+      "방 안 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0027-q317.json",
+        "declaration": "방 안 서랍 (the drawer)"
+      }
+    },
+    "thebag": {
+      "가방": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0026-q305.json",
+        "declaration": "가방 (the bag)"
+      }
+    },
+    "bridalwaitingroom": {
+      "신부 대기실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0022-q259.json",
+        "declaration": "신부 대기실 (Bridal waiting room)"
+      }
+    },
+    "thebridalwaitingroom": {
+      "신부 대기실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0022-q257.json",
+        "declaration": "the Bridal Waiting Room (신부 대기실)"
+      }
+    },
+    "waitingroomshelf": {
+      "대기실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0022-q257.json",
+        "declaration": "대기실 선반 (Waiting room shelf)"
+      }
+    },
+    "shelf": {
+      "대기실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0022-q257.json",
+        "declaration": "대기실 선반 (Shelf)"
+      },
+      "무대 옆 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "무대 옆 선반 (Shelf)"
+      },
+      "선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "선반 (Shelf)"
+      },
+      "주방 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0032-q382.json",
+        "declaration": "주방 선반 (Shelf)"
+      },
+      "창고 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "창고 선반 (Shelf)"
+      },
+      "거실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0034-q397.json",
+        "declaration": "거실 선반 (Shelf)"
+      },
+      "연습실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0028-q332.json",
+        "declaration": "연습실 선반 (Shelf)"
+      }
+    },
+    "waitingroom": {
+      "신부 대기실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0022-q259.json",
+        "declaration": "신부 대기실 (Waiting Room)"
+      }
+    },
+    "lectern": {
+      "교탁": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q264.json",
+        "declaration": "교탁 (Lectern)"
+      },
+      "연단": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0028-q324.json",
+        "declaration": "연단 (Lectern)"
+      }
+    },
+    "locker": {
+      "사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q470.json",
+        "declaration": "사물함 (Locker)"
+      },
+      "개인 사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "개인 사물함 (Locker)"
+      },
+      "대기실 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "대기실 보관함 (Locker)"
+      },
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0028-q332.json",
+        "declaration": "장비 보관함 (Locker)"
+      }
+    },
+    "desk": {
+      "책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "책상 (Desk)"
+      },
+      "실험실 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "실험실 책상 (Desk)"
+      },
+      "작업 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q460.json",
+        "declaration": "작업 책상 (Desk)"
+      },
+      "출입구 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0028-q332.json",
+        "declaration": "출입구 책상 (Desk)"
+      }
+    },
+    "librarystacks": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q270.json",
+        "declaration": "자료실 서가 (Library stacks)"
+      }
+    },
+    "readingroomtable": {
+      "열람실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "열람실 테이블 (Reading room table)"
+      }
+    },
+    "personallocker": {
+      "개인 사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "개인 사물함 (Personal locker)"
+      }
+    },
+    "quietpersonalcubicle": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "조용한 개인 칸막이 (Quiet personal cubicle)"
+      }
+    },
+    "stacks": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q270.json",
+        "declaration": "자료실 서가 (Stacks)"
+      }
+    },
+    "cubicle": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "조용한 개인 칸막이 (Cubicle)"
+      }
+    },
+    "thereadingroomtable": {
+      "열람실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q270.json",
+        "declaration": "the reading room table (열람실 테이블)"
+      }
+    },
+    "libraryshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-02/response-r0023-q271.json",
+        "declaration": "자료실 서가 (Library shelves)"
+      }
+    },
+    "inthelibraryshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-02/response-r0023-q271.json",
+        "declaration": "in the library shelves (자료실 서가)"
+      }
+    },
+    "shelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "자료실 서가 (Shelves)"
+      }
+    },
+    "thedressingroomtable": {
+      "분장실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "the dressing room table (분장실 테이블)"
+      }
+    },
+    "thestagesideshelf": {
+      "무대 옆 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "the stage side shelf (무대 옆 선반)"
+      }
+    },
+    "thewaitingroomlocker": {
+      "대기실 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0024-q283.json",
+        "declaration": "the waiting room locker (대기실 보관함)"
+      }
+    },
+    "stagesideshelf": {
+      "무대 옆 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "무대 옆 선반 (Stage side shelf)"
+      }
+    },
+    "waitingroomlocker": {
+      "대기실 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0024-q283.json",
+        "declaration": "대기실 보관함 (Waiting room locker)"
+      }
+    },
+    "shelfbesidethestage": {
+      "무대 옆 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-02/response-r0024-q283.json",
+        "declaration": "무대 옆 선반 (shelf beside the stage)"
+      }
+    },
+    "dressingroomtable": {
+      "분장실 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "분장실 테이블 (Dressing room table)"
+      }
+    },
+    "pocket": {
+      "주머니": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0026-q305.json",
+        "declaration": "주머니 (Pocket)"
+      }
+    },
+    "inthedrawer": {
+      "방 안 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0027-q316.json",
+        "declaration": "In the drawer (방 안 서랍)"
+      },
+      "서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q460.json",
+        "declaration": "In the drawer (서랍)"
+      }
+    },
+    "thelivingroomtable": {
+      "거실 탁자": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0042-q493.json",
+        "declaration": "the living room table (거실 탁자)"
+      }
+    },
+    "livingroomtable": {
+      "거실 탁자": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0042-q493.json",
+        "declaration": "거실 탁자 (Living room table)"
+      }
+    },
+    "drawerintheroom": {
+      "방 안 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0027-q317.json",
+        "declaration": "방 안 서랍 (Drawer in the room)"
+      }
+    },
+    "inthestoragebox": {
+      "보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q324.json",
+        "declaration": "In the storage box (보관함)"
+      }
+    },
+    "storagebox": {
+      "보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q324.json",
+        "declaration": "보관함 (Storage box)"
+      }
+    },
+    "podium": {
+      "연단": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q324.json",
+        "declaration": "연단 (Podium)"
+      },
+      "교탁": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0022-q262.json",
+        "declaration": "교탁 (Podium)"
+      }
+    },
+    "practiceroomshelf": {
+      "연습실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q332.json",
+        "declaration": "연습실 선반 (Practice room shelf)"
+      }
+    },
+    "entrancedesk": {
+      "출입구 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q332.json",
+        "declaration": "출입구 책상 (Entrance desk)"
+      }
+    },
+    "thepracticeroomshelf": {
+      "연습실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q332.json",
+        "declaration": "the practice room shelf (연습실 선반)"
+      }
+    },
+    "equipmentlocker": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q332.json",
+        "declaration": "장비 보관함 (Equipment locker)"
+      }
+    },
+    "thelivingroomshelf": {
+      "거실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "the living room shelf (거실 선반)"
+      }
+    },
+    "insidethekitchencupboard": {
+      "주방 찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "inside the kitchen cupboard (주방 찬장)"
+      }
+    },
+    "inthekitchencupboard": {
+      "주방 찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "in the kitchen cupboard (주방 찬장)"
+      }
+    },
+    "livingroomshelf": {
+      "거실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q397.json",
+        "declaration": "거실 선반 (Living room shelf)"
+      }
+    },
+    "roomdesk": {
+      "방 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "방 책상 (Room desk)"
+      }
+    },
+    "kitchencupboard": {
+      "주방 찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "주방 찬장 (Kitchen cupboard)"
+      }
+    },
+    "entrancedrawer": {
+      "현관 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q334.json",
+        "declaration": "현관 서랍 (Entrance drawer)"
+      }
+    },
+    "securitysafe": {
+      "보안 금고": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "보안 금고 (Security safe)"
+      }
+    },
+    "labdesk": {
+      "실험실 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0032-q377.json",
+        "declaration": "실험실 책상 (Lab desk)"
+      }
+    },
+    "workbenchdrawer": {
+      "작업대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "작업대 서랍 (Workbench drawer)"
+      }
+    },
+    "storagecabinet": {
+      "보관 캐비닛": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0032-q377.json",
+        "declaration": "보관 캐비닛 (Storage cabinet)"
+      }
+    },
+    "labdrawer": {
+      "실험실 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0032-q377.json",
+        "declaration": "실험실 서랍 (Lab drawer)"
+      }
+    },
+    "onthekitchenshelf": {
+      "주방 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-05/response-r0032-q382.json",
+        "declaration": "on the kitchen shelf (주방 선반)"
+      }
+    },
+    "kitchenshelf": {
+      "주방 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q479.json",
+        "declaration": "주방 선반 (Kitchen Shelf)"
+      }
+    },
+    "kitchentable": {
+      "주방 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0033-q389.json",
+        "declaration": "주방 테이블 (Kitchen table)"
+      }
+    },
+    "cupboard": {
+      "찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0033-q389.json",
+        "declaration": "찬장 (Cupboard)"
+      }
+    },
+    "bedsidetable": {
+      "침대 옆 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q407.json",
+        "declaration": "침대 옆 테이블 (Bedside Table)"
+      }
+    },
+    "deskdrawer": {
+      "책상 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q407.json",
+        "declaration": "책상 서랍 (Desk Drawer)"
+      }
+    },
+    "backpack": {
+      "배낭": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q407.json",
+        "declaration": "배낭 (Backpack)"
+      }
+    },
+    "entrywayshelf": {
+      "현관 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0042-q493.json",
+        "declaration": "현관 선반 (Entryway shelf)"
+      }
+    },
+    "attheinformationdesk": {
+      "안내 데스크": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0036-q420.json",
+        "declaration": "at the information desk (안내 데스크)"
+      }
+    },
+    "informationdesk": {
+      "안내 데스크": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0036-q420.json",
+        "declaration": "안내 데스크 (Information Desk)"
+      }
+    },
+    "wallet": {
+      "지갑": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "지갑 (Wallet)"
+      }
+    },
+    "lounge": {
+      "휴게실": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0036-q420.json",
+        "declaration": "휴게실 (Lounge)"
+      }
+    },
+    "onthedesk": {
+      "책상 위": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0037-q434.json",
+        "declaration": "On the desk (책상 위)"
+      },
+      "책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0037-q434.json",
+        "declaration": "On the desk (책상)"
+      }
+    },
+    "sofa": {
+      "소파": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0037-q434.json",
+        "declaration": "소파 (Sofa)"
+      }
+    },
+    "chair": {
+      "의자": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0037-q434.json",
+        "declaration": "의자 (Chair)"
+      }
+    },
+    "insidethelocker": {
+      "사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0038-q449.json",
+        "declaration": "Inside the locker (사물함)"
+      }
+    },
+    "lockerroom": {
+      "락커룸": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q458.json",
+        "declaration": "락커룸 (Locker room)"
+      }
+    },
+    "bench": {
+      "벤치": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q458.json",
+        "declaration": "벤치 (Bench)"
+      }
+    },
+    "cartrunk": {
+      "차 트렁크": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q458.json",
+        "declaration": "차 트렁크 (Car trunk)"
+      }
+    },
+    "thebench": {
+      "벤치": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q457.json",
+        "declaration": "The bench (벤치)"
+      }
+    },
+    "workdesk": {
+      "작업 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0039-q460.json",
+        "declaration": "작업 책상 (Work desk)"
+      }
+    },
+    "refrigerator": {
+      "냉장고": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0040-q479.json",
+        "declaration": "Refrigerator (냉장고)"
+      }
+    },
+    "diningtable": {
+      "식탁": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q479.json",
+        "declaration": "식탁 (Dining Table)"
+      }
+    },
+    "windowtable": {
+      "창가 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q479.json",
+        "declaration": "창가 테이블 (Window Table)"
+      }
+    },
+    "fridge": {
+      "냉장고": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q479.json",
+        "declaration": "냉장고 (Fridge)"
+      }
+    },
+    "largebag": {
+      "큰 가방": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q485.json",
+        "declaration": "큰 가방 (Large bag)"
+      }
+    },
+    "bigbag": {
+      "큰 가방": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0041-q485.json",
+        "declaration": "큰 가방 (Big bag)"
+      }
+    },
+    "thedressingtabledrawer": {
+      "화장대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q491.json",
+        "declaration": "the dressing table drawer (화장대 서랍)"
+      }
+    },
+    "dressingtabledrawer": {
+      "화장대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0041-q491.json",
+        "declaration": "화장대 서랍 (Dressing table drawer)"
+      }
+    },
+    "entranceshelf": {
+      "현관 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q407.json",
+        "declaration": "현관 선반 (Entrance Shelf)"
+      }
+    },
+    "vanitydrawer": {
+      "화장대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0042-q493.json",
+        "declaration": "화장대 서랍 (Vanity drawer)"
+      }
+    },
+    "inthewaitingroom": {
+      "대기실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0022-q259.json",
+        "declaration": "in the waiting room (대기실 선반)"
+      }
+    },
+    "shelfinwaitingroom": {
+      "대기실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0022-q257.json",
+        "declaration": "대기실 선반 (Shelf in waiting room)"
+      }
+    },
+    "referenceroomshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0023-q274.json",
+        "declaration": "자료실 서가 (Reference room shelves)"
+      }
+    },
+    "thereferenceroomshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0023-q270.json",
+        "declaration": "the Reference Room shelves (자료실 서가)"
+      }
+    },
+    "quietpersonalpartition": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q271.json",
+        "declaration": "조용한 개인 칸막이 (Quiet Personal Partition)"
+      }
+    },
+    "partition": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q271.json",
+        "declaration": "조용한 개인 칸막이 (Partition)"
+      }
+    },
+    "thelocker": {
+      "개인 사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0023-q274.json",
+        "declaration": "the locker (개인 사물함)"
+      }
+    },
+    "roomdrawer": {
+      "방 안 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0027-q317.json",
+        "declaration": "방 안 서랍 (Room drawer)"
+      }
+    },
+    "inthebag": {
+      "가방": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q324.json",
+        "declaration": "In the bag (가방)"
+      }
+    },
+    "ofthestoragebox": {
+      "보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-05/response-r0028-q324.json",
+        "declaration": "of the storage box (보관함)"
+      }
+    },
+    "theequipmentstoragebox": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0028-q332.json",
+        "declaration": "the equipment storage box (장비 보관함)"
+      }
+    },
+    "equipmentstoragebox": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0028-q332.json",
+        "declaration": "장비 보관함 (Equipment storage box)"
+      }
+    },
+    "safe": {
+      "보안 금고": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "보안 금고 (Safe)"
+      }
+    },
+    "inthestoragecabinet": {
+      "보관 캐비닛": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0032-q377.json",
+        "declaration": "in the storage cabinet (보관 캐비닛)"
+      }
+    },
+    "onthelabdesk": {
+      "실험실 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "on the lab desk (실험실 책상)"
+      }
+    },
+    "inthelounge": {
+      "휴게실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-05/response-r0036-q420.json",
+        "declaration": "In the lounge (휴게실)"
+      }
+    },
+    "atthewaitingroom": {
+      "신부 대기실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0022-q259.json",
+        "declaration": "at the Waiting Room (신부 대기실)"
+      }
+    },
+    "theshelf": {
+      "대기실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0022-q259.json",
+        "declaration": "대기실 선반 (The shelf)"
+      }
+    },
+    "thewaitingroom": {
+      "신부 대기실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0022-q259.json",
+        "declaration": "신부 대기실 (The waiting room)"
+      }
+    },
+    "theroom": {
+      "신부 대기실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0022-q259.json",
+        "declaration": "신부 대기실 (The room)"
+      }
+    },
+    "referenceroom": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0023-q270.json",
+        "declaration": "Reference room (자료실 서가)"
+      }
+    },
+    "referenceroombookshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q271.json",
+        "declaration": "자료실 서가 (Reference Room Bookshelves)"
+      }
+    },
+    "librarybookshelf": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0023-q274.json",
+        "declaration": "자료실 서가 (Library bookshelf)"
+      }
+    },
+    "thedressingroomlocker": {
+      "대기실 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "the dressing room locker (대기실 보관함)"
+      }
+    },
+    "dressingroomlocker": {
+      "대기실 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0024-q283.json",
+        "declaration": "대기실 보관함 (Dressing room locker)"
+      }
+    },
+    "thedesk": {
+      "책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0041-q482.json",
+        "declaration": "The desk (책상)"
+      }
+    },
+    "theequipmentstoragelocker": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0028-q329.json",
+        "declaration": "the equipment storage locker (장비 보관함)"
+      }
+    },
+    "inequipmentstoragelocker": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0028-q329.json",
+        "declaration": "in equipment storage locker (장비 보관함)"
+      }
+    },
+    "storagelocker": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-11/response-r0028-q329.json",
+        "declaration": "Storage locker (장비 보관함)"
+      }
+    },
+    "equipmentstoragelocker": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0028-q329.json",
+        "declaration": "장비 보관함 (Equipment Storage Locker)"
+      }
+    },
+    "onthekitchentable": {
+      "주방 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0032-q382.json",
+        "declaration": "On the kitchen table (주방 테이블)"
+      }
+    },
+    "onthebedsidetable": {
+      "침대 옆 테이블": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q406.json",
+        "declaration": "on the bedside table (침대 옆 테이블)"
+      }
+    },
+    "inthedeskdrawer": {
+      "책상 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q406.json",
+        "declaration": "in the desk drawer (책상 서랍)"
+      }
+    },
+    "ontheshelf": {
+      "선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0041-q482.json",
+        "declaration": "On the shelf (선반)"
+      }
+    },
+    "inthelibrarystacks": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0023-q271.json",
+        "declaration": "in the Library stacks (자료실 서가)"
+      }
+    },
+    "intheequipmentlocker": {
+      "장비 보관함": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0028-q332.json",
+        "declaration": "in the equipment locker (장비 보관함)"
+      }
+    },
+    "storageshelf": {
+      "창고 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0031-q360.json",
+        "declaration": "창고 선반 (Storage Shelf)"
+      }
+    },
+    "insidethestoragecabinet": {
+      "보관 캐비닛": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0032-q377.json",
+        "declaration": "inside the storage cabinet (보관 캐비닛)"
+      }
+    },
+    "cabinet": {
+      "보관 캐비닛": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0032-q377.json",
+        "declaration": "보관 캐비닛 (Cabinet)"
+      },
+      "찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0033-q389.json",
+        "declaration": "찬장 (Cabinet)"
+      }
+    },
+    "onthecupboard": {
+      "찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0033-q386.json",
+        "declaration": "on the cupboard (찬장)"
+      }
+    },
+    "onthechair": {
+      "의자": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-27/response-r0037-q434.json",
+        "declaration": "On the chair (의자)"
+      }
+    },
+    "onthediningtable": {
+      "식탁": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0040-q477.json",
+        "declaration": "on the dining table (식탁)"
+      }
+    },
+    "theshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0023-q270.json",
+        "declaration": "자료실 서가 (The shelves)"
+      }
+    },
+    "inreferenceroomshelves": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0023-q274.json",
+        "declaration": "in Reference Room Shelves (자료실 서가)"
+      }
+    },
+    "privatelocker": {
+      "개인 사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0023-q271.json",
+        "declaration": "개인 사물함 (Private locker)"
+      }
+    },
+    "quietprivatecubicle": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0023-q274.json",
+        "declaration": "조용한 개인 칸막이 (Quiet Private Cubicle)"
+      }
+    },
+    "attheentrancedesk": {
+      "출입구 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0028-q332.json",
+        "declaration": "at the entrance desk (출입구 책상)"
+      }
+    },
+    "theworkbenchdrawer": {
+      "작업대 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0031-q360.json",
+        "declaration": "The workbench drawer (작업대 서랍)"
+      }
+    },
+    "ofthestoragecabinet": {
+      "보관 캐비닛": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0032-q377.json",
+        "declaration": "of the storage cabinet (보관 캐비닛)"
+      }
+    },
+    "thedeskdrawer": {
+      "책상 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0034-q407.json",
+        "declaration": "The desk drawer (책상 서랍)"
+      }
+    },
+    "inthelocker": {
+      "사물함": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-35/response-r0038-q449.json",
+        "declaration": "In the locker (사물함)"
+      }
+    },
+    "inthelockerroom": {
+      "락커룸": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q457.json",
+        "declaration": "in the locker room (락커룸)"
+      }
+    },
+    "inthecartrunk": {
+      "차 트렁크": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q457.json",
+        "declaration": "in the car trunk (차 트렁크)"
+      }
+    },
+    "thewaitingroomshelf": {
+      "대기실 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0022-q259.json",
+        "declaration": "the waiting room shelf (대기실 선반)"
+      }
+    },
+    "privatecubicle": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0023-q271.json",
+        "declaration": "조용한 개인 칸막이 (Private cubicle)"
+      }
+    },
+    "personalpartition": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q271.json",
+        "declaration": "조용한 개인 칸막이 (Personal Partition)"
+      }
+    },
+    "shelfofthestage": {
+      "무대 옆 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0024-q283.json",
+        "declaration": "shelf of the stage (무대 옆 선반)"
+      }
+    },
+    "sideshelf": {
+      "무대 옆 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0024-q283.json",
+        "declaration": "무대 옆 선반 (Side shelf)"
+      }
+    },
+    "intheroomdrawer": {
+      "방 안 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0027-q317.json",
+        "declaration": "in the room drawer (방 안 서랍)"
+      }
+    },
+    "thekitchenshelf": {
+      "주방 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0040-q479.json",
+        "declaration": "The kitchen shelf (주방 선반)"
+      }
+    },
+    "thecupboard": {
+      "찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0033-q386.json",
+        "declaration": "the cupboard (찬장)"
+      }
+    },
+    "inthecupboard": {
+      "찬장": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0033-q389.json",
+        "declaration": "in the cupboard (찬장)"
+      }
+    },
+    "thefrontdoorshelf": {
+      "현관 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0034-q407.json",
+        "declaration": "the front door shelf (현관 선반)"
+      }
+    },
+    "frontdoorshelf": {
+      "현관 선반": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0034-q407.json",
+        "declaration": "현관 선반 (Front door shelf)"
+      }
+    },
+    "theinformationdesk": {
+      "안내 데스크": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-51/response-r0036-q420.json",
+        "declaration": "the Information Desk (안내 데스크)"
+      }
+    },
+    "referenceroombookshelf": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0023-q270.json",
+        "declaration": "자료실 서가 (Reference Room Bookshelf)"
+      }
+    },
+    "inthereferenceroom": {
+      "자료실 서가": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0023-q274.json",
+        "declaration": "in the Reference Room (자료실 서가)"
+      }
+    },
+    "entrywaydrawer": {
+      "현관 서랍": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0028-q334.json",
+        "declaration": "현관 서랍 (Entryway drawer)"
+      }
+    },
+    "inthebackpack": {
+      "배낭": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0034-q406.json",
+        "declaration": "in the backpack (배낭)"
+      }
+    },
+    "thelounge": {
+      "휴게실": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0036-q420.json",
+        "declaration": "the Lounge (휴게실)"
+      }
+    },
+    "infodesk": {
+      "안내 데스크": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0036-q420.json",
+        "declaration": "안내 데스크 (Info Desk)"
+      }
+    },
+    "theworkdesk": {
+      "작업 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-wrong150-20261123/vector-63/response-r0039-q460.json",
+        "declaration": "The work desk (작업 책상)"
+      }
+    },
+    "personalcubicle": {
+      "조용한 개인 칸막이": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0023-q274.json",
+        "declaration": "조용한 개인 칸막이 (Personal cubicle)"
+      }
+    },
+    "inthesecuritysafe": {
+      "보안 금고": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "in the security safe (보안 금고)"
+      }
+    },
+    "thelabdesk": {
+      "실험실 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0031-q360.json",
+        "declaration": "the lab desk (실험실 책상)"
+      }
+    },
+    "ontheworkdesk": {
+      "작업 책상": {
+        "file": "/home/user/aikar-engine/experiments/musr-priority-vector-20261123/vector-64/response-r0039-q460.json",
+        "declaration": "On the work desk (작업 책상)"
+      }
+    }
+  }
+}

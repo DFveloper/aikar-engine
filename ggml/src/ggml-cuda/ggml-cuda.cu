@@ -1395,7 +1395,12 @@ static ggml_backend_buffer_t ggml_backend_cuda_managed_buffer_type_alloc_buffer(
     }
 
     const int physical_device = ggml_cuda_get_physical_device(buft_ctx->device);
+#if CUDART_VERSION >= 13000
+    const cudaMemLocation location = {cudaMemLocationTypeDevice, physical_device};
+    CUDA_CHECK(cudaMemAdvise(dev_ptr, alloc_size, cudaMemAdviseSetAccessedBy, location));
+#else
     CUDA_CHECK(cudaMemAdvise(dev_ptr, alloc_size, cudaMemAdviseSetAccessedBy, physical_device));
+#endif
 
     ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr, true);
 
@@ -2709,12 +2714,12 @@ static void ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
 // returns true when ggml_cuda_mul_mat_id takes the fallback path that requires stream synchronization
 // [TAG_MUL_MAT_ID_CUDA_GRAPHS]
 static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int cc) {
+    if (ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) return false;
     if (dst->src[4]) return false;
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
 
-    if (ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) return false;
     if (src1->type != GGML_TYPE_F32 || dst->type != GGML_TYPE_F32) {
         return true;
     }
@@ -2752,11 +2757,6 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * ids  = dst->src[2];
 
-    if (dst->src[4]) {
-        if (ids->ne[0] == 8 && src1->ne[2] <= 4 && ggml_is_contiguous(src1)) {
-            ggml_tensor output = *dst;
-            output.ne[1] = dst->ne[2];
-            output.ne[2] = 1;
     if (ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) {
         GGML_ASSERT(ggml_is_quantized(src0->type));
         if (ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_VOLTA &&
@@ -2768,6 +2768,11 @@ static void ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         return;
     }
 
+    if (dst->src[4]) {
+        if (ids->ne[0] == 8 && src1->ne[2] <= 4 && ggml_is_contiguous(src1)) {
+            ggml_tensor output = *dst;
+            output.ne[1] = dst->ne[2];
+            output.ne[2] = 1;
             output.nb[2] = output.nb[1]*output.ne[1];
             ggml_cuda_mul_mat_vec_q4_0_moe_reduce(ctx, src0, src1, ids, dst->src[5], dst->src[4], &output, false);
         } else {
@@ -4740,14 +4745,9 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
         return 0;
     }
     static bool disable_volta_fusion = getenv("GGML_CUDA_DISABLE_VOLTA_FUSION") != nullptr && std::atoi(getenv("GGML_CUDA_DISABLE_VOLTA_FUSION"));
+    static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
 
     ggml_tensor * node = cgraph->nodes[i];
-    if (node->op == GGML_OP_MUL && i + 1 < cgraph->n_nodes) {
-        ggml_tensor * reduce = cgraph->nodes[i + 1];
-        const ggml_op ops[] = { GGML_OP_MUL, GGML_OP_REPEAT_BACK };
-    static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
-        const int outputs[] = { i + 1 };
-        if (ggml_can_fuse_subgraph(cgraph, i, 2, ops, outputs, 1) &&
     if (node->op == GGML_OP_SCALE && i + 1 < cgraph->n_nodes) {
         ggml_tensor * concat = cgraph->nodes[i + 1];
         const ggml_op ops[] = { GGML_OP_SCALE, GGML_OP_CONCAT };
@@ -4761,6 +4761,11 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
             return 1;
         }
     }
+    if (node->op == GGML_OP_MUL && i + 1 < cgraph->n_nodes) {
+        ggml_tensor * reduce = cgraph->nodes[i + 1];
+        const ggml_op ops[] = { GGML_OP_MUL, GGML_OP_REPEAT_BACK };
+        const int outputs[] = { i + 1 };
+        if (ggml_can_fuse_subgraph(cgraph, i, 2, ops, outputs, 1) &&
                 ggml_cuda_should_fuse_mul_repeat_back(node, reduce) &&
                 ggml_cuda_check_fusion_memory_ranges(cgraph, i, 2, outputs, 1)) {
             ggml_cuda_op_mul_repeat_back(*cuda_ctx, node, reduce);
@@ -5080,6 +5085,8 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
             const bool op_ok =
                 ggml_get_glu_op(glu) == GGML_GLU_OP_GEGLU &&
                 !ggml_get_op_params_i32(glu, 1);
+            const bool padding_ok = ggml_backend_buffer_get_usage(mm->src[0]->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS ||
+                mm->src[0]->ne[0] % MATRIX_ROW_PADDING == 0;
 
             if (!disable_volta_fusion && cc == GGML_CUDA_CC_VOLTA && mm->src[0]->type == GGML_TYPE_Q4_0 &&
                     sources_ok && layout_ok && op_ok && padding_ok &&
@@ -5087,8 +5094,6 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                      ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0)) {
                 const ggml_tensor * packed = mm->src[0];
                 const int64_t n_ff = packed->ne[1] / 2;
-            const bool padding_ok = ggml_backend_buffer_get_usage(mm->src[0]->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS ||
-                mm->src[0]->ne[0] % MATRIX_ROW_PADDING == 0;
 
                 ggml_tensor gate;
                 ggml_tensor up;
@@ -5105,6 +5110,8 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 ggml_cuda_mm_fusion_args_host fusion_data{};
                 fusion_data.gate   = &gate;
                 fusion_data.glu_op = GGML_GLU_OP_GEGLU;
+                fusion_data.prec_src1 = ggml_prec_get_src(mm, 1);
+                fusion_data.expert_offset = ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1;
 
                 if (mm->ne[2] > (fusion_data.expert_offset >= 0 ? 1 : 4)) {
                     ggml_cuda_mul_mat_q(*cuda_ctx, &up, mm->src[1], mm->src[2], glu, &fusion_data);
@@ -5114,8 +5121,6 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 return n_ops - 1;
             }
         }
-                fusion_data.prec_src1 = ggml_prec_get_src(mm, 1);
-                fusion_data.expert_offset = ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1;
     }
 
     // Fuse the Gemma 4 down MMVQ, QAT scale, router weight, and expert reduction on Volta.
@@ -5197,6 +5202,9 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                 ggml_is_contiguous(dst);
             const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
 
+            const int expert_offset = ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1;
+            const bool small = mm->ne[2] <= 4 &&
+                (expert_offset >= 0 || ggml_cuda_should_fuse_mul_mat_vec_q(mm));
             if (!disable_volta_fusion && cc == GGML_CUDA_CC_VOLTA && scale_mul_ok && weight_mul_ok &&
                     scale_graph_ok && views_ok && adds_ok && shape_ok && type_ok &&
                     (small || (mm->ne[2] > 4 && memory_ok && fuse_moe_reduction))) {
@@ -5215,9 +5223,6 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                     reduced.src[5] = const_cast<ggml_tensor *>(expert_scale);
                     ggml_cuda_mul_mat_q(*cuda_ctx, mm->src[0], mm->src[1], mm->src[2], &reduced);
                 }
-            const int expert_offset = ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1;
-            const bool small = mm->ne[2] <= 4 &&
-                (expert_offset >= 0 || ggml_cuda_should_fuse_mul_mat_vec_q(mm));
                 return n_ops - 1;
             }
         }
@@ -7529,6 +7534,11 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_TURBOQUANT_ATTN:
             return op->src[0]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
         case GGML_OP_PAGED_ATTN:
+#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+            if (op->src[7]) {
+                return false;
+            }
+#endif
             return op->src[0]->ne[0] <= 1024 && op->src[0]->ne[0] % 32 == 0 &&
                 (op->src[3]->type == GGML_TYPE_F16 || op->src[3]->type == GGML_TYPE_Q8_KV ||
                  op->src[3]->type == GGML_TYPE_Q4_0 || op->src[3]->type == GGML_TYPE_IQ4_NL);
