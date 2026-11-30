@@ -138,7 +138,7 @@ static void ggml_cuda_flash_attn_v_from_k(ggml_backend_cuda_context & ctx, ggml_
     if (p.chunks > 1) partials.alloc(tasks*p.chunks*(512 + 2));
     flash_attn_v_from_k<<<dim3(tasks, p.chunks), WARP_SIZE, 0, ctx.stream()>>>(
             (const char *) q->data, (const char *) k->data, (const char *) v->data, mask ? (const char *) mask->data : nullptr,
-            dst->src[4] ? (const float *) dst->src[4]->data : nullptr, (const float *) dst->src[6]->data,
+            dst->src[4] ? (const float *) dst->src[4]->data : nullptr, (const float *) dst->src[8]->data,
             p.chunks > 1 ? partials.get() : (float *) dst->data, p);
     if (p.chunks > 1) flash_attn_v_from_k_reduce<<<tasks, WARP_SIZE, 0, ctx.stream()>>>(partials.get(), (float *) dst->data, p.chunks);
     CUDA_CHECK(cudaGetLastError());
@@ -1046,7 +1046,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
 
 size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * dst) {
     GGML_ASSERT(dst->op == GGML_OP_FLASH_ATTN_EXT);
-    if (dst->src[6]) return ggml_nbytes(dst);
+    if (dst->src[8]) return ggml_nbytes(dst);
 
     const ggml_tensor * Q = dst->src[0];
     const ggml_tensor * K = dst->src[1];
@@ -1084,7 +1084,7 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
 void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_set_device(ctx.device);
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    if (dst->src[6]) { ggml_cuda_flash_attn_v_from_k(ctx, dst); return; }
+    if (dst->src[8]) { ggml_cuda_flash_attn_v_from_k(ctx, dst); return; }
 #endif
     const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst);
     switch (kernel) {
@@ -1103,7 +1103,10 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
 }
 
 bool ggml_cuda_flash_attn_ext_supported(int device, const ggml_tensor * dst) {
-    if (dst->src[6]) {
+    if (ggml_flash_attn_ext_has_bias(dst)) {
+        return false;
+    }
+    if (dst->src[8]) {
 #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
         return false;
 #else
@@ -1111,7 +1114,7 @@ bool ggml_cuda_flash_attn_ext_supported(int device, const ggml_tensor * dst) {
             dst->src[1]->type == GGML_TYPE_FP4_KV && dst->src[2]->type == GGML_TYPE_FP4_KV &&
             dst->src[1]->ne[0] == 512 && dst->ne[0] == 512 && dst->src[2]->ne[0] < 512 &&
             dst->src[1]->ne[3] == dst->src[0]->ne[3] && dst->src[2]->ne[3] == dst->src[0]->ne[3] &&
-            dst->src[6]->type == GGML_TYPE_F32 && ggml_is_contiguous(dst->src[6]) && ggml_nelements(dst->src[6]) == 512;
+            dst->src[8]->type == GGML_TYPE_F32 && ggml_is_contiguous(dst->src[8]) && ggml_nelements(dst->src[8]) == 512;
 #endif
     }
     return ggml_cuda_get_best_fattn_kernel(device, dst) != BEST_FATTN_KERNEL_NONE;

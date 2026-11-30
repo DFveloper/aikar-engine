@@ -1168,9 +1168,11 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "TOP_K_STATS",
     "MUL_MAT_TOP_K",
     "SLEEP",
+
+    "SIGMOID_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 119, "GGML_OP_COUNT != 119");
+static_assert(GGML_OP_COUNT == 120, "GGML_OP_COUNT != 120");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1301,9 +1303,11 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "top_k_stats(logits,ids)",
     "mul_mat_top_k(weights,hidden)",
     "sleep(x)",
+
+    "sigmoid_back(x)",
 };
 
-static_assert(GGML_OP_COUNT == 119, "GGML_OP_COUNT != 119");
+static_assert(GGML_OP_COUNT == 120, "GGML_OP_COUNT != 120");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -1440,6 +1444,18 @@ bool ggml_is_quantized(enum ggml_type type) {
     assert(type >= 0);
     assert(type < GGML_TYPE_COUNT);
     return type_traits[type].is_quantized;
+}
+
+bool ggml_needs_scale(enum ggml_type type) {
+    assert(type >= 0);
+    assert(type < GGML_TYPE_COUNT);
+    switch (type) {
+        case GGML_TYPE_NVFP4:
+        case GGML_TYPE_F8_E4M3:
+            return true;
+        default:
+            return false;
+    }
 }
 
 const char * ggml_op_name(enum ggml_op op) {
@@ -2960,6 +2976,21 @@ struct ggml_tensor * ggml_silu_back(
     return result;
 }
 
+// ggml_sigmoid_back
+
+struct ggml_tensor * ggml_sigmoid_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * b) {
+    struct ggml_tensor * result = ggml_dup_tensor(ctx, a);
+
+    result->op     = GGML_OP_SIGMOID_BACK;
+    result->src[0] = a;
+    result->src[1] = b;
+
+    return result;
+}
+
 // ggml hardswish
 
 struct ggml_tensor * ggml_hardswish(
@@ -3475,8 +3506,31 @@ struct ggml_tensor * ggml_mul_mat(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,
         struct ggml_tensor  * b) {
+    if (ggml_needs_scale(a->type)) {
+        GGML_LOG_ERROR("%s: tensor type %s requires a weight scale; use ggml_mul_mat_ext instead\n",
+                __func__, ggml_type_name(a->type));
+        GGML_ABORT("fatal error");
+    }
+
+    return ggml_mul_mat_ext(ctx, a, b, NULL, NULL);
+}
+
+struct ggml_tensor * ggml_mul_mat_ext(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * b,
+        struct ggml_tensor  * scale_weight,
+        struct ggml_tensor  * scale_activations) {
     GGML_ASSERT(ggml_can_mul_mat(a, b));
     GGML_ASSERT(!ggml_is_transposed(a));
+    GGML_ASSERT(!ggml_needs_scale(a->type) || scale_weight != NULL);
+    if (ggml_needs_scale(b->type)) {
+        GGML_LOG_ERROR("%s: scaled tensor type %s currently cannot be used as the activation tensor\n",
+                __func__, ggml_type_name(b->type));
+        GGML_ABORT("fatal error");
+    }
+    GGML_ASSERT(scale_weight == NULL || scale_weight->type == GGML_TYPE_F32);
+    GGML_ASSERT(scale_activations == NULL || scale_activations->type == GGML_TYPE_F32);
 
     const int64_t ne[4] = { a->ne[1], b->ne[1], b->ne[2], b->ne[3] };
     struct ggml_tensor * result = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne);
@@ -3484,6 +3538,16 @@ struct ggml_tensor * ggml_mul_mat(
     result->op     = GGML_OP_MUL_MAT;
     result->src[0] = a;
     result->src[1] = b;
+
+    if (scale_weight) {
+        GGML_ASSERT(ggml_is_scalar(scale_weight) || (ggml_is_vector(scale_weight) && scale_weight->ne[0] == a->ne[1]));
+        result->src[2] = scale_weight;
+    }
+
+    if (scale_activations) {
+        GGML_ASSERT(ggml_is_scalar(scale_activations));
+        result->src[3] = scale_activations;
+    }
 
     return result;
 }
@@ -3519,8 +3583,32 @@ struct ggml_tensor * ggml_mul_mat_id(
         struct ggml_tensor  * as,
         struct ggml_tensor  * b,
         struct ggml_tensor  * ids) {
+    if (ggml_needs_scale(as->type)) {
+        GGML_LOG_ERROR("%s: tensor type %s requires a weight scale; use ggml_mul_mat_id_ext instead\n",
+                __func__, ggml_type_name(as->type));
+        GGML_ABORT("fatal error");
+    }
+
+    return ggml_mul_mat_id_ext(ctx, as, b, ids, NULL, NULL);
+}
+
+struct ggml_tensor * ggml_mul_mat_id_ext(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * as,
+        struct ggml_tensor  * b,
+        struct ggml_tensor  * ids,
+        struct ggml_tensor  * scale_weight,
+        struct ggml_tensor  * scale_activations) {
     GGML_ASSERT(!ggml_is_transposed(as));
     GGML_ASSERT(ids->type == GGML_TYPE_I32);
+    if (ggml_needs_scale(b->type)) {
+        GGML_LOG_ERROR("%s: scaled tensor type %s currently cannot be used as the activation tensor\n",
+                __func__, ggml_type_name(b->type));
+        GGML_ABORT("fatal error");
+    }
+    GGML_ASSERT(!ggml_needs_scale(as->type) || scale_weight != NULL);
+    GGML_ASSERT(scale_weight == NULL || scale_weight->type == GGML_TYPE_F32);
+    GGML_ASSERT(scale_activations == NULL || scale_activations->type == GGML_TYPE_F32);
 
     GGML_ASSERT(as->ne[3] == 1); // as is 3d (one matrix per expert)
     GGML_ASSERT(b->ne[3] == 1); // b is 3d
@@ -3537,6 +3625,23 @@ struct ggml_tensor * ggml_mul_mat_id(
     result->src[1] = b;
     result->src[2] = ids;
 
+    if (scale_weight) {
+        struct ggml_tensor * s = scale_weight;
+        const bool per_tensor = ggml_is_scalar(s);
+        const bool per_expert = ggml_is_vector(s) && s->ne[0] == as->ne[2];
+        const bool per_ch_exp = s->ne[0] == as->ne[1] && s->ne[1] == as->ne[2] && s->ne[2] == 1 && s->ne[3] == 1;
+        GGML_ASSERT(per_tensor || per_expert || per_ch_exp);
+        result->src[3] = s;
+    }
+
+    if (scale_activations) {
+        const struct ggml_tensor * s = scale_activations;
+        const bool per_tensor = ggml_is_scalar(s);
+        const bool per_expert = ggml_is_vector(s) && s->ne[0] == as->ne[2];
+        GGML_ASSERT(per_tensor || per_expert);
+        result->src[4] = scale_activations;
+    }
+
     return result;
 }
 
@@ -3544,7 +3649,7 @@ void ggml_mul_mat_id_set_expert_priority(struct ggml_tensor * result, struct ggm
     GGML_ASSERT(result->op == GGML_OP_MUL_MAT_ID);
     GGML_ASSERT(priority && priority->type == GGML_TYPE_F32 && ggml_is_contiguous(priority));
     GGML_ASSERT(ggml_nelements(priority) == result->src[0]->ne[2]);
-    result->src[3] = priority;
+    result->src[6] = priority;
 }
 
 struct ggml_tensor * ggml_mul_mat_id_weighted_sum(
@@ -3571,7 +3676,7 @@ struct ggml_tensor * ggml_mul_mat_id_weighted_sum(
     result->src[0] = as;
     result->src[1] = b;
     result->src[2] = ids;
-    result->src[4] = weights;
+    result->src[7] = weights;
     result->src[5] = scales;
     return result;
 }
@@ -5766,7 +5871,7 @@ struct ggml_tensor * ggml_flash_attn_ext_v_from_k(
     struct ggml_tensor * result = ggml_flash_attn_ext(ctx, q, k, k, packed_mask ? NULL : mask, scale, max_bias, logit_softcap);
     result->src[2] = v;
     result->src[3] = mask;
-    result->src[6] = v_scale;
+    result->src[8] = v_scale;
     return result;
 }
 
@@ -5839,7 +5944,7 @@ bool ggml_flash_attn_ext_get_causal(
     return ggml_get_op_params_i32(a, 5) != 0;
 }
 
-void ggml_flash_attn_ext_add_sinks(
+void ggml_flash_attn_ext_set_sinks(
         struct ggml_tensor * a,
         struct ggml_tensor * sinks) {
     if (!sinks) {
@@ -5848,7 +5953,6 @@ void ggml_flash_attn_ext_add_sinks(
     }
 
     GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
-    GGML_ASSERT(a->src[4] == NULL);
     GGML_ASSERT(a->src[0]->ne[2] == sinks->ne[0]);
     GGML_ASSERT(sinks->type == GGML_TYPE_F32);
 
@@ -5894,6 +5998,96 @@ struct ggml_tensor * ggml_flash_attn_ext_back(
         struct ggml_tensor  * forward,
         struct ggml_tensor  * grad) {
     return ggml_flash_attn_ext_back_impl(ctx, forward, grad, false);
+}
+
+// deprecated
+void ggml_flash_attn_ext_add_sinks(
+        struct ggml_tensor * a,
+        struct ggml_tensor * sinks) {
+    ggml_flash_attn_ext_set_sinks(a, sinks);
+}
+
+// deprecated
+bool ggml_flash_attn_ext_has_indexed_bias(const struct ggml_tensor * a) {
+    return ggml_flash_attn_ext_bias_is_indexed(a);
+}
+
+static bool ggml_flash_attn_ext_set_bias_validate(const struct ggml_tensor * a) {
+    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
+
+    if (!ggml_flash_attn_ext_has_bias(a)) {
+        return a->src[7] == NULL;
+    }
+
+    const struct ggml_tensor * q         = a->src[0];
+    const struct ggml_tensor * k         = a->src[1];
+    const struct ggml_tensor * mask      = a->src[3];
+    const struct ggml_tensor * rows      = a->src[5];
+    const struct ggml_tensor * bias      = a->src[6];
+    const struct ggml_tensor * bias_idxs = a->src[7];
+
+    if (!q || !k || !a->src[2] || !mask) {
+        return false;
+    }
+    if (mask->type != GGML_TYPE_F16 || !ggml_is_contiguous(mask)) {
+        return false;
+    }
+    if (mask->ne[0] != (rows ? rows->ne[0] : k->ne[1]) || mask->ne[1] != q->ne[1]) {
+        return false;
+    }
+    if (mask->ne[2] != 1 || mask->ne[3] != q->ne[3]) {
+        return false;
+    }
+    if (rows && (rows->type != GGML_TYPE_I32 || !ggml_is_contiguous(rows) ||
+                !ggml_is_matrix(rows) || rows->ne[1] != q->ne[3])) {
+        return false;
+    }
+    if (bias->type != GGML_TYPE_F32 || !ggml_is_contiguous(bias)) {
+        return false;
+    }
+
+    if (!bias_idxs) {
+        // TODO: support dense bias in the backends
+        GGML_ASSERT(false);
+        return false;
+    }
+
+    if (bias->ne[0] == 0 || bias->ne[1] != q->ne[2] || bias->ne[3] != 1) {
+        return false;
+    }
+    if (q->ne[1] != 0 && q->ne[3] > INT64_MAX/q->ne[1]) {
+        return false;
+    }
+    if (bias->ne[2] != q->ne[1]*q->ne[3]) {
+        return false;
+    }
+    if (bias_idxs->type != GGML_TYPE_I32 || !ggml_is_contiguous(bias_idxs) || !ggml_is_matrix(bias_idxs)) {
+        return false;
+    }
+    if (bias_idxs->ne[0] != mask->ne[0] || bias_idxs->ne[1] != bias->ne[2]) {
+        return false;
+    }
+    return true;
+}
+
+void ggml_flash_attn_ext_set_bias(
+        struct ggml_tensor * a,
+        struct ggml_tensor * bias,
+        struct ggml_tensor * bias_idxs) {
+    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
+    a->src[6] = bias;
+    a->src[7] = bias_idxs;
+    GGML_ASSERT(ggml_flash_attn_ext_set_bias_validate(a));
+}
+
+// deprecated
+void ggml_flash_attn_ext_add_indexed_bias(
+        struct ggml_tensor * a,
+        struct ggml_tensor * bias,
+        struct ggml_tensor * bias_idxs) {
+    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
+    GGML_ASSERT((bias == NULL) == (bias_idxs == NULL));
+    ggml_flash_attn_ext_set_bias(a, bias, bias_idxs);
 }
 
 // ggml_flash_attn_back
@@ -7355,7 +7549,7 @@ struct ggml_tensor * ggml_solve_tri(
 
 // ggml_gated_delta_net
 
-struct ggml_tensor * ggml_gated_delta_net(
+static struct ggml_tensor * ggml_gated_delta_net_impl(
         struct ggml_context * ctx,
         struct ggml_tensor  * q,
         struct ggml_tensor  * k,
@@ -7363,7 +7557,12 @@ struct ggml_tensor * ggml_gated_delta_net(
         struct ggml_tensor  * g,
         struct ggml_tensor  * beta,
         struct ggml_tensor  * state,
-        int64_t               K) {
+        struct ggml_tensor  * pend_k,
+        struct ggml_tensor  * pend_v,
+        struct ggml_tensor  * pend_gb,
+        struct ggml_tensor  * n_rep,
+        int64_t               K,
+        bool                  keep) {
     GGML_ASSERT(ggml_is_contiguous_rows(q));
     GGML_ASSERT(ggml_is_contiguous_rows(k));
     GGML_ASSERT(ggml_is_contiguous_rows(v));
@@ -7407,6 +7606,30 @@ struct ggml_tensor * ggml_gated_delta_net(
     result->src[4] = beta;
     result->src[5] = state;
 
+    const bool replay = pend_k != NULL;
+    GGML_ASSERT((pend_v != NULL) == replay && (pend_gb != NULL) == replay && (n_rep != NULL) == replay);
+    GGML_ASSERT(replay || !keep);
+    if (replay) {
+        const int64_t n_pend = pend_k->ne[2];
+
+        GGML_ASSERT(K == 1);
+        GGML_ASSERT(pend_k->type == GGML_TYPE_F32 && pend_v->type == GGML_TYPE_F32 && pend_gb->type == GGML_TYPE_F32);
+        GGML_ASSERT(n_rep->type == GGML_TYPE_I32);
+        GGML_ASSERT(pend_k->nb[0] == sizeof(float) && pend_v->nb[0] == sizeof(float) && pend_gb->nb[0] == sizeof(float));
+        GGML_ASSERT(pend_k->ne[0]  == k->ne[0] && pend_k->ne[1]  == k->ne[1] && pend_k->ne[3]  == n_seqs);
+        GGML_ASSERT(pend_v->ne[0]  == S_v      && pend_v->ne[1]  == H        && pend_v->ne[2]  == n_pend   && pend_v->ne[3]  == n_seqs);
+        GGML_ASSERT(pend_gb->ne[0] == g->ne[0] && pend_gb->ne[1] == H        && pend_gb->ne[2] == 2*n_pend && pend_gb->ne[3] == n_seqs);
+        GGML_ASSERT(ggml_is_contiguous(n_rep) && ggml_nelements(n_rep) == n_seqs);
+
+        ggml_set_op_params_i32(result, 1, (int32_t) n_pend);
+        ggml_set_op_params_i32(result, 2, keep ? 1 : 0);
+
+        result->src[6] = pend_k;
+        result->src[7] = pend_v;
+        result->src[8] = pend_gb;
+        result->src[9] = n_rep;
+    }
+
     return result;
 }
 
@@ -7426,6 +7649,34 @@ struct ggml_tensor * ggml_turbo_wht(
     ggml_set_op_params_i32(result, 0, inverse ? 1 : 0);
 
     return result;
+}
+
+struct ggml_tensor * ggml_gated_delta_net_ext(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * beta,
+        struct ggml_tensor  * state,
+        struct ggml_tensor  * pend_k,
+        struct ggml_tensor  * pend_v,
+        struct ggml_tensor  * pend_gb,
+        struct ggml_tensor  * n_rep,
+        bool                  keep) {
+    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, pend_k, pend_v, pend_gb, n_rep, 1, keep);
+}
+
+struct ggml_tensor * ggml_gated_delta_net(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * q,
+        struct ggml_tensor  * k,
+        struct ggml_tensor  * v,
+        struct ggml_tensor  * g,
+        struct ggml_tensor  * beta,
+        struct ggml_tensor  * state,
+        int64_t               K) {
+    return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
 }
 
 // ggml_lightning_indexer
@@ -7979,6 +8230,10 @@ static void ggml_compute_backward(
             }
         } break;
         case GGML_OP_MUL_MAT: {
+            if (src2) {
+                grad = ggml_mul(ctx, grad, src2);
+            }
+
             // https://cs231n.github.io/optimization-2/#staged
             // # forward pass
             // s0 = np.random.randn(5, 10)
@@ -8056,7 +8311,19 @@ static void ggml_compute_backward(
             }
         } break;
         case GGML_OP_MUL_MAT_ID: {
-            GGML_ASSERT(!tensor->src[4] && "weighted expert sum is inference-only");
+            GGML_ASSERT(!tensor->src[5] && "weighted expert sum is inference-only");
+            struct ggml_tensor * scale = tensor->src[3];
+            if (scale) {
+                if (!ggml_is_scalar(scale)) {
+                    const int64_t experts = src0->ne[2];
+                    if (ggml_is_vector(scale)) {
+                        scale = ggml_reshape_2d(ctx, scale, 1, experts);
+                    }
+                    struct ggml_tensor * selected = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, scale->ne[0], src2->ne[0], src2->ne[1]);
+                    scale = ggml_add_id(ctx, ggml_fill(ctx, selected, 0.0f), scale, src2);
+                }
+                grad = ggml_mul(ctx, grad, scale);
+            }
             // Backward pass for indirect matrix multiplication (MoE).
             //
             // Forward:  dst[rows, n_exp_used, n_tokens] = as[:,:,ids[i,t]] @ b[:,i,t]
@@ -8413,6 +8680,11 @@ static void ggml_compute_backward(
                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_silu_back(ctx, grad, src0));
                     }
                 } break;
+                case GGML_UNARY_OP_SIGMOID: {
+                    if (src0_needs_grads) {
+                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_sigmoid_back(ctx, grad, src0));
+                    }
+                } break;
                 case GGML_UNARY_OP_EXP: {
                     if (src0_needs_grads) {
                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, tensor, grad));
@@ -8423,32 +8695,9 @@ static void ggml_compute_backward(
                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, ggml_exp(ctx, src0)));
                     }
                 } break;
-                case GGML_UNARY_OP_SIGMOID: {
-                    // d/dx sigmoid(x) = sigmoid(x) * (1 - sigmoid(x)) = tensor - tensor^2
-                    if (src0_needs_grads) {
-                        struct ggml_tensor * dsigmoid = ggml_sub(ctx, tensor, ggml_sqr(ctx, tensor));
-                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, dsigmoid));
-                    }
-                } break;
                 case GGML_UNARY_OP_SOFTPLUS: {
                     if (src0_needs_grads) {
                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, ggml_sigmoid(ctx, src0)));
-                    }
-                } break;
-                case GGML_UNARY_OP_GELU: {
-                    if (src0_needs_grads) {
-                        const float gelu_coef_a    = 0.044715f;
-                        const float sqrt_2_over_pi = 0.79788456080286535587989211986876f;
-
-                        struct ggml_tensor * x2    = ggml_sqr(ctx, src0);
-                        struct ggml_tensor * inner = ggml_mul(ctx, src0, ggml_scale_bias(ctx, x2, gelu_coef_a, 1.0f));
-                        struct ggml_tensor * t     = ggml_tanh(ctx, ggml_scale(ctx, inner, sqrt_2_over_pi));
-                        struct ggml_tensor * dt    = ggml_scale_bias(ctx, ggml_sqr(ctx, t), -1.0f, 1.0f);
-                        struct ggml_tensor * poly  = ggml_scale_bias(ctx, x2, 3.0f*gelu_coef_a, 1.0f);
-                        struct ggml_tensor * dgelu = ggml_add(ctx,
-                                ggml_scale_bias(ctx, t, 0.5f, 0.5f),
-                                ggml_mul(ctx, ggml_scale(ctx, src0, 0.5f*sqrt_2_over_pi), ggml_mul(ctx, dt, poly)));
-                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, dgelu));
                     }
                 } break;
                 case GGML_UNARY_OP_GELU_QUICK: {

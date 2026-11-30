@@ -491,7 +491,7 @@ ggml_tensor * llama_model_raon1::graph::build_mla_layer(
         q = ggml_concat(ctx0, q_nope, q_extra, 0);
         latent = ggml_reshape_3d(ctx0, latent, rank, 1, n_tokens);
         ggml_tensor * k = ggml_concat(ctx0, latent, extra, 0);
-        out = build_attn(inp_attn_k, nullptr, nullptr, nullptr, q, k, latent,
+        out = build_attn(inp_attn_k, nullptr, nullptr, q, k, latent,
                 nullptr, nullptr, layer.wv_b, 1.0f/sqrtf(nk), il);
     }
     out = ggml_mul(ctx0, out, ggml_sigmoid(ctx0, build_lora_mm(layer.wqkv_gate, cur)));
@@ -571,8 +571,8 @@ llama_model_raon1::graph::graph(const llama_model & model, const llm_graph_param
         cur = build_norm(cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
         cb(cur, "ffn_norm", il);
         if (il < (int) hparams.n_layer_dense_lead) {
-            cur = build_ffn(cur, layer.ffn_up, nullptr, nullptr, layer.ffn_gate, nullptr, nullptr,
-                    layer.ffn_down, nullptr, nullptr, nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
+            cur = build_ffn(cur, layer.ffn_up, nullptr, layer.ffn_gate, nullptr,
+                    layer.ffn_down, nullptr, nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
         } else {
             ggml_tensor * moe = build_moe_ffn(cur, layer.ffn_gate_inp, layer.ffn_up_exps,
                     layer.ffn_gate_exps, layer.ffn_down_exps, layer.ffn_exp_probs_b,
@@ -580,9 +580,9 @@ llama_model_raon1::graph::graph(const llama_model & model, const llm_graph_param
                     hparams.expert_weights_norm, hparams.expert_weights_scale,
                     (llama_expert_gating_func_type) hparams.expert_gating_func, il);
             if (layer.ffn_gate_shexp) {
-                ggml_tensor * shared = build_ffn(cur, layer.ffn_up_shexp, nullptr, nullptr,
-                        layer.ffn_gate_shexp, nullptr, nullptr, layer.ffn_down_shexp, nullptr,
-                        nullptr, nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
+                ggml_tensor * shared = build_ffn(cur, layer.ffn_up_shexp, nullptr,
+                        layer.ffn_gate_shexp, nullptr, layer.ffn_down_shexp, nullptr,
+                        nullptr, LLM_FFN_SITU, LLM_FFN_PAR, il);
                 moe = ggml_add(ctx0, moe, shared);
             }
             // reasoning effort steering: the MoE output (shared + routed) plus alpha * vector, before the residual

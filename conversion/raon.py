@@ -9,10 +9,38 @@ from torch import Tensor
 from .base import ModelBase, TextModel, gguf, logger
 
 
-def _with_default(config: dict[str, Any], key: str, default: Any) -> Any:
-    # as in the HF config class, an absent key and an explicit null both take the default
-    value = config.get(key)
-    return default if value is None else value
+_REQUIRED = object()
+
+
+def _renamed_key(config: dict[str, Any], new: str, old: str, default: Any = _REQUIRED) -> Any:
+    # the HF config accepts the older spellings (kda_layers, mhc_*): null counts as absent, a conflicting pair is an error
+    values = [config[key] for key in (new, old) if config.get(key) is not None]
+    if len(values) == 2 and values[0] != values[1]:
+        raise ValueError(f"Raon-1 mini config has conflicting {new}={values[0]!r} and {old}={values[1]!r}")
+    if values:
+        return values[0]
+    if default is _REQUIRED:
+        raise KeyError(f"Raon-1 mini config needs {new} (or the older spelling {old})")
+    return default
+
+
+def _rda_config(hp: dict[str, Any]) -> dict[str, Any]:
+    # rda_config is the current spelling; older exports use linear_attn_config with short_conv_kernel_size / use_full_rank_gate / full_attn_layers / kda_layers
+    if hp.get("rda_config") is not None and hp.get("linear_attn_config") is not None:
+        raise ValueError("Raon-1 mini config has both rda_config and the older linear_attn_config")
+    config = hp["rda_config"] if hp.get("rda_config") is not None else hp["linear_attn_config"]
+    result = {
+        "num_heads": config["num_heads"],
+        "head_dim": config["head_dim"],
+        "conv_kernel_size": _renamed_key(config, "conv_kernel_size", "short_conv_kernel_size"),
+        "full_rank_gate": _renamed_key(config, "full_rank_gate", "use_full_rank_gate"),
+        "mla_layers": _renamed_key(config, "mla_layers", "full_attn_layers"),
+        "rda_layers": _renamed_key(config, "rda_layers", "kda_layers"),
+    }
+    # absent and null differ here (see set_gguf_parameters), so the key is copied only when present
+    if "gate_lower_bound" in config:
+        result["gate_lower_bound"] = config["gate_lower_bound"]
+    return result
 
 
 def _dequant_mxfp8(weight: Tensor, scale: Tensor) -> Tensor:
@@ -41,7 +69,7 @@ class Raon1Model(TextModel):
         super().__init__(*args, **kwargs)
         self._experts: dict[tuple[int, str], dict[int, Tensor]] = {}
         self._mhc: dict[tuple[int, str], dict[str, Tensor]] = {}
-        self._rda_layers = set(self.hparams["rda_config"]["rda_layers"])
+        self._rda_layers = set(_rda_config(self.hparams)["rda_layers"])
         self._effort_layers = self._reasoning_effort_layers()
         self._effort_seen: set[int] = set()
 
@@ -89,14 +117,14 @@ class Raon1Model(TextModel):
             raise ValueError(f"Raon-1 MXFP8 needs weight_block_size [1, 32], got {quant_config['weight_block_size']}")
         for name in [name for name in self.model_tensors if name.endswith(".weight_scale_inv")]:
             weight_name = name.removesuffix("_scale_inv")
-            if ".moe.experts." not in weight_name:
+            if ".moe.experts." not in weight_name and ".block_sparse_moe.experts." not in weight_name:
                 raise ValueError(f"Unexpected MXFP8 tensor {weight_name}: only the routed experts are quantized")
             weight, scale = self.model_tensors[weight_name], self.model_tensors.pop(name)
             self.model_tensors[weight_name] = lambda w=weight, s=scale: _dequant_mxfp8(w(), s())
 
     def set_gguf_parameters(self):
         hp = self.hparams
-        rda_config = hp["rda_config"]
+        rda_config = _rda_config(hp)
         n_layer = hp["num_hidden_layers"]
         # 1-based layer ids, as in the HF config (is_rda_layer: layer_idx + 1 in rda_layers)
         rda = self._rda_layers
@@ -122,7 +150,7 @@ class Raon1Model(TextModel):
         self.gguf_writer.add_head_count_kv([0 if i + 1 in rda else 1 for i in range(n_layer)])
         self.gguf_writer.add_ssm_conv_kernel(rda_config["conv_kernel_size"])
         # the .get() defaults below are the HF config defaults
-        self.gguf_writer.add_ssm_time_step_rank(hp.get("rda_decay_rank", 128))
+        self.gguf_writer.add_ssm_time_step_rank(_renamed_key(hp, "rda_decay_rank", "kda_decay_rank", 128))
         self.gguf_writer.add_kda_head_dim(rda_config["head_dim"])
         # HF uses -5.0 when the key is absent; an explicit null selects the unbounded gate
         if (bound := rda_config.get("gate_lower_bound", -5.0)) is not None:
@@ -142,9 +170,9 @@ class Raon1Model(TextModel):
         self.gguf_writer.add_expert_weights_norm(hp["moe_renormalize"])
         self.gguf_writer.add_activation_situ_beta(hp["activation_situ_beta"])
         self.gguf_writer.add_activation_situ_linear_beta(hp["activation_situ_linear_beta"])
-        self.gguf_writer.add_hyper_connection_count(_with_default(hp, "raon_mhc_streams", 4))
-        self.gguf_writer.add_hyper_connection_epsilon(_with_default(hp, "raon_mhc_selector_eps", 1e-5))
-        self.gguf_writer.add_hyper_connection_magnitude(_with_default(hp, "raon_mhc_post_factor", 2.0))
+        self.gguf_writer.add_hyper_connection_count(_renamed_key(hp, "raon_mhc_streams", "mhc_streams", 4))
+        self.gguf_writer.add_hyper_connection_epsilon(_renamed_key(hp, "raon_mhc_selector_eps", "mhc_selector_eps", 1e-5))
+        self.gguf_writer.add_hyper_connection_magnitude(_renamed_key(hp, "raon_mhc_post_factor", "mhc_post_factor", 2.0))
         if self._effort_layers:
             steering = hp["reasoning_effort_steering"]
             self.gguf_writer.add_reasoning_effort_names(list(steering["alpha"]))
@@ -206,7 +234,7 @@ class Raon1Model(TextModel):
             yield self.format_tensor_name(gguf.MODEL_TENSOR.FFN_EFFORT_STEER, bid), data_torch.float()
             return
 
-        if ".moe.experts." in name:
+        if ".moe.experts." in name or ".block_sparse_moe.experts." in name:
             assert bid is not None
             tail = name.split(".experts.", 1)[1].split(".")
             eid, wid = int(tail[0]), tail[1]
@@ -216,7 +244,8 @@ class Raon1Model(TextModel):
             group[eid] = data_torch
             if len(group) == self.hparams["num_experts"]:
                 tid = {"gate_proj": gguf.MODEL_TENSOR.FFN_GATE_EXP, "down_proj": gguf.MODEL_TENSOR.FFN_DOWN_EXP,
-                       "up_proj": gguf.MODEL_TENSOR.FFN_UP_EXP}[wid]
+                       "up_proj": gguf.MODEL_TENSOR.FFN_UP_EXP, "w1": gguf.MODEL_TENSOR.FFN_GATE_EXP,
+                       "w2": gguf.MODEL_TENSOR.FFN_DOWN_EXP, "w3": gguf.MODEL_TENSOR.FFN_UP_EXP}[wid]
                 yield self.format_tensor_name(tid, bid), torch.stack([group[i] for i in range(len(group))])
                 del self._experts[bid, wid]
             return

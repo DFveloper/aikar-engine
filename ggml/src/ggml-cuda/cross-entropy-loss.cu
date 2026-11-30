@@ -55,7 +55,7 @@ static __global__ void cross_entropy_loss_f32(
             loss += (logit_i - max_logit - sum) * label_i;
         }
     }
-    loss = -warp_reduce_sum(loss) / (float)k;
+    loss = -warp_reduce_sum<WARP_SIZE, true>(loss) / (float)k;
 
     if (threadIdx.x != 0) {
         return;

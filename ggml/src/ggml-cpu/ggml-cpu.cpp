@@ -400,6 +400,7 @@ static void ggml_backend_cpu_device_get_props(ggml_backend_dev_t dev, struct ggm
         /* .buffer_from_host_ptr  = */ true,
         /* .events                = */ false,
         /* .mmap_support          = */ true,
+        /* .fast_async_host_input = */ false,
     };
 }
 
@@ -427,7 +428,7 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
     const struct ggml_tensor * src0 = op->src[0];
     const struct ggml_tensor * src1 = op->src[1];
 
-    if (op->op == GGML_OP_MUL_MAT_ID && op->src[4]) {
+    if (op->op == GGML_OP_MUL_MAT_ID && op->src[5]) {
         return src0->type == GGML_TYPE_Q4_0 && src1->type == GGML_TYPE_F32 &&
             src0->nb[0] == ggml_type_size(src0->type) && src1->nb[0] == sizeof(float) &&
             (!src0->buffer || !ggml_backend_cpu_is_extra_buffer_type(src0->buffer->buft));
@@ -451,6 +452,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         case GGML_OP_PAGED_ATTN:
             return op->src[7] == nullptr;
         case GGML_OP_FLASH_ATTN_EXT:
+            if (ggml_flash_attn_ext_has_bias(op) && !ggml_flash_attn_ext_bias_is_indexed(op)) {
+                return false;
+            }
             if (op->src[1]->type == GGML_TYPE_NVFP4 || op->src[2]->type == GGML_TYPE_NVFP4 ||
                     op->src[1]->type == GGML_TYPE_FP4_KV || op->src[2]->type == GGML_TYPE_FP4_KV) {
                 return src0->type == GGML_TYPE_F32 &&
@@ -470,11 +474,13 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                 op->type != GGML_TYPE_IQ1_M; // missing type_traits.from_float
         case GGML_OP_MUL_MAT:
             if (ggml_get_op_params_i32(op, 1) == GGML_HINT_SRC0_IS_HADAMARD &&
-                src0->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32) {
-                return src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16;
+                src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_F16) {
+                // the hinted matmul is an FWHT of src1 for every src0 type, which reads F32 or F16 only;
+                // with use_ref it takes the general path instead, so src1 has to pass the check below too
+                return false;
             }
-            // F16 or BF16 in src1 is widened into the F32 work buffer
-            return src1->type == GGML_TYPE_F32 ||
+            // F16 in src1 is widened into the F32 work buffer, BF16 is widened or converted to vec_dot_type
+            return src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16 ||
                    src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type ||
                    ((src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16) &&
                     ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_F32);
@@ -731,6 +737,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_threadpool_free") == 0) {
         return (void *)ggml_threadpool_free;
+    }
+    if (strcmp(name, "ggml_threadpool_pause") == 0) {
+        return (void *)ggml_threadpool_pause;
     }
     if (strcmp(name, "ggml_backend_cpu_set_threadpool") == 0) {
         return (void *)ggml_backend_cpu_set_threadpool;

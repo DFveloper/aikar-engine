@@ -434,7 +434,7 @@ llama_model_diffusion_gemma::graph::graph(const llama_model & model, const llm_g
                                             dmodel.pkv_v[il]->nb[1], dmodel.pkv_v[il]->nb[2], 0);
             ggml_build_forward_expand(gf, ggml_cpy(ctx0, Kcur, sk));
             ggml_build_forward_expand(gf, ggml_cpy(ctx0, Vcur, sv));
-            cur = build_attn(inp_attn, model.layers[il].wo, nullptr, nullptr,
+            cur = build_attn(inp_attn, model.layers[il].wo, nullptr,
                              Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                              hparams.f_attention_scale, il);
         } else if (is_decode) {
@@ -445,11 +445,11 @@ llama_model_diffusion_gemma::graph::graph(const llama_model & model, const llm_g
                                             dmodel.pkv_v[il]->nb[1], dmodel.pkv_v[il]->nb[2], 0);
             ggml_tensor * Kfull = ggml_concat(ctx0, pk, Kcur, 2);
             ggml_tensor * Vfull = ggml_concat(ctx0, pv, Vcur, 2);
-            cur = build_attn(inp_attn, model.layers[il].wo, nullptr, nullptr,
+            cur = build_attn(inp_attn, model.layers[il].wo, nullptr,
                              Qcur, Kfull, Vfull, nullptr, nullptr, nullptr,
                              hparams.f_attention_scale, il);
         } else {
-            cur = build_attn(inp_attn, model.layers[il].wo, nullptr, nullptr,
+            cur = build_attn(inp_attn, model.layers[il].wo, nullptr,
                              Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                              hparams.f_attention_scale, il);
         }

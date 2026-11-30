@@ -92,6 +92,7 @@ void llama_model_gemma4::load_arch_hparams(llama_model_loader & ml) {
         case 30: type = LLM_TYPE_26B_A4B; break;
         case 35: type = LLM_TYPE_E2B; break;
         case 42: type = LLM_TYPE_E4B; break;
+        case 48: type = LLM_TYPE_12B; break;
         case 60: type = LLM_TYPE_31B; break;
         default: type = LLM_TYPE_UNKNOWN;
     }
@@ -171,7 +172,7 @@ void llama_model_gemma4::load_arch_tensors(llama_model_loader &) {
         layer.ffn_post_norm = create_tensor(tn(LLM_TENSOR_FFN_POST_NORM, "weight", i), {n_embd}, 0);
 
         // MoE router
-        layer.ffn_gate_inp = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i), {n_embd, n_expert}, TENSOR_NOT_REQUIRED);
+        layer.ffn_gate_inp = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP, "weight", i), {n_embd, n_expert}, TENSOR_NOT_REQUIRED | TENSOR_NO_SCALE);
         bool has_expert = layer.ffn_gate_inp != nullptr;
 
         // norm
@@ -344,8 +345,6 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         const int64_t n_head    = hparams.n_head(il);
         const int64_t n_head_kv = hparams.n_head_kv(il);
 
-        const float freq_base_l  = model.get_rope_freq_base(cparams, il);
-        const float freq_scale_l = model.get_rope_freq_scale(cparams, il);
         const int   n_rot_l      = hparams.n_rot(il);
 
         if (full_sequence && activation_recompute) {
@@ -363,13 +362,12 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         ggml_tensor * qkv_fused = nullptr;
         ggml_tensor * Qcur;
         if (model.layers[il].wqkv) {
-            qkv_fused = build_lora_mm(model.layers[il].wqkv, cur, model.layers[il].wqkv_s);
+            qkv_fused = build_lora_mm(model.layers[il].wqkv, cur);
             cb(qkv_fused, "wqkv", il);
             const int64_t q_dim = n_embd_head * n_head;
             Qcur = ggml_cont(ctx0, ggml_view_2d(ctx0, qkv_fused, q_dim, n_rows, qkv_fused->nb[1], 0));
         } else {
-            Qcur = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s);
-            Qcur = ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head, n_tokens);
+            Qcur = build_lora_mm(model.layers[il].wq, cur);
         }
         {
             cb(Qcur, "Qcur", il);
@@ -400,9 +398,9 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
                     Vcur = ggml_cont(ctx0, Vcur);
                 }
             } else {
-                Kcur = build_lora_mm(model.layers[il].wk, cur, model.layers[il].wk_s);
+                Kcur = build_lora_mm(model.layers[il].wk, cur);
                 Vcur = model.layers[il].wv
-                       ? build_lora_mm(model.layers[il].wv, cur, model.layers[il].wv_s)
+                       ? build_lora_mm(model.layers[il].wv, cur)
                        : Kcur; // if v_proj is not present, use Kcur as Vcur
                 Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
                 Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
@@ -437,7 +435,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             }
 
             cur = build_attn(inp_attn, model.layers[il].wo,
-                    nullptr, model.layers[il].wo_s, Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
+                    nullptr, Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                     hparams.f_attention_scale, il);
         } else {
             // reuse KV cache of earlier layers
@@ -447,13 +445,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             ggml_tensor * shared_k = full_sequence ? sequence_k.at(source_layer) : nullptr;
             ggml_tensor * shared_v = full_sequence ? sequence_v.at(source_layer) : nullptr;
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, nullptr, model.layers[il].wo_s,
+                    model.layers[il].wo, nullptr,
                     Qcur, shared_k, shared_v, nullptr, nullptr, nullptr, hparams.f_attention_scale, il);
-        }
-
-        if (hparams.kv_global_only && il >= 11 && !hparams.is_swa(il)) {
-            cb(cur, "cvec_attn", il);
-            cur = build_cvec(cur, il);
         }
 
         // keep all rows when extracting unmasked nextn embeddings (MTP target needs the hidden state for every token)
@@ -482,9 +475,9 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             cb(cur_mlp, "ffn_norm_1", il);
 
             cur_mlp = build_ffn(cur_mlp,
-                    model.layers[il].ffn_up,   nullptr, model.layers[il].ffn_up_s,
-                    model.layers[il].ffn_gate, nullptr, model.layers[il].ffn_gate_s,
-                    model.layers[il].ffn_down, nullptr, model.layers[il].ffn_down_s,
+                    model.layers[il].ffn_up,   nullptr,
+                    model.layers[il].ffn_gate, nullptr,
+                    model.layers[il].ffn_down, nullptr,
                     nullptr,
                     LLM_FFN_GELU, LLM_FFN_PAR, il);
             cur_mlp = build_norm(cur_mlp,
@@ -521,9 +514,6 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
                     LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX,
                     il, logits,
                     model.layers[il].ffn_gate_up_exps,
-                    model.layers[il].ffn_up_exps_s,
-                    model.layers[il].ffn_gate_exps_s,
-                    model.layers[il].ffn_down_exps_s,
                     /* selected_experts_in */ nullptr, /* post_exp_norm */ nullptr, 1e-5f, attn_out);
             cur_moe = build_norm(cur_moe,
                     model.layers[il].ffn_post_norm_2, nullptr,
@@ -543,9 +533,9 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
             ggml_tensor * ffn_down_input = nullptr;
             cur = build_ffn(cur,
-                    model.layers[il].ffn_up,   nullptr, model.layers[il].ffn_up_s,
-                    model.layers[il].ffn_gate, nullptr, model.layers[il].ffn_gate_s,
-                    model.layers[il].ffn_down, nullptr, model.layers[il].ffn_down_s,
+                    model.layers[il].ffn_up,   nullptr,
+                    model.layers[il].ffn_gate, nullptr,
+                    model.layers[il].ffn_down, nullptr,
                     nullptr,
                     LLM_FFN_GELU, LLM_FFN_PAR, il, &ffn_down_input);
             GGML_ASSERT(ffn_down_input);
@@ -644,7 +634,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     const char * fused_head = std::getenv("GGML_DISTILL_FUSED_HEAD");
     if (params.top_k > 0 && params.top_k <= 512 && params.top_k < model.output->ne[1] &&
             !training && n_outputs > 0 && n_outputs <= 65535 && !replace_weight && loras->empty() &&
-            !model.output_s && model.split_mode() == LLAMA_SPLIT_MODE_NONE &&
+            !get_weight_scale(model.output) && !get_input_scale(model.output) && model.split_mode() == LLAMA_SPLIT_MODE_NONE &&
             (!fused_head || std::strcmp(fused_head, "0") != 0) &&
             (model.output->type == GGML_TYPE_F32 || model.output->type == GGML_TYPE_F16 ||
              model.output->type == GGML_TYPE_Q4_0 || model.output->type == GGML_TYPE_Q8_0) &&
@@ -663,7 +653,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         }
     }
     const auto head = [&](ggml_tensor * input) {
-        auto * logits = build_lora_mm(model.output, input, model.output_s);
+        auto * logits = build_lora_mm(model.output, input);
         if (hparams.f_final_logit_softcapping) {
             logits = ggml_scale(ctx0, logits, 1.0f / hparams.f_final_logit_softcapping);
             logits = ggml_tanh(ctx0, logits);
@@ -786,7 +776,7 @@ ggml_tensor * llama_model_gemma4::graph::project_per_layer_inputs(ggml_tensor * 
     ggml_build_forward_expand(gf, proj_norm_w);
 
     ggml_tensor * per_layer_proj;
-    per_layer_proj = build_lora_mm (model.per_layer_model_proj, inp_batch);
+    per_layer_proj = build_lora_mm(model.per_layer_model_proj, inp_batch);
     per_layer_proj = ggml_reshape_3d(ctx0, per_layer_proj, n_embd_per_layer, n_layer, n_tokens);
 
     const float proj_eps = hparams.f_norm_rms_eps / (per_layer_projection_scale * per_layer_projection_scale);
