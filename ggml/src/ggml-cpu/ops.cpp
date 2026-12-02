@@ -1548,6 +1548,7 @@ void ggml_compute_forward_dup(
                 /**/ if (dst->type == GGML_TYPE_F16)     ggml_compute_forward_dup_flt<ggml_fp16_t, ggml_fp16_t>(params, dst);
                 else if (dst->type == GGML_TYPE_BF16)    ggml_compute_forward_dup_flt<ggml_fp16_t, ggml_bf16_t>(params, dst);
                 else if (dst->type == GGML_TYPE_F32)     ggml_compute_forward_dup_flt<ggml_fp16_t, float      >(params, dst);
+                else if (dst->type == GGML_TYPE_MXFP8)   ggml_compute_forward_dup_flt<ggml_fp16_t, ggml_mxfp8_t>(params, dst);
                 else if (dst->type == GGML_TYPE_F8_E4M3) ggml_compute_forward_dup_flt<ggml_fp16_t, ggml_fp8_e4m3_t>(params, dst);
                 else ggml_compute_forward_dup_to_q<ggml_fp16_t>(params, dst);
             } break;
@@ -1565,6 +1566,7 @@ void ggml_compute_forward_dup(
                 else if (dst->type == GGML_TYPE_BF16)    ggml_compute_forward_dup_flt<float, ggml_bf16_t>(params, dst);
                 else if (dst->type == GGML_TYPE_F32)     ggml_compute_forward_dup_flt<float, float      >(params, dst);
                 else if (dst->type == GGML_TYPE_F8_E4M3) ggml_compute_forward_dup_flt<float, ggml_fp8_e4m3_t>(params, dst);
+                else if (dst->type == GGML_TYPE_MXFP8)   ggml_compute_forward_dup_flt<float, ggml_mxfp8_t>(params, dst);
                 else if (dst->type == GGML_TYPE_I32)     ggml_compute_forward_dup_flt<float, int32_t    >(params, dst);
                 else ggml_compute_forward_dup_to_q<float>(params, dst);
             } break;
@@ -1700,6 +1702,7 @@ void ggml_compute_forward_add(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:
@@ -2163,6 +2166,7 @@ void ggml_compute_forward_add1(
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:
@@ -2297,6 +2301,7 @@ void ggml_compute_forward_acc(
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:
@@ -6179,6 +6184,7 @@ static void ggml_compute_forward_out_prod_impl(
         case GGML_TYPE_Q8_0:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:
@@ -6680,6 +6686,7 @@ void ggml_compute_forward_set(
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:
@@ -6908,6 +6915,7 @@ void ggml_compute_forward_get_rows(
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:
@@ -7647,6 +7655,7 @@ void ggml_compute_forward_clamp(
         case GGML_TYPE_Q8_1:
         case GGML_TYPE_MXFP4:
         case GGML_TYPE_FP4_KV:
+        case GGML_TYPE_MXFP8:
         case GGML_TYPE_NVFP4:
         case GGML_TYPE_F8_E4M3:
         case GGML_TYPE_Q2_K:

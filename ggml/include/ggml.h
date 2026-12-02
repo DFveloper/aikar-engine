@@ -260,6 +260,7 @@ extern "C" {
         GGML_TYPE_Q1_0    = 41,
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
+        GGML_TYPE_MXFP8   = 44,
         GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
         GGML_TYPE_TURBO3_0 = 152, // runtime-only TurboQuant 3-bit KV cache
         GGML_TYPE_TURBO4_0 = 153, // runtime-only TurboQuant 4-bit KV cache
@@ -323,6 +324,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
         GGML_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
         GGML_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
+        GGML_FTYPE_MOSTLY_MXFP8   = 30, // except 1d tensors
     };
 
     // available tensor operations:

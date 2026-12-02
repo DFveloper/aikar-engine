@@ -100,6 +100,7 @@ BYTESWAP_FIELDS: dict[GGMLQuantizationType, tuple[tuple[int, type[np.unsignedint
     GGMLQuantizationType.PTQ1_0: ((26,  np.uint16),),                                 # d
     GGMLQuantizationType.MXFP4:  (),                                                  # noop
     GGMLQuantizationType.NVFP4:  (),                                                  # noop
+    GGMLQuantizationType.MXFP8:  (),                                                  # noop
     GGMLQuantizationType.F8_E4M3: (),                                                 # noop
     GGMLQuantizationType.I8:      (),                                                 # noop
 }
@@ -941,6 +942,20 @@ class F8_E4M3(__Quant, qtype=GGMLQuantizationType.F8_E4M3):
         )
         values = np.where(magnitude == 0x7F, np.nan, sign * values)
         return values.astype(np.float32, copy=False)
+
+
+class MXFP8(__Quant, qtype=GGMLQuantizationType.MXFP8):
+    @classmethod
+    def dequantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
+        n_blocks = blocks.shape[0]
+        n_sub = cls.block_size // 32
+
+        qs, e = np.hsplit(blocks, [cls.block_size])
+        values = F8_E4M3.dequantize_blocks(qs).reshape(n_blocks, n_sub, 32)
+
+        with np.errstate(over="ignore", invalid="ignore"):
+            scale = np.ldexp(np.float32(1.0), e.astype(np.int32) - 127)
+            return (scale[..., None] * values).reshape(-1, cls.block_size).astype(np.float32, copy=False)
 
 
 class IQ2_XXS(__Quant, qtype=GGMLQuantizationType.IQ2_XXS):
