@@ -32,6 +32,7 @@ from .constants import (
     ExpertGatingFuncType,
 )
 
+from .lazy import LazyChunkedTensor
 from .quants import byteswap, quant_shape_from_byte_shape
 
 logger = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ class TensorInfo:
     shape: Sequence[int]
     dtype: GGMLQuantizationType
     nbytes: int
-    tensor: np.ndarray[Any, Any] | None = None
+    tensor: np.ndarray[Any, Any] | LazyChunkedTensor | None = None
 
 
 @dataclass
@@ -381,7 +382,7 @@ class GGUFWriter:
         self.tensors[-1][name] = TensorInfo(shape=tensor_shape, dtype=dtype, nbytes=tensor_nbytes)
 
     def add_tensor(
-        self, name: str, tensor: np.ndarray[Any, Any], raw_shape: Sequence[int] | None = None,
+        self, name: str, tensor: np.ndarray[Any, Any] | LazyChunkedTensor, raw_shape: Sequence[int] | None = None,
         raw_dtype: GGMLQuantizationType | None = None, tensor_endianess: GGUFEndian | None = None
     ) -> None:
         if self.tensor_filter is not None and not self.tensor_filter(name):
@@ -417,7 +418,7 @@ class GGUFWriter:
                 fp.write(chunk)
                 pad -= len(chunk)
 
-    def write_tensor_data(self, tensor: np.ndarray[Any, Any], tensor_endianess: GGUFEndian | None = None) -> None:
+    def write_tensor_data(self, tensor: np.ndarray[Any, Any] | LazyChunkedTensor, tensor_endianess: GGUFEndian | None = None) -> None:
         if self.state is not WriterState.TI_DATA and self.state is not WriterState.WEIGHTS:
             raise ValueError(f'Expected output file to contain tensor info or weights, got {self.state}')
         assert self.fout is not None

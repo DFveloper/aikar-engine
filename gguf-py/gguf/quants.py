@@ -1,6 +1,6 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Sequence, ClassVar
 from math import log2, ceil
 
 from numpy.typing import DTypeLike
@@ -118,7 +118,7 @@ def _byteswap_blocks(data: np.ndarray, qtype: GGMLQuantizationType) -> np.ndarra
 
 
 # raw quantized bytes are uint8, so a plain byteswap would leave the multi-byte block fields as they are
-def byteswap(data: np.ndarray, qtype: GGMLQuantizationType | None = None) -> np.ndarray:
+def byteswap(data: np.ndarray | LazyChunkedTensor, qtype: GGMLQuantizationType | None = None) -> np.ndarray | LazyChunkedTensor:
     if isinstance(data, LazyChunkedTensor) or qtype is None or data.dtype != np.uint8:
         return data.byteswap(inplace=False)
     if isinstance(data, LazyNumpyTensor):
@@ -136,17 +136,20 @@ class __Quant(ABC):
     grid_map: tuple[int | float, ...] = ()
     grid_hex: bytes | None = None
 
+    __quantize_lazy: ClassVar[Callable[[LazyNumpyTensor], Any]]
+    __dequantize_lazy: ClassVar[Callable[[LazyNumpyTensor], Any]]
+
     def __init__(self):
         return TypeError("Quant conversion classes can't have instances")
 
     def __init_subclass__(cls, qtype: GGMLQuantizationType) -> None:
         cls.qtype = qtype
         cls.block_size, cls.type_size = GGML_QUANT_SIZES[qtype]
-        cls.__quantize_lazy: Any = LazyNumpyTensor._wrap_fn(
+        cls.__quantize_lazy = LazyNumpyTensor._wrap_fn(
             cls.__quantize_array,
             meta_noop=(np.uint8, cls.__shape_to_bytes)
         )
-        cls.__dequantize_lazy: Any = LazyNumpyTensor._wrap_fn(
+        cls.__dequantize_lazy = LazyNumpyTensor._wrap_fn(
             cls.__dequantize_array,
             meta_noop=(np.float32, cls.__shape_from_bytes)
         )
@@ -222,14 +225,6 @@ class __Quant(ABC):
     def __dequantize_array(cls, array: np.ndarray) -> np.ndarray:
         cls.init_grid()
         return _apply_over_grouped_rows(cls.dequantize_rows, arr=array, otype=np.float32, oshape=cls.__shape_from_bytes(array.shape))
-
-    @classmethod
-    def __quantize_lazy(cls, lazy_tensor: LazyNumpyTensor, /) -> Any:
-        pass
-
-    @classmethod
-    def __dequantize_lazy(cls, lazy_tensor: LazyNumpyTensor, /) -> Any:
-        pass
 
     @classmethod
     def can_quantize(cls, tensor: np.ndarray | LazyNumpyTensor) -> bool:
