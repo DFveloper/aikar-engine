@@ -7914,7 +7914,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
                     a->ne[0] > 128 && a->ne[2] == 1 && src0_type == GGML_TYPE_F16) {
                     return false;
                 }
-                if (src0_type == GGML_TYPE_TQ2_0 || src0_type == GGML_TYPE_TQ1_0 || src0_type == GGML_TYPE_PTQ1_0 || src0_type == GGML_TYPE_MXFP8 || src0_type == GGML_TYPE_F8_E4M3) {
+                if (src0_type == GGML_TYPE_TQ2_0 || src0_type == GGML_TYPE_TQ1_0 || src0_type == GGML_TYPE_PTQ1_0 || src0_type == GGML_TYPE_MXFP8_E4M3 || src0_type == GGML_TYPE_F8_E4M3) {
                     return false;
                 }
 
@@ -7948,7 +7948,7 @@ static bool do_ggml_backend_sycl_device_supports_op(ggml_backend_dev_t dev, cons
                     case GGML_TYPE_TQ2_0:
                     case GGML_TYPE_PTQ1_0:
                     case GGML_TYPE_PTQ2_0:
-                    case GGML_TYPE_MXFP8:
+                    case GGML_TYPE_MXFP8_E4M3:
                     case GGML_TYPE_F8_E4M3:
                     case GGML_TYPE_MXFP4:
                     case GGML_TYPE_NVFP4:
