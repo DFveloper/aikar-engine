@@ -1191,7 +1191,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                 // An SWA cell can be reused after it is masked for every owner.
                 bool can_use = cells.is_empty(idx);
 
-                if (!can_use && n_swa > 0) {
+                if (!can_use && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
                     const llama_pos pos_cell = cells.pos_get(idx);
 
                     can_use = true;

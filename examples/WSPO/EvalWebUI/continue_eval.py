@@ -7,20 +7,24 @@ from scoring import rescore_answer_only
 
 LIMIT = 16384
 CONTEXT = 24576
-THOUGHT = '<|channel>thought\n'
+THOUGHT_HEADER = '<|channel>thought'
+THOUGHT = THOUGHT_HEADER + '\n'
 FINAL = '<channel|>'
+TERMINATORS = ('<turn|>', '<eos>', '<|endoftext|>')
+
+
+def strip_terminator(text):
+    for stop in TERMINATORS:
+        text = text.split(stop, 1)[0]
+    return text
 
 
 def split_output(text):
-    if text.startswith(THOUGHT):
-        reasoning, separator, content = text[len(THOUGHT):].partition(FINAL)
-        if not separator:
-            return reasoning, ''
-    else:
-        reasoning, content = '', text
-    for stop in ['<turn|>', '<|endoftext|>']:
-        content = content.split(stop, 1)[0]
-    return reasoning, content.strip()
+    text = strip_terminator(text).lstrip()
+    if text.startswith(THOUGHT_HEADER):
+        reasoning, separator, content = text[len(THOUGHT_HEADER):].partition(FINAL)
+        return reasoning.removeprefix('\n'), content.strip() if separator else ''
+    return '', text.removeprefix(FINAL).strip()
 
 
 def run_case(case, vector, api, build_prompt, score_response, checkpoint, previous=None, first_chunk_only=False, segment_tokens=8192, grade=rescore_answer_only):
@@ -94,11 +98,9 @@ def run_case(case, vector, api, build_prompt, score_response, checkpoint, previo
             reasoning = resume_info['original_reasoning']
             content = resume_info['original_content']
             if content:
-                content += tail
-                for stop in ['<turn|>', '<|endoftext|>']:
-                    content = content.split(stop, 1)[0]
+                content = strip_terminator(content + tail)
             elif reasoning:
-                thought_tail, separator, content_tail = tail.partition(FINAL)
+                thought_tail, separator, content_tail = strip_terminator(tail).partition(FINAL)
                 reasoning += thought_tail
                 content = split_output(content_tail)[1] if separator else ''
             else:

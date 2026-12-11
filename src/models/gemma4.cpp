@@ -2,10 +2,40 @@
 #include <cstdlib>
 #include <sstream>
 #include "llama-impl.h"
+#include "llama-adapter.h"
 
 void llama_model_gemma4::load_arch_hparams(llama_model_loader & ml) {
     if (split_mode() == LLAMA_SPLIT_MODE_EXPERT && hparams.n_expert == 0) {
         throw std::runtime_error("expert split mode requires a routed-expert model");
+    }
+    hparams.recurrent_core_end = hparams.n_layer_all;
+    hparams.recurrent_loop = ml.arch_name == "looped_gemma4";
+    if (hparams.recurrent_loop) {
+        std::string base_arch;
+        ml.get_key("looped_gemma4.base_architecture", base_arch);
+        if (base_arch != "gemma4") {
+            throw std::runtime_error("unsupported looped_gemma4 base architecture");
+        }
+        ml.get_key("gemma4.recurrent.core_start", hparams.recurrent_core_start);
+        ml.get_key("gemma4.recurrent.core_end", hparams.recurrent_core_end);
+        ml.get_key("gemma4.recurrent.default_passes", hparams.recurrent_passes);
+        bool independent = false;
+        ml.get_key("gemma4.recurrent.independent_kv", independent, false);
+        if (independent || hparams.recurrent_passes < 1 || hparams.recurrent_passes > 4 ||
+                hparams.recurrent_core_start >= hparams.recurrent_core_end ||
+                hparams.recurrent_core_end > hparams.n_layer_all) {
+            throw std::runtime_error("invalid Gemma 4 Loop recurrence or KV replay settings");
+        }
+    }
+    llama_configure_recurrent_adapter(*this, ml);
+    if (hparams.recurrent_loop) {
+        LLAMA_LOG_INFO("%s: trained Loop core [%u, %u), passes = %u, first-pass KV replay\n", __func__,
+            hparams.recurrent_core_start, hparams.recurrent_core_end, hparams.recurrent_passes);
+    } else {
+        uint32_t override_passes = 1;
+        if (ml.get_key("gemma4.recurrent.default_passes", override_passes, false)) {
+            throw std::runtime_error("Gemma 4 recurrence requires an embedded or external trained Loop adapter");
+        }
     }
     hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
     ml.get_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl);
@@ -98,7 +128,7 @@ void llama_model_gemma4::load_arch_hparams(llama_model_loader & ml) {
     }
 }
 
-void llama_model_gemma4::load_arch_tensors(llama_model_loader &) {
+void llama_model_gemma4::load_arch_tensors(llama_model_loader & ml) {
     LLAMA_LOAD_LOCALS;
 
     const uint32_t n_embd_per_layer = hparams.n_embd_per_layer;
@@ -203,6 +233,11 @@ void llama_model_gemma4::load_arch_tensors(llama_model_loader &) {
             layer.per_layer_post_norm  = create_tensor(tn(LLM_TENSOR_PER_LAYER_POST_NORM, "weight", i), {n_embd}, 0);
         }
     }
+    if (ml.arch_name == "looped_gemma4") {
+        llama_load_embedded_recurrent_adapter(*this, ml);
+    } else if (!recurrent_adapter_path.empty()) {
+        llama_load_external_recurrent_adapter(*this, ml.no_alloc);
+    }
 }
 
 std::unique_ptr<llm_graph_context> llama_model_gemma4::build_arch_graph(const llm_graph_params & params) const {
@@ -237,6 +272,94 @@ public:
         const llama_ubatch & ubatch, int64_t n_slices, int64_t n_slice_tokens
     );
 };
+
+namespace {
+
+struct gemma4_recurrent_ops {
+    ggml_context * ctx;
+    const llama_adapter_lora & adapter;
+    int64_t hidden;
+    int64_t streams;
+    int passes;
+
+    ggml_tensor * tensor(const std::string & name) const {
+        return adapter.recurrent_tensors.at(name);
+    }
+
+    ggml_tensor * floats(const std::string & name) const {
+        auto * value = tensor(name);
+        return value->type == GGML_TYPE_F32 ? value : ggml_cast(ctx, value, GGML_TYPE_F32);
+    }
+
+    ggml_tensor * low_rank(const std::string & name, ggml_tensor * x, ggml_tensor * modulation = nullptr) const {
+        auto * value = ggml_mul_mat(ctx, tensor(name + ".down.weight"), x);
+        if (modulation) {
+            value = ggml_mul(ctx, value, modulation);
+        }
+        return ggml_mul_mat(ctx, tensor(name + ".up.weight"), value);
+    }
+
+    ggml_tensor * condition(const char * name, int iteration) const {
+        auto * matrix = floats(name);
+        const int64_t width = matrix->ne[1];
+        auto col = [&](int index) {
+            return ggml_reshape_1d(ctx, ggml_cont(ctx, ggml_view_2d(ctx, matrix, 1, width, matrix->nb[1],
+                index * matrix->nb[0])), width);
+        };
+        auto * elapsed = ggml_scale(ctx, col(0), float(iteration) / (1.0f + iteration));
+        auto * remaining = ggml_scale(ctx, col(1), float(passes - iteration - 1) / (1.0f + passes));
+        return ggml_add(ctx, elapsed, remaining);
+    }
+
+    ggml_tensor * project(const std::string & name, ggml_tensor * base, ggml_tensor * input,
+                          ggml_tensor * modulation) const {
+        auto * delta = low_rank("projections." + name, input, modulation);
+        return ggml_add(ctx, base, ggml_scale(ctx, delta, adapter.recurrent_alpha / adapter.recurrent_rank));
+    }
+
+    ggml_tensor * seed(ggml_tensor * input) const {
+        auto * expanded = ggml_repeat_4d(ctx, input, hidden * streams, input->ne[1], 1, 1);
+        return ggml_add(ctx, expanded, low_rank("seed", input));
+    }
+
+    ggml_tensor * group(ggml_tensor * x) const {
+        return ggml_reshape_3d(ctx, x, hidden, streams, x->ne[1]);
+    }
+
+    ggml_tensor * flat(ggml_tensor * x) const {
+        return ggml_reshape_2d(ctx, x, hidden * streams, x->ne[2]);
+    }
+
+    ggml_tensor * enter(ggml_tensor * anchor, ggml_tensor * prior, int iteration) const {
+        auto * anchor_group = group(anchor);
+        auto * norm_anchor = flat(ggml_rms_norm(ctx, anchor_group, 1e-6f));
+        auto * norm_prior = ggml_rms_norm(ctx, group(prior), 1e-6f);
+        auto * rms_anchor = ggml_sqrt(ctx, ggml_scale_bias(ctx, ggml_mean(ctx, ggml_sqr(ctx, anchor_group)), 1.0f, 1e-6f));
+        auto * rescaled = flat(ggml_mul(ctx, norm_prior, rms_anchor));
+        auto * state_gate = ggml_tanh(ctx, ggml_add(ctx, floats("anchor_gate"), condition("pass_entry.weight", iteration)));
+        auto * state = ggml_add(ctx, anchor, ggml_mul(ctx, ggml_sub(ctx, rescaled, anchor), state_gate));
+
+        auto * joined = ggml_concat(ctx, flat(norm_prior), norm_anchor, 0);
+        auto * delta = ggml_mul(ctx, low_rank("entry", joined), floats("entry_gate"));
+        auto * cross = ggml_mul(ctx, low_rank("mixer", flat(norm_prior)), floats("mixer_gate"));
+        return ggml_add(ctx, ggml_add(ctx, state, delta), cross);
+    }
+
+    ggml_tensor * read(ggml_tensor * workspace) const {
+        auto * weights = ggml_reshape_2d(ctx, ggml_soft_max(ctx, floats("read_logits")), 1, streams);
+        auto * weighted = ggml_mul(ctx, group(workspace), weights);
+        auto * rows = ggml_cont(ctx, ggml_permute(ctx, weighted, 1, 0, 2, 3));
+        return ggml_reshape_2d(ctx, ggml_sum_rows(ctx, rows), hidden, workspace->ne[1]);
+    }
+
+    ggml_tensor * write(ggml_tensor * workspace, ggml_tensor * input, ggml_tensor * output) const {
+        auto * update = ggml_reshape_3d(ctx, ggml_sub(ctx, output, input), hidden, 1, input->ne[1]);
+        update = ggml_repeat_4d(ctx, update, hidden, streams, input->ne[1], 1);
+        return ggml_add(ctx, workspace, flat(ggml_mul(ctx, update, floats("write_gain"))));
+    }
+};
+
+} // namespace
 
 llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         llm_graph_context(params),
@@ -284,11 +407,41 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         inp_per_layer = project_per_layer_inputs(inpL, inp_per_layer);
     }
 
+    const int passes = hparams.recurrent_passes;
+    const int core_start = hparams.recurrent_core_start;
+    const int core_end = hparams.recurrent_core_end;
+    const int core_width = core_end - core_start;
+    const int extra_layers = (passes - 1) * core_width;
+    const int logical_layers = n_layer + extra_layers;
+    if (passes > 1 && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 || core_end > n_layer)) {
+        throw std::runtime_error("Gemma 4 recurrence requires an inference graph with the complete recurrent core");
+    }
+
+    const llama_adapter_lora * adapter = model.recurrent_embedded;
+    for (const auto & [candidate, scale] : *loras) {
+        if (candidate->recurrent_streams && scale != 0.0f) {
+            if (adapter || scale != 1.0f) {
+                throw std::runtime_error("Gemma 4 Loop accepts one recurrent adapter at scale 1");
+            }
+            adapter = candidate;
+        }
+    }
+    if (hparams.recurrent_loop && !adapter) {
+        throw std::runtime_error("Gemma 4 Loop requires a trained recurrent adapter");
+    }
+    if (adapter && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 || cparams.kv_paged || core_end > n_layer)) {
+        throw std::runtime_error("Gemma 4 Loop requires standard KV replay and a complete inference graph");
+    }
+    ggml_tensor * anchor = nullptr;
+    ggml_tensor * workspace = nullptr;
+    ggml_tensor * core_input = nullptr;
+    std::vector<ggml_tensor *> pass_modulations(passes, nullptr);
+
     const bool needs_unmasked_nextn =
         cparams.embeddings_nextn && !cparams.embeddings_nextn_masked;
 
     // KV-shared layers do not write to the KV cache, so prune non-output token rows before the first KV-shared layer
-    bool prune_shared = !training && !full_sequence && !cparams.kv_paged && !hparams.kv_global_only &&
+    bool prune_shared = !adapter && passes == 1 && !training && !full_sequence && !cparams.kv_paged && !hparams.kv_global_only &&
                         cparams.ream_calibration_layer < 0 && !needs_unmasked_nextn &&
                         hparams.n_layer_kv_from_start > 0 && hparams.n_layer_kv_from_start < n_layer &&
                         !cparams.embeddings;
@@ -302,7 +455,34 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inp_prune_keep = nullptr;
     ggml_tensor * inp_out_ids = prune_shared || cparams.ream_calibration_layer >= 0 ? nullptr : build_inp_out_ids();
 
-    for (int il = 0; il < n_layer; ++il) {
+    for (int logical = 0; logical < logical_layers; ++logical) {
+        const bool replay = logical >= core_end && logical < core_end + extra_layers;
+        const int il = replay ? core_start + (logical - core_end) % core_width
+            : logical >= core_end + extra_layers ? logical - extra_layers : logical;
+        const bool last_layer = logical == logical_layers - 1;
+        const bool core = il >= core_start && il < core_end;
+        const int iteration = std::min(std::max(logical - core_start, 0) / core_width, passes - 1);
+        const bool adapt = adapter && il >= core_start && (core || adapter->recurrent_coda);
+        if (adapt && logical < core_end + extra_layers && il == core_start) {
+            const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
+            if (iteration == 0) {
+                anchor = ops.seed(inpL);
+                workspace = anchor;
+            } else {
+                workspace = ops.enter(anchor, workspace, iteration);
+            }
+            core_input = inpL = ops.read(workspace);
+        }
+        const std::string layer_name = adapt ? std::to_string(il) : "";
+        ggml_tensor * modulation = nullptr;
+        if (adapt) {
+            auto * & pass_modulation = pass_modulations[iteration];
+            if (!pass_modulation) {
+                const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
+                pass_modulation = ggml_scale_bias(ctx0, ggml_tanh(ctx0, ops.condition("pass_lora.weight", iteration)), 1.0f, 1.0f);
+            }
+            modulation = pass_modulation;
+        }
         if (prune_shared && il == (int) hparams.n_layer_kv_from_start) {
             inp_attn_prune = std::make_unique<llm_graph_input_attn_kv_iswa>(*static_cast<llm_graph_input_attn_kv_iswa *>(inp_attn));
             ggml_tensor * full     = inp_attn_prune->self_attn_mask.raw;
@@ -370,6 +550,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             Qcur = build_lora_mm(model.layers[il].wq, cur);
         }
         {
+            if (adapt) {
+                const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
+                Qcur = ops.project(layer_name + "_q_proj", Qcur, cur, modulation);
+            }
             cb(Qcur, "Qcur", il);
 
             Qcur = ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head, n_rows);
@@ -382,7 +566,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         }
 
         // self-attention
-        if (hparams.has_kv(il) && !hparams.kvsharer_map[il]) {
+        if (!replay && hparams.has_kv(il) && !hparams.kvsharer_map[il]) {
             ggml_tensor * Kcur;
             ggml_tensor * Vcur;
             if (qkv_fused) {
@@ -434,23 +618,32 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
                 sequence_v[il] = Vcur;
             }
 
-            cur = build_attn(inp_attn, model.layers[il].wo,
+            cur = build_attn(inp_attn, adapt ? nullptr : model.layers[il].wo,
                     nullptr, Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
                     hparams.f_attention_scale, il);
         } else {
             // reuse KV cache of earlier layers
-            int source_layer = hparams.kvsharer_map[il] ? hparams.kvsharer_map[il] - 1 : hparams.kv_global_only ? hparams.kv_source(il) :
-                hparams.n_layer_kv_from_start - (hparams.is_swa(il) ? 2 : 1);
+            int source_layer = il;
+            if (!hparams.has_kv(il) || hparams.kvsharer_map[il]) {
+                source_layer = hparams.kvsharer_map[il] ? hparams.kvsharer_map[il] - 1
+                    : hparams.kv_global_only ? hparams.kv_source(il)
+                    : hparams.n_layer_kv_from_start - (hparams.is_swa(il) ? 2 : 1);
+            }
             if (hparams.kvsharer_map[source_layer]) { source_layer = hparams.kvsharer_map[source_layer] - 1; }
             ggml_tensor * shared_k = full_sequence ? sequence_k.at(source_layer) : nullptr;
             ggml_tensor * shared_v = full_sequence ? sequence_v.at(source_layer) : nullptr;
             cur = build_attn(inp_attn,
-                    model.layers[il].wo, nullptr,
+                    adapt ? nullptr : model.layers[il].wo, nullptr,
                     Qcur, shared_k, shared_v, nullptr, nullptr, nullptr, hparams.f_attention_scale, il);
         }
 
+        if (adapt) {
+            const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
+            cur = ops.project(layer_name + "_o_proj", build_lora_mm(model.layers[il].wo, cur), cur, modulation);
+        }
+
         // keep all rows when extracting unmasked nextn embeddings (MTP target needs the hidden state for every token)
-        if (!prune_shared && il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (!prune_shared && last_layer && crop_before_nextn(inp_out_ids)) {
             cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
         }
@@ -500,6 +693,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             }
             tmp = ggml_mul(ctx0, tmp, router_scale);
             ggml_tensor * logits = build_lora_mm(model.layers[il].ffn_gate_inp, tmp); // [n_expert, n_tokens]
+            if (adapt) {
+                const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
+                logits = ops.project(layer_name + "_router", logits, tmp, modulation);
+            }
             cb(logits, "ffn_moe_logits", il);
 
             cur_moe = build_moe_ffn(cur_moe,
@@ -563,7 +760,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
             if (prune_shared && !hparams.has_kv(il)) {
                 inp_this_layer = ggml_get_rows(ctx0, inp_this_layer, inp_prune_ids);
-            } else if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+            } else if (last_layer && crop_before_nextn(inp_out_ids)) {
                 inp_this_layer = ggml_get_rows(ctx0, inp_this_layer, inp_out_ids);
             }
 
@@ -604,6 +801,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             return;
         }
 
+        if (adapt && il == core_end - 1 && iteration + 1 < passes) {
+            const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
+            workspace = ops.write(workspace, core_input, cur);
+        }
         // input for next layer
         inpL = cur;
     }
@@ -665,10 +866,11 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         }
         return logits;
     };
-    if (full_sequence && cur->ne[1] > LLM_TRAINING_TILE_SIZE) {
+    const int64_t head_tile = adapter && full_sequence && activation_recompute ? 64 : LLM_TRAINING_TILE_SIZE;
+    if (full_sequence && cur->ne[1] > head_tile) {
         std::vector<ggml_tensor *> tiles;
-        for (int64_t start = 0; start < cur->ne[1]; start += LLM_TRAINING_TILE_SIZE) {
-            const int64_t count = std::min<int64_t>(LLM_TRAINING_TILE_SIZE, cur->ne[1] - start);
+        for (int64_t start = 0; start < cur->ne[1]; start += head_tile) {
+            const int64_t count = std::min<int64_t>(head_tile, cur->ne[1] - start);
             auto * input = ggml_view_2d(ctx0, cur, cur->ne[0], count, cur->nb[1], start*cur->nb[1]);
             tiles.push_back(head(input));
         }

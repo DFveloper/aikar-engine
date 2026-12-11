@@ -76,7 +76,7 @@ static ggml_backend_buft_alloc_buffer_n_plan_t ggml_backend_buft_alloc_buffer_n_
         }
 
         // flush the current buffer if adding this tensor would exceed max_size
-        if (cur_buf_size > 0 && (cur_buf_size + this_size) > max_size) {
+        if (this_size > 0 && cur_buf_size > 0 && (cur_buf_size + this_size) > max_size) {
             plan.push_back({ cur_buf_size, first, i });
             cur_buf_size = this_size;
             first        = i;
@@ -479,6 +479,11 @@ void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor * 
 void ggml_backend_tensor_get_async(ggml_backend_t backend, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
     GGML_ASSERT(backend);
     GGML_ASSERT(tensor);
+
+    if (size == 0) {
+        return;
+    }
+
     GGML_ASSERT(tensor->data != NULL && "tensor not allocated");
     GGML_ASSERT(offset + size <= ggml_nbytes(tensor) && "tensor read out of bounds");
 
@@ -1721,9 +1726,20 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     for (int i = 0; i < graph->n_nodes; i++) {
         struct ggml_tensor * node = graph->nodes[i];
         int * cur_backend_id = &tensor_backend_id(node);
-        if (node->view_src != NULL && *cur_backend_id == -1) {
-            *cur_backend_id = tensor_backend_id(node->view_src);
-            SET_CAUSE(node, "4.vsrc");
+        if (node->view_src != NULL) {
+            const int view_backend_id = tensor_backend_id(node->view_src);
+            if (view_backend_id != -1 && (*cur_backend_id == -1 || !ggml_backend_sched_buffer_supported(sched, node->view_src, *cur_backend_id))) {
+                // An in-place result must be written to the original buffer even if the scheduler copies its inputs.
+                *cur_backend_id = -1;
+                ggml_backend_sched_set_if_supported(sched, node, view_backend_id, cur_backend_id);
+                for (int b = 0; b < sched->n_backends && *cur_backend_id == -1; b++) {
+                    if (ggml_backend_sched_buffer_supported(sched, node->view_src, b)) {
+                        ggml_backend_sched_set_if_supported(sched, node, b, cur_backend_id);
+                    }
+                }
+                GGML_ASSERT(*cur_backend_id != -1);
+                SET_CAUSE(node, "4.vsrc");
+            }
         }
         for (int j = 0; j < GGML_MAX_SRC; j++) {
             struct ggml_tensor * src = node->src[j];
@@ -1761,7 +1777,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
                     __func__, j, src->name, ggml_type_name(src->type),
                     src->ne[0], src->ne[1], src->ne[2], src->ne[3]);
             }
-            GGML_ABORT("unsupported graph node");
+            GGML_ABORT("unsupported graph node: %s %s (%s)", ggml_op_name(node->op), node->name, ggml_type_name(node->type));
         }
     }
 
@@ -2289,6 +2305,20 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             ggml_backend_synchronize(split_backend);
         }
         ggml_backend_tensor_copy(input, input_cpy);
+        return false;
+    }
+
+    // Frozen quantized weights stay valid and their copies are ordered on the compute stream.
+    if (sched->weight_streaming && sched->fast_async_host_input[split_backend_id] &&
+            sched->events[split_backend_id][sched->cur_copy] == NULL &&
+            ggml_is_quantized(input->type) && !(input->flags & GGML_TENSOR_FLAG_PARAM) &&
+            ggml_backend_sched_is_host_weight(input) &&
+            ggml_backend_dev_type(ggml_backend_get_device(input_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+        if (sched->callback_copy != NULL &&
+                sched->callback_copy(split_backend, input, input_cpy, &split->graph, sched->callback_copy_user_data)) {
+            return false;
+        }
+        ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
         return false;
     }
 

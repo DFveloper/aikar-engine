@@ -21,6 +21,7 @@ The following sections describe how to build with different backends and options
 * [Volta Forever (CUDA 13 on Tesla V100)](#volta-forever)
 * [MUSA](#musa)
 * [HIP](#hip)
+* [HRX](#hrx)
 * [Vulkan](#vulkan)
 * [CANN](#cann)
 * [ZenDNN](#zendnn)
@@ -310,12 +311,24 @@ Consider setting `CUDA_SCALE_LAUNCH_QUEUES=4x`, which increases the CUDA command
 Override default, speed-optimized compute types for cuBLAS matrix multiplications.
 Legal values: `auto`, `f16`, `fp16`, `bf16`, `f32`, `fp32`.
 
+#### GGML_CUDA_HIGH_PRECISION
+
+Set `GGML_CUDA_HIGH_PRECISION=1` to compare CUDA inference without additional activation quantization. Matrix multiplications use dequantized weights and F32 cuBLAS computation, including routed experts. Supported F16 attention shapes use the vector kernel in both prefill and decode. Operator fusion, CUDA graph capture, and lossy BF16 AllReduce are disabled in this mode.
+
+Set `GGML_CUDA_HIGH_PRECISION=2` for reproducibility checks on Gemma 4 Loop. Contiguous 2D projections accumulate in FP64 and return F32, with 64 MiB chunks for the FP64 weight workspace. Attention with 256/512-dimensional F16 heads uses one query and one KV reduction partition per block. Shared FFNs are replicated in expert split mode, and expert outputs are reduced before their slot sum. Other layouts retain the level-1 path.
+
+Both modes are slower and need extra temporary memory. F16 KV storage is retained, so bitwise equality across every batch boundary or device configuration is not guaranteed. The higher level benefits from fast FP64 hardware such as V100.
+
+F32 AllReduce now preserves F32 communication by default. Set `GGML_CUDA_AR_BF16_THRESHOLD` to a positive byte threshold to opt into lossy BF16 communication outside high precision mode.
+
 #### GGML_CUDA_MMQ_PREC
 
 Override the activation precision that the model requests for NVFP4 and MXFP4 matrix multiplications.
 Currently supported values: `auto`, `q8`, `q4`.
 
 NVFP4 and MXFP4 layers marked as W4A16 request 8-bit activations, so on Blackwell those layers run through the W4A8 path instead of the native W4A4 path. Set `q4` to keep the native W4A4 path for faster prompt processing at the cost of accuracy, or `q8` to use the W4A8 path for every layer, `auto` uses per-tensor prec metadata (this is the same behavior as when the environment variable is not set).
+
+For dense NVFP4 layers with batches of up to 24 tokens on Blackwell GPUs with compute capability 12.x (RTX 50xx, RTX PRO Blackwell, DGX Spark), the few-row MMQ path uses W4A8 at every batch size, so that the precision of a decode batch does not depend on how many sequences or draft tokens it holds. With `q4` it uses W4A4 from 6 tokens (DGX Spark: 8 tokens). MoE experts and the dense layers that the few-row MMQ path does not support keep MMVQ (W4A8) up to 8 tokens and MMQ above.
 
 ### Unified Memory
 
@@ -344,7 +357,7 @@ The following compilation options are also available to tweak performance:
 
 ## Volta Forever
 
-AIKAR Engine supports running its CUDA 13 `llama-server` on a Tesla V100 through the [Volta Forever](https://github.com/nbald/volta-forever) compatibility layer. The build uses the existing GGML CUDA backend and targets Turing PTX for `vf` to retarget to Volta at runtime.
+AIKAR Engine supports running its CUDA 13 `llama-server` on a Tesla V100 through the [Volta Forever](https://github.com/nbald/volta-forever) compatibility layer. The build lowers the GGML CUDA backend's Turing PTX with `vf-ptxas` and embeds native Volta (`sm_70`) cubins. These kernels load without PTX JIT. Use `vf` to start the server so it can use the CUDA 13 compatibility layer and cuBLAS forwarders.
 
 On Linux x86-64 with glibc 2.34 or later, use the NVIDIA R580 driver, Rust 1.88 or later, a C/C++ toolchain, CMake, Ninja, Python 3, tar, and xz. With `--fetch`, the build script installs the required CUDA 12.9.2 and 13.5 components inside the submodule. For later builds, run the script without `--fetch`.
 
@@ -353,11 +366,11 @@ git submodule update --init -- vendor/volta-forever
 ./scripts/build-volta-forever.sh --fetch
 ```
 
-The build writes `build-volta-forever/bin/llama-server`. On a system with multiple GPUs, use `nvidia-smi -L` to find the V100 UUID and set `CUDA_VISIBLE_DEVICES` to that UUID. Check that `vf` exposes the V100 before starting the server with a local GGUF file.
+The build writes `build-volta-forever/bin/llama-server`. Set `VF_BUILD_DIR` to use a different build directory. On a system with multiple GPUs, use `nvidia-smi -L` to find the V100 UUID and set `CUDA_VISIBLE_DEVICES` to that UUID. Check that `vf` exposes the V100 before starting the server with a local GGUF file. Set `GGML_CUDA_DISABLE_GRAPHS=1` for inference because CUDA graph replay can fail with an illegal memory access on this build.
 
 ```bash
 ./vendor/volta-forever/scripts/vf ./build-volta-forever/bin/llama-server --list-devices
-./vendor/volta-forever/scripts/vf ./build-volta-forever/bin/llama-server -m /path/to/model.gguf -ngl 999 --host 127.0.0.1
+GGML_CUDA_DISABLE_GRAPHS=1 ./vendor/volta-forever/scripts/vf ./build-volta-forever/bin/llama-server -m /path/to/model.gguf -ngl 999 --host 127.0.0.1
 ```
 
 For FP16 paged KV on V100, `GGML_CUDA_PAGED_SHORT_SPLIT=1` enables 32-thread CUDA attention blocks and shared K/V loads across compatible query heads for small decode batches. This preserves the standard KV splits and reduction order. Use it with `--kv-paged -ctk f16 -ctv f16`.
@@ -462,6 +475,39 @@ If your GPU is not officially supported you can use the environment variable [`H
 ### Unified Memory
 
 On Linux it is possible to use unified memory architecture (UMA) to share main memory between the CPU and integrated GPU by setting environment variable `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`. However, this hurts performance for non-integrated GPUs (but enables working with integrated GPUs).
+
+## HRX
+
+This provides GPU acceleration on AMD RDNA3, RDNA3.5 and RDNA4 GPUs (gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1200, gfx1201) through the HRX runtime. The backend is experimental. Kernels are written in Loom and compiled for the GPU at first use, so ROCm is not required.
+
+Build and install the HRX SDK v0.2.0 from the [hrx-system release](https://github.com/ROCm/hrx-system/releases/tag/v0.2.0) source:
+
+```bash
+curl -L https://github.com/ROCm/hrx-system/archive/refs/tags/v0.2.0.tar.gz | tar xz
+cd hrx-system-0.2.0
+python3 dev.py cmake setup
+source .venv/bin/activate
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=OFF -DIREE_ENABLE_WERROR_FLAG=OFF \
+      -DLIBHRX_BUILD=ON -DLIBHRX_BUILD_HIP_BINDING=OFF -DLIBHRX_BUILD_PASSTHROUGH=OFF -DLIBHRX_BUILD_CTS=OFF
+cmake --build build --target hrx hrx-info loomc_shared
+cmake --install build --prefix /path/to/hrx-sdk --component HrxPublicDist
+```
+
+Then build llama.cpp with:
+
+```bash
+cmake -B build -DGGML_HRX=ON -DCMAKE_PREFIX_PATH=/path/to/hrx-sdk
+cmake --build build --config Release
+```
+
+The devices are named `HRX0`, `HRX1`, ... Use `--list-devices` to show them and `--device HRX0` to select one.
+
+This version of the backend targets TinyStories-15M (`stories15M-q4_0.gguf`, the model of the llama.cpp tests). It supports only these ops:
+
+* `MUL_MAT` with Q4_0 weights and F32 activations
+* `SET_ROWS`, `CPY`, `DUP` and `CONT` (F32 to F32 or F16) and `FILL` (F32 and F16). llama.cpp runs these ops in place on the KV cache and the recurrent state in GPU memory. The CPU cannot run them there.
+
+All other ops and types run on the CPU.
 
 ## Vulkan
 

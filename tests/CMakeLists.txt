@@ -385,6 +385,8 @@ if (GGML_METAL AND NOT GGML_BACKEND_DL)
 endif()
 
 llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
+llama_build_and_test(test-backend-meta-worker.cpp LABEL "main behavior backend" LINK ggml Threads::Threads)
+set_tests_properties(test-backend-meta-worker PROPERTIES SKIP_RETURN_CODE 77)
 
 llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 llama_build_and_test(test-sleep.cpp LINK ggml)
@@ -430,6 +432,8 @@ endif()
 llama_build_and_test(test-mtmd-c-api.c  LABEL behavior  LINK mtmd)
 
 llama_build_and_test(test-mtmd-impl.cpp  LABEL behavior  LINK mtmd llama-common)
+
+llama_build_and_test(test-mtmd-model.cpp  LABEL "behavior backend"  LINK mtmd)
 
 # GGUF model data fetcher library for tests that need real model metadata
 # Only compile when cpp-httplib has SSL support (CPPHTTPLIB_OPENSSL_SUPPORT)
@@ -488,3 +492,5 @@ endif()
     set_tests_properties(test-llama-context-q8-kv PROPERTIES
         FIXTURES_REQUIRED generate-models
     )
+
+llama_build(test-gemma4-loop.cpp LINK llama)

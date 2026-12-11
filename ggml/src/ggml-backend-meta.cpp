@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <condition_variable>
+#include <mutex>
 #include <map>
 #include <memory>
 #include <set>
@@ -613,6 +615,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 tensor->src[1]->ne[src_ss[0].axis] == 1 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
             return src_ss[0];
         }
+        if (src_ss[0].axis >= 0 && src_ss[0].axis < GGML_MAX_DIMS &&
+                src_ss[0].n_segments == 1 && src_ss[0].nr[0] == 1 &&
+                src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED &&
+                tensor->src[1]->ne[src_ss[0].axis] == tensor->src[0]->ne[src_ss[0].axis]) {
+            return src_ss[0];
+        }
         if (src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && (src_ss[0].axis == src_ss[1].axis ||
            (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && (src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL)))) {
             return src_ss[0]; // GGML_OP_ADD_ID
@@ -1063,6 +1071,9 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
         ggml_backend_meta_split_state split_state;
         switch (tensor->op) {
             case GGML_OP_NONE: {
+                if (tensor->view_src && tensor->src[0] && ggml_are_same_layout(tensor, tensor->src[0])) {
+                    return src_ss[0];
+                }
                 if (tensor->view_src != nullptr) {
                     // full-tensor view created with ggml_view_tensor, transparent for the split state
                     split_state = ggml_backend_meta_get_split_state(stc, tensor->view_src, assume_sync, buffer);
@@ -1421,8 +1432,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                 split_state = handle_per_row(src_ss);
             } break;
             case GGML_OP_OPT_STEP_QLION_QAT: {
-                GGML_ASSERT(split_states_equal(src_ss[0], src_ss[1]) && split_states_equal(src_ss[0], src_ss[2]) &&
-                        split_states_equal(src_ss[0], src_ss[3]) && src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+                GGML_ASSERT(split_states_equal(src_ss[0], src_ss[1]) && split_states_equal(src_ss[0], src_ss[2]));
+                if (tensor->src[4]) {
+                    GGML_ASSERT(split_states_equal(src_ss[0], src_ss[3]) && src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+                } else {
+                    GGML_ASSERT(src_ss[3].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+                }
                 split_state = src_ss[0];
             } break;
             case GGML_OP_OPT_STEP_ADAMW:
@@ -1462,7 +1477,12 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                         split_state.ne[j] *= tensor->ne[split_state.axis];
                         if (split_state.ne[j] != 0 || tensor->src[i]->ne[src_ss[i].axis] != 0) {
                             const int64_t div = tensor->src[i]->ne[src_ss[i].axis] * split_state.nr[0];
-                            GGML_ASSERT(split_state.ne[j] % div == 0);
+                            if (div == 0 || split_state.ne[j] % div != 0) {
+                                GGML_ABORT("inexact split: node=%s op=%s axis=%d device=%zu extent=%lld divisor=%lld source=%s source_axis=%d source_extent=%lld",
+                                    tensor->name, ggml_op_name(tensor->op), int(split_state.axis), j,
+                                    (long long) split_state.ne[j], (long long) div, tensor->src[i]->name,
+                                    int(src_ss[i].axis), (long long) tensor->src[i]->ne[src_ss[i].axis]);
+                            }
                             split_state.ne[j] /= div;
                         }
                     }
@@ -1697,6 +1717,28 @@ static enum ggml_status ggml_backend_meta_buffer_init_tensor_impl(ggml_backend_m
                 t_ij->src[i] = t_ij;
             } else if (t_ij->src[i] != nullptr && ggml_backend_buffer_is_meta(t_ij->src[i]->buffer)) {
                 t_ij->src[i] = ggml_backend_meta_buffer_simple_tensor(tensor->src[i], j);
+            }
+        }
+
+        if (tensor->op == GGML_OP_ADD || tensor->op == GGML_OP_SUB ||
+                tensor->op == GGML_OP_MUL || tensor->op == GGML_OP_DIV) {
+            const auto left = ggml_backend_meta_get_split_state(tensor->src[0], true);
+            const auto right = ggml_backend_meta_get_split_state(tensor->src[1], true);
+            const int axis = left.axis;
+            if (axis >= 0 && axis < GGML_MAX_DIMS && left.n_segments == 1 && left.nr[0] == 1 &&
+                    right.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && tensor->src[1]->ne[axis] > 1 &&
+                    tensor->src[1]->ne[axis] == tensor->src[0]->ne[axis]) {
+                auto * rhs = t_ij->src[1];
+                int64_t shape[GGML_MAX_DIMS];
+                std::copy(rhs->ne, rhs->ne + GGML_MAX_DIMS, shape);
+                shape[axis] = left.ne[j];
+                int64_t offset = 0;
+                for (size_t k = 0; k < j; ++k) { offset += left.ne[k]; }
+                const size_t byte_offset = offset*rhs->nb[axis]/(axis == 0 ? ggml_blck_size(rhs->type) : 1);
+                auto * slice = ggml_view_4d(simple_ctx, rhs, shape[0], shape[1], shape[2], shape[3],
+                    rhs->nb[1], rhs->nb[2], rhs->nb[3], byte_offset);
+                if (rhs->buffer && rhs->data) { ggml_backend_view_init(slice); }
+                t_ij->src[1] = slice;
             }
         }
 
@@ -2361,7 +2403,7 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
     constexpr size_t compute_headroom = 16; // Maximum number of views per statically allocated tensor that can be created between evals.
     constexpr size_t compute_headroom_min = 256; // A buffer with few tensors can still get many views, e.g. a KV cache shared by many layers.
     const ggml_init_params params_static = {
-        /*.mem_size   =*/ n_tensors * ggml_tensor_overhead(),
+        /*.mem_size   =*/ 2 * n_tensors * ggml_tensor_overhead(),
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
@@ -2424,6 +2466,7 @@ struct ggml_backend_meta_context {
     struct cgraph_config {
         ggml_cgraph * cgraph_main = nullptr;
         int           offset      = 0; // Node offset vs. original graph
+        bool          reduce_after = false;
 
         std::vector<ggml_cgraph *> cgraphs_aux;
     };
@@ -2449,6 +2492,15 @@ struct ggml_backend_meta_context {
     size_t                      max_subgraphs = 0;
     size_t                      n_subgraphs   = 0;
     uint64_t                    uid           = 0;
+
+    std::mutex worker_mutex;
+    std::condition_variable worker_cv;
+    std::future<void> worker;
+    ggml_cgraph * worker_graph = nullptr;
+    ggml_status worker_status = GGML_STATUS_SUCCESS;
+    std::exception_ptr worker_error;
+    bool worker_pending = false;
+    bool worker_stop = false;
 
     void *                               comm_ctx       = nullptr;
     ggml_backend_comm_allreduce_tensor_t comm_allreduce = nullptr;
@@ -2487,6 +2539,14 @@ struct ggml_backend_meta_context {
     }
 
     ~ggml_backend_meta_context() {
+        if (worker.valid()) {
+            {
+                std::lock_guard<std::mutex> lock(worker_mutex);
+                worker_stop = true;
+            }
+            worker_cv.notify_one();
+            worker.wait();
+        }
         if (comm_ctx != nullptr) {
             ggml_backend_comm_free_t comm_free = (ggml_backend_comm_free_t) ggml_backend_reg_get_proc_address(
                 ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_configs[0].backend)), "ggml_backend_comm_free");
@@ -2808,6 +2868,11 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
 
             // AllReduce(a) + AllReduce(b) == AllReduce(a + b) for independent partial branches.
             auto get_i_delayed = [&](const int i) -> int {
+                static const bool ordered = [] {
+                    const char * value = std::getenv("GGML_CUDA_HIGH_PRECISION");
+                    return value && std::atoi(value) >= 2;
+                }();
+                if (ordered) { return i; }
                 const int i_delayed = get_i_delayed_branch(i);
                 ggml_tensor * node = cgraph->nodes[i_delayed];
 
@@ -2899,6 +2964,7 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
                 for (size_t j = 0; j < n_backends; j++) {
                     auto & bcj = backend_ctx->backend_configs[j];
                     bcj.cgraphs[n_subgraphs].offset = i_start;
+                    bcj.cgraphs[n_subgraphs].reduce_after = split_state.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL;
                 }
                 n_subgraphs++;
                 i_start = i + 1;
@@ -3122,27 +3188,66 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
         ggml_backend_get_device(backend_ctx->backend_configs[1].backend) != dev0 &&
         ggml_backend_dev_backend_reg(ggml_backend_get_device(backend_ctx->backend_configs[1].backend)) == reg0;
 
-    for (size_t i = 0; i < backend_ctx->n_subgraphs; i++) {
-        std::future<ggml_status> pending;
-        if (parallel_cuda) {
-            pending = std::async(std::launch::async, [&, i] {
-                auto & bc = backend_ctx->backend_configs[1];
-                return ggml_backend_graph_compute_async(bc.backend, bc.cgraphs[i].cgraph_main);
-            });
+    if (parallel_cuda && !backend_ctx->worker.valid()) {
+        backend_ctx->worker = std::async(std::launch::async, [backend_ctx] {
+            std::unique_lock<std::mutex> lock(backend_ctx->worker_mutex);
+            while (true) {
+                backend_ctx->worker_cv.wait(lock, [&] { return backend_ctx->worker_pending || backend_ctx->worker_stop; });
+                if (backend_ctx->worker_stop) {
+                    break;
+                }
+                auto * graph = backend_ctx->worker_graph;
+                lock.unlock();
+                ggml_status status = GGML_STATUS_SUCCESS;
+                std::exception_ptr error;
+                try {
+                    status = ggml_backend_graph_compute_async(backend_ctx->backend_configs[1].backend, graph);
+                } catch (...) {
+                    error = std::current_exception();
+                }
+                lock.lock();
+                backend_ctx->worker_status = status;
+                backend_ctx->worker_error = error;
+                backend_ctx->worker_pending = false;
+                backend_ctx->worker_cv.notify_one();
+            }
+        });
+    }
+    struct worker_wait {
+        ggml_backend_meta_context * ctx;
+        ~worker_wait() {
+            std::unique_lock<std::mutex> lock(ctx->worker_mutex);
+            ctx->worker_cv.wait(lock, [&] { return !ctx->worker_pending; });
         }
-        ggml_status result = GGML_STATUS_SUCCESS;
+    } wait{backend_ctx};
+    ggml_status result = GGML_STATUS_SUCCESS;
+    for (size_t i = 0; i < backend_ctx->n_subgraphs; i++) {
+        if (parallel_cuda) {
+            {
+                std::lock_guard<std::mutex> lock(backend_ctx->worker_mutex);
+                backend_ctx->worker_graph = backend_ctx->backend_configs[1].cgraphs[i].cgraph_main;
+                backend_ctx->worker_pending = true;
+            }
+            backend_ctx->worker_cv.notify_one();
+        }
         for (size_t j = 0; j < (parallel_cuda ? 1 : n_backends); j++) {
             auto & bcj = backend_ctx->backend_configs[j];
             const ggml_status status = ggml_backend_graph_compute_async(bcj.backend, bcj.cgraphs[i].cgraph_main);
             if (status != GGML_STATUS_SUCCESS) result = status;
         }
         if (parallel_cuda) {
-            const ggml_status status = pending.get();
-            if (status != GGML_STATUS_SUCCESS) result = status;
+            std::unique_lock<std::mutex> lock(backend_ctx->worker_mutex);
+            backend_ctx->worker_cv.wait(lock, [&] { return !backend_ctx->worker_pending; });
+            if (backend_ctx->worker_error) {
+                std::rethrow_exception(backend_ctx->worker_error);
+            }
+            if (backend_ctx->worker_status != GGML_STATUS_SUCCESS) {
+                result = backend_ctx->worker_status;
+            }
         }
         if (result != GGML_STATUS_SUCCESS) return result;
 
-        if (n_backends > 1 && i < backend_ctx->n_subgraphs - 1) {
+        if (n_backends > 1 && backend_ctx->backend_configs[0].cgraphs[i].reduce_after) {
             bool backend_allreduce_success = false;
             if (backend_ctx->comm_ctx) {
                 std::vector<ggml_tensor *> nodes;

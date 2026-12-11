@@ -3210,6 +3210,19 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
+        {"--loop-passes"}, "N",
+        "Gemma 4 recurrent depth (1 to 4); repeated passes replay the first-pass KV",
+        [](common_params & params, int value) {
+            if (value < 1 || value > 4) {
+                throw std::invalid_argument("--loop-passes requires an integer from 1 to 4");
+            }
+            const auto override = string_format("gemma4.recurrent.default_passes=int:%d", value);
+            if (!string_parse_kv_override(override.c_str(), params.kv_overrides)) {
+                throw std::runtime_error("could not set Gemma 4 recurrent depth");
+            }
+        }
+    ));
+    add_opt(common_arg(
         {"--override-kv"}, "KEY=TYPE:VALUE,...",
         "advanced option to override model metadata by key. to specify multiple overrides, either use comma-separated values.\n"
         "types: int, float, bool, str. example: --override-kv tokenizer.ggml.add_bos_token=bool:false,tokenizer.ggml.add_eos_token=bool:false",
@@ -3785,10 +3798,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_AGENT"));
     add_opt(common_arg(
         {"--ui-agent"},
-        "enable agent mode in Llama Chat with nothing enabled on the server: the tools that run in the browser and MCP servers the browser reaches itself, no server tools and no MCP proxy (default: disabled)\n"
-        "note: not needed with --agent, --tools or --ui-mcp-proxy, they enable agent mode in Llama Chat too",
-        [](common_params & params) {
-            params.ui_agent = true;
+        "deprecated and ignored: Llama Chat offers the browser's tools and MCP servers on any llama-server",
+        [](common_params &) {
+            LOG_WRN("DEPRECATED: --ui-agent is ignored, Llama Chat no longer needs it\n");
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_UI_AGENT"));
     add_opt(common_arg(
@@ -5448,27 +5460,22 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) { params.qat_resume = value; }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
-        {"--quant-type"}, "comma-separated mxfp4|q2_0|q4_0|q8_0",
+        {"--quant-type"}, "comma-separated mxfp4|q2_0|q4_0|q8_0|f16|f32",
         "required native model-weight formats",
         [](common_params & params, const std::string & value) {
             const auto names = string_split(value, ",");
             std::set<std::string> unique;
-            if (names.empty() || names.size() > 4) {
-                throw std::invalid_argument("--quant-type must contain one to four formats");
+            if (names.empty() || names.size() > 6) {
+                throw std::invalid_argument("--quant-type must contain one to six formats");
             }
             for (const auto & name : names) {
-                if ((name != "mxfp4" && name != "q2_0" && name != "q4_0" && name != "q8_0") ||
+                if ((name != "mxfp4" && name != "q2_0" && name != "q4_0" && name != "q8_0" && name != "f16" && name != "f32") ||
                     !unique.insert(name).second) {
                     throw std::invalid_argument("unsupported --quant-type format or duplicate");
                 }
             }
             params.qat_quant_type = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-targets"}, "SUBSTRINGS",
-        "comma-separated tensor name substrings to train with native QAT (default: all matching quantized tensors)",
-        [](common_params & params, const std::string & value) { params.qat_targets = value; }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
         {"--grad-accum"}, "N",
@@ -5529,13 +5536,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
-        {"--qat-lr-scale"}, "off|layer|256|32",
-        "gradient-adaptive QLion LR scaling unit (default: off; QLion2 always uses 32)",
+        {"--qat-lr-scale"}, "off|layer|256|32|element",
+        "gradient-adaptive QLion LR scaling unit (default: off; QLion2 defaults to 32)",
         [](common_params & params, const std::string & value) {
-            if (value != "off" && value != "layer" && value != "256" && value != "32") {
+            if (value != "off" && value != "layer" && value != "256" && value != "32" && value != "element") {
                 throw std::invalid_argument("unsupported --qat-lr-scale");
             }
-            params.qat_lr_scale_unit = value == "off" ? 0 : value == "layer" ? 1 : std::stoi(value);
+            params.qat_lr_scale_unit = value == "off" ? 0 : value == "layer" ? 1 : value == "element" ? 2 : std::stoi(value);
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(

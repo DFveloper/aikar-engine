@@ -66,6 +66,8 @@ struct llama_cparams {
     int32_t kv_turboquant_bits = 0;
     int32_t kv_turboquant_bits_swa = 0;
     uint64_t kv_turboquant_seed = 42;
+
+    bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
     bool pipeline_parallel;
     enum llama_lora_qat_type lora_qat_type = LLAMA_LORA_QAT_TYPE_NONE;
     llama_opt_lora_qat_type_callback lora_qat_type_callback = nullptr;

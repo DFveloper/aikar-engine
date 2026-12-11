@@ -195,6 +195,11 @@ struct llama_hparams {
     // by default, all layers use RoPE (controlled by rope_finetuned)
     std::array<uint32_t, LLAMA_MAX_LAYERS> rope_pattern;
 
+    uint32_t recurrent_core_start = 0;
+    uint32_t recurrent_core_end = 0;
+    uint32_t recurrent_passes = 1;
+    bool recurrent_loop = false;
+
     // Sliding Window Attention (SWA)
     llama_swa_type swa_type = LLAMA_SWA_TYPE_NONE;
     // the size of the sliding window (0 - no SWA)
@@ -309,6 +314,9 @@ struct llama_hparams {
     // per-token width of the extracted layer inputs (0 = use n_embd)
     // e.g. hyper-connection models carry hc_mult * n_embd residual streams
     uint32_t n_embd_layer_inp_impl = 0;
+
+    // output vocabulary size (0 = use the tokenizer vocabulary size)
+    uint32_t n_vocab_out_impl = 0;
 
     uint32_t dflash_block_size       = 0;
     uint32_t dflash_conv_kernel_size = 0;

@@ -69,7 +69,12 @@ struct llama_adapter_lora {
     std::vector<ggml_context_ptr> ctxs;
     std::vector<ggml_backend_buffer_ptr> bufs;
 
-    float alpha;
+    float alpha = 0.0f;
+    uint32_t recurrent_streams = 0;
+    uint32_t recurrent_rank = 0;
+    float recurrent_alpha = 0.0f;
+    bool recurrent_coda = false;
+    std::unordered_map<std::string, ggml_tensor *> recurrent_tensors;
 
     // gguf metadata
     std::unordered_map<std::string, std::string> gguf_kv;
@@ -89,3 +94,8 @@ struct llama_adapter_lora {
 
 using llama_adapter_loras = std::unordered_map<llama_adapter_lora *, float>;
 using llama_adapter_loras_ptr = std::unique_ptr<llama_adapter_loras>;
+
+struct llama_model_loader;
+void llama_load_embedded_recurrent_adapter(llama_model & model, llama_model_loader & loader);
+void llama_configure_recurrent_adapter(llama_model & model, llama_model_loader & loader);
+void llama_load_external_recurrent_adapter(llama_model & model, bool no_alloc);

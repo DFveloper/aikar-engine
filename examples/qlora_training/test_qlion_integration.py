@@ -213,7 +213,7 @@ def main():
                     name = f"full-context-{model_name}-{optimizer}-ub{tile}"
                     device = ["--device", "CUDA0", "--split-mode", "none"] if args.gpu_layers != "0" else []
                     extra = ["--optimizer", optimizer, "-c", "1024", "-b", "1024",
-                        "-ub", str(tile), "--qat-targets", ".attn_q.weight,.attn_k.weight,.attn_v.weight,.attn_output.weight", "-fa", "on",
+                        "-ub", str(tile), "-fa", "on",
                         "--learning-rate", str(args.full_context_learning_rate), "--qat-adapter-only", "--qat-static-graph", "on",
                         "--activation-recompute", "on" if args.full_context_recompute else "off", *device]
                     if args.cpu_gradients:
@@ -334,34 +334,37 @@ def main():
         runtime_output = (args.output_dir / (model_name + "-infer-runtime.log")).read_text()
         assert "hi" in merged_output, "inference did not emit the prompt"
         assert merged_output == runtime_output, "runtime and merged inference output differ"
-        for target in ("attn_k", "attn_v"):
-            for flash in ("on", "off"):
-                name = model_name + "-" + target + "-fa-" + flash
-                _, partial, text = train(name, model, ["--qat-targets", "blk.0." + target + ".weight", "-fa", flash,
-                                                        "--save-first-at", "1", "--qat-adapter-units", "rows"])
-                state = args.output_dir / (name + ".gguf.step1.gguf.qat-state.gguf")
-                state_reader, states = tensor_map(state)
-                momentum = states["qat.m.000000"]
+        for flash in ("on", "off"):
+            name = model_name + "-attn_k-fa-" + flash
+            _, partial, text = train(name, model, ["-fa", flash, "--save-first-at", "1", "--qat-adapter-units", "rows"])
+            state = args.output_dir / (name + ".gguf.step1.gguf.qat-state.gguf")
+            state_reader, states = tensor_map(state)
+            for target in ("attn_k", "attn_v"):
+                state_index = next(index for index in range(len(states))
+                    if f"training.qat.param.{index}" in state_reader.fields and
+                    state_reader.fields[f"training.qat.param.{index}"].contents() == "blk.0." + target + ".weight")
+                momentum = states[f"qat.m.{state_index:06d}"]
                 values = gguf.quants.dequantize(momentum.data, momentum.tensor_type)
-                assert np.isfinite(values).all() and np.any(values != 0), "missing " + name + " gradient"
-                original_reader, originals = tensor_map(model)
-                trained_reader, trained = tensor_map(args.output_dir / (name + ".gguf"))
-                for tensor_name, original in originals.items():
-                    if tensor_name != "blk.0." + target + ".weight":
-                        assert np.array_equal(original.data, trained[tensor_name].data), tensor_name
-                run(name + "-merge", [exporter, "-m", model, "--adapter", partial, "-o", merged])
-                compare_models(args.output_dir / (name + ".gguf"), merged)
+                assert np.isfinite(values).all() and np.any(values != 0), "missing " + name + " " + target + " gradient"
+            original_reader, originals = tensor_map(model)
+            trained_reader, trained = tensor_map(args.output_dir / (name + ".gguf"))
+            selected = set(re.findall(r"(?:qat_)?target: (\S+)", text))
+            for tensor_name, original in originals.items():
+                if tensor_name not in selected:
+                    assert np.array_equal(original.data, trained[tensor_name].data), tensor_name
+            run(name + "-merge", [exporter, "-m", model, "--adapter", partial, "-o", merged])
+            compare_models(args.output_dir / (name + ".gguf"), merged)
 
     if args.gpu_layers != "0":
         partial, _, text = train("moe-partial-gpu", models["moe"],
             ["-ngl", "0", "--no-op-offload", "--override-tensor",
              r"blk\.0\.attn_(k|v)\.weight=CUDA0,blk\.5\.ffn_down_exps\.weight=CUDA0",
-             "--qat-targets", "blk.0.attn_k.weight,blk.0.attn_v.weight,blk.5.ffn_down_exps.weight", "--save-first-at", "1"],
+             "--save-first-at", "1"],
             data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
         selected = set(re.findall(r"(?:qat_)?target: (\S+)", text))
-        assert len(selected) == 3 and re.search(r"CPU nodes=[1-9]\d*", text), "partial GPU placement was not exercised"
+        assert len(selected) >= 3 and re.search(r"CPU nodes=[1-9]\d*", text), "partial GPU placement was not exercised"
         state_reader, states = tensor_map(str(partial) + ".step1.gguf.qat-state.gguf")
-        for index in range(3):
+        for index in range(len(selected)):
             momentum = states[f"qat.m.{index:06d}"]
             values = gguf.quants.dequantize(momentum.data, momentum.tensor_type)
             assert np.isfinite(values).all() and np.any(values != 0), "partial GPU gradient is missing"
@@ -407,34 +410,36 @@ def main():
                     full, _, text = train("moe-compact-" + placement + "-" + case + "-" + mode, models["moe"],
                         ["--qat-moe-gradient", mode, "-ub", "64", "-ngl", layers, "--no-op-offload",
                          "--override-tensor", override,
-                         "--qat-targets", "blk.0.attn_k.weight,blk.0.attn_v.weight,blk.5.ffn_down_exps.weight", *extra],
+                         *extra],
                         data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
                     if placement == "cpu-expert" and mode == "compact":
                         assert "GPU gradient with CPU expert state" in text, "missing compact placement fallback"
                     outputs.append(full)
                 compare_models(*outputs)
     checkpoint = args.output_dir / "dense-attn_k-fa-on.gguf.step1.gguf"
-    reference, _, _ = train("resume-reference", models["dense"], ["--qat-targets", "blk.0.attn_k.weight", "-fa", "on"], epochs=2)
-    resumed, _, _ = train("resume", checkpoint, ["--qat-resume", checkpoint, "--qat-targets", "blk.0.attn_k.weight", "-fa", "on"], epochs=2)
+    reference, _, _ = train("resume-reference", models["dense"], ["-fa", "on"], epochs=2)
+    resumed, _, _ = train("resume", checkpoint, ["--qat-resume", checkpoint, "-fa", "on"], epochs=2)
     compare_models(reference, resumed)
+    name = "moe-gradient-auto"
+    train(name, models["moe"], ["--save-first-at", "1", "--qat-adapter-units", "experts"])
+    state_reader, states = tensor_map(args.output_dir / (name + ".gguf.step1.gguf.qat-state.gguf"))
     for target in ("ffn_gate_inp.weight", "ffn_gate_up_exps.weight", "ffn_down_exps.weight", "ffn_up.weight"):
-        name = "moe-gradient-" + target
-        train(name, models["moe"], ["--qat-targets", "blk.0." + target, "--save-first-at", "1", "--qat-adapter-units", "experts"])
-        state_reader, states = tensor_map(args.output_dir / (name + ".gguf.step1.gguf.qat-state.gguf"))
-        momentum = states["qat.m.000000"]
+        state_index = next(index for index in range(len(states))
+            if f"training.qat.param.{index}" in state_reader.fields and
+            state_reader.fields[f"training.qat.param.{index}"].contents() == "blk.0." + target)
+        momentum = states[f"qat.m.{state_index:06d}"]
         values = gguf.quants.dequantize(momentum.data, momentum.tensor_type)
-        assert np.isfinite(values).all() and np.any(values != 0), "missing " + name + " gradient"
-    full, adapter, text = train("frozen", models["dense"], ["--qat-targets", "attn_k,attn_v", "--freeze-layers", "5"])
+        assert np.isfinite(values).all() and np.any(values != 0), "missing " + target + " gradient"
+    full, adapter, text = train("frozen", models["dense"], ["--freeze-layers", "5"])
     names = re.findall(r"(?:qat_)?target: (\S+)", text)
-    assert names and all(name.startswith("blk.5.") for name in names)
+    assert names and all(not name.startswith("blk.") or name.startswith("blk.5.") for name in names)
     base_reader, originals = tensor_map(models["dense"])
     trained_reader, trained = tensor_map(full)
     for name in originals:
         if name not in names:
             assert np.array_equal(originals[name].data, trained[name].data), name
-    train("tied-explicit", models["dense"], ["--qat-targets", "output.weight"])
-    for case, extra in (("empty", ["--qat-targets", "does-not-exist"]), ("freeze-negative", ["--freeze-layers", "-1"]),
-                        ("freeze-large", ["--freeze-layers", "7"]), ("freeze-all", ["--freeze-layers", "6", "--qat-targets", "attn_k"])):
+    for case, extra in (("freeze-negative", ["--freeze-layers", "-1"]),
+                        ("freeze-large", ["--freeze-layers", "7"]), ("freeze-all", ["--freeze-layers", "6"])):
         run(case, [trainer, "-m", models["dense"], "--train-file", small_data, "--quant-type", "q4_0,q8_0",
                    "-c", "256", "-b", "256", "-ub", "256", "-ngl", "0", *extra], expected=1)
     for case, extra in (("microbatch", ["-ub", "64"]), ("accum", ["--grad-accum", "2"]),
@@ -477,7 +482,7 @@ def main():
     make_ple_fixture(models["dense"], ple_base)
     ple_hash = file_hash(ple_base)
     ple_full, ple_adapter, _ = train("ple-rows", ple_base,
-        ["-ngl", "0", "--qat-targets", "per_layer_token_embd.weight", "--qat-adapter-units", "rows"], epochs=2)
+        ["-ngl", "0", "--qat-adapter-units", "rows"], epochs=2)
     ple_reader, ple_payload = tensor_map(ple_adapter)
     assert "per_layer_token_embd.weight" in ple_payload, "lazy tensor adapter is empty"
     for mode in ("none", "mmap"):

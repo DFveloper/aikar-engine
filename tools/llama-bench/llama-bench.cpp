@@ -702,7 +702,7 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 for (const auto & t : string_split<std::string>(argv[i], split_delim)) {
-                    const ggml_type type = ggml_type_from_name(t);
+                    const ggml_type type = common_parse_kv_cache_type(t);
                     if (type == GGML_TYPE_COUNT) {
                         invalid_param = true;
                         break;
@@ -723,7 +723,7 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 for (const auto & t : string_split<std::string>(argv[i], split_delim)) {
-                    const ggml_type type = ggml_type_from_name(t);
+                    const ggml_type type = common_parse_kv_cache_type(t);
                     if (type == GGML_TYPE_COUNT) {
                         invalid_param = true;
                         break;
@@ -744,7 +744,7 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 for (const auto & t : string_split<std::string>(argv[i], split_delim)) {
-                    const ggml_type type = ggml_type_from_name(t);
+                    const ggml_type type = common_parse_kv_cache_type(t);
                     if (type == GGML_TYPE_COUNT) {
                         invalid_param = true;
                         break;
@@ -765,7 +765,7 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                     break;
                 }
                 for (const auto & t : string_split<std::string>(argv[i], split_delim)) {
-                    const ggml_type type = ggml_type_from_name(t);
+                    const ggml_type type = common_parse_kv_cache_type(t);
                     if (type == GGML_TYPE_COUNT) {
                         invalid_param = true;
                         break;

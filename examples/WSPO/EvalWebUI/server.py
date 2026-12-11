@@ -17,7 +17,7 @@ AEONTHIC_RUNS = {
     f'aeonthic-vector88-{dataset}-20261127': f'{label} · 전체 · 벡터 88'
     for dataset, label in [('kmmlu', 'KMMLU Pro'), ('musr', 'MuSR (Ko)'), ('click', 'CLIcK'), ('com2', 'Com2-main'), ('hle', 'HLE Ko')]
 }
-RUN_NAMES = ['musr-bias-expanded-20261127', 'musr-bias-pilot-full150-20261127', 'musr-bias-subtract-20261127', 'musr-ablation-murder-20261127', 'musr-local88-20261127', 'musr-isolated88-20261127', 'musr-refine88-20261126', 'musr-subject-mixed-scales-20261126', 'musr-focus78-20261126', 'musr-scale-sweep-20261125', 'musr-current-only-add72-20261125', 'musr-combined-comparison-20261125', 'musr-combined-best-20261125', 'musr-subject-routing-20261124', 'musr-subject-baselines-20261124', 'musr-top2-20261124', 'musr-rebuilt65-20261124', 'musr-priority-vector-20261123', 'musr-wrong150-20261123', 'musr-wrong202-20261123', 'musr-vector-final-val-20261123', 'musr-vector35-positive246-20261122', 'musr-vector-19-27-20261122', 'musr-vector-ab-20261122']
+RUN_NAMES = ['wspo-loop-fresh-20261205', 'musr-qlora-fresh-loop400-rebuilt88-full150', 'musr-qlora-fresh-loop400-unsteered-full150', 'musr-qlora-fresh-loop400-vector88-full150', 'musr-lumen4moe-8k400-vector88-full150', 'musr-lumen4moe-8k400-val103', 'musr-loop-adapter-3420-val103', 'musr-bias-expanded-20261127', 'musr-bias-pilot-full150-20261127', 'musr-bias-subtract-20261127', 'musr-ablation-murder-20261127', 'musr-local88-20261127', 'musr-isolated88-20261127', 'musr-refine88-20261126', 'musr-subject-mixed-scales-20261126', 'musr-focus78-20261126', 'musr-scale-sweep-20261125', 'musr-current-only-add72-20261125', 'musr-combined-comparison-20261125', 'musr-combined-best-20261125', 'musr-subject-routing-20261124', 'musr-subject-baselines-20261124', 'musr-top2-20261124', 'musr-rebuilt65-20261124', 'musr-priority-vector-20261123', 'musr-wrong150-20261123', 'musr-wrong202-20261123', 'musr-vector-final-val-20261123', 'musr-vector35-positive246-20261122', 'musr-vector-19-27-20261122', 'musr-vector-ab-20261122']
 TASKS = ['murder_mysteries', 'object_placements', 'team_allocation']
 CASE_KEY = re.compile(r'(?:r\d+-q|(?:kmmlu|musr|click|com2|hle)-)?\d+')
 
@@ -85,7 +85,7 @@ class Monitor:
                 if name == KMMLU_RUN:
                     result.append(dict(id=name, label='KMMLU Pro · 28문항 · 벡터 88 · 78 · 미적용', status=status.get('status', 'unknown')))
                     continue
-                result.append(dict(id=name, label='과목별 벡터 실험 · 정오 채점' if name=='musr-subject-routing-20261124' else '기존 벡터 비교 · 정오 채점' if name=='musr-subject-baselines-20261124' else '유망 후보 19·43 · 고정 150' if name=='musr-top2-20261124' else '재생성 벡터 65 · 고정 150' if name=='musr-rebuilt65-20261124' else '새 벡터 우선 측정 · 고정 150' if name=='musr-priority-vector-20261123' else '오답 150 · 고정 샘플' if 'wrong150' in name else '오답 202 · 전체 기록' if 'wrong202' in name else 'Val 12 · 최종 벡터' if 'final-val' in name else name.replace('musr-', ''), status=status.get('status', 'unknown')))
+                result.append(dict(id=name, label='Fresh WSPO / Loop 3 / 750 rollouts / 6 vectors' if name=='wspo-loop-fresh-20261205' else 'Gemma 4 QLoRA + fresh Loop 400 / recovered WSPO 88 / MuSR 150' if name=='musr-qlora-fresh-loop400-rebuilt88-full150' else 'Gemma 4 QLoRA + fresh Loop 400 / no WSPO / MuSR 150' if name=='musr-qlora-fresh-loop400-unsteered-full150' else 'Gemma 4 QLoRA + fresh Loop 400 / WSPO 88 / MuSR 150' if name=='musr-qlora-fresh-loop400-vector88-full150' else 'Lumen 400step + WSPO 88 / Loop 3 / MuSR 150' if name=='musr-lumen4moe-8k400-vector88-full150' else '과목별 벡터 실험 · 정오 채점' if name=='musr-subject-routing-20261124' else '기존 벡터 비교 · 정오 채점' if name=='musr-subject-baselines-20261124' else '유망 후보 19·43 · 고정 150' if name=='musr-top2-20261124' else '재생성 벡터 65 · 고정 150' if name=='musr-rebuilt65-20261124' else '새 벡터 우선 측정 · 고정 150' if name=='musr-priority-vector-20261123' else '오답 150 · 고정 샘플' if 'wrong150' in name else '오답 202 · 전체 기록' if 'wrong202' in name else 'Val 12 · 최종 벡터' if 'final-val' in name else name.replace('musr-', ''), status=status.get('status', 'unknown')))
         return result
 
     def run_path(self, name):
@@ -153,10 +153,10 @@ class Monitor:
                 summary = read_json(directory / 'summary.json')
                 count = len(rows)
                 correct = sum(row['correct'] for row in rows)
-                active = status.get('vector') == number and status.get('status') in ['loading', 'evaluating']
+                active = status.get('vector') == number and status.get('status') in ['loading', 'evaluating', 'running']
                 resuming = active and manifest.get('resume_truncated', False) and (bool(summary) or status.get('phase') == 'continuation')
                 if summary and not active:
-                    count, correct = summary['total'], summary['correct']
+                    count, correct = summary.get('completed', summary['total']), summary['correct']
                 unfiltered=sum(row['unfiltered_correct'] for row in rows)
                 rejected=[row for row in rows if row.get('quality_rejection')]
                 vector_task=next((item.get('task') for item in configured if item['number']==number),None)
@@ -253,7 +253,13 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
         try:
-            run = query.get('run', ['musr-wrong150-20261123'])[0]
+            run = query.get('run', [''])[0]
+            if not run and parsed.path.startswith('/api/'):
+                runs = monitor.runs()
+                if not runs:
+                    self.json(dict(error='No benchmark runs available'), 404)
+                    return
+                run = next((item['id'] for item in runs if item['status'] in {'loading', 'evaluating', 'recovering', 'running'}), runs[0]['id'])
             vector = int(query.get('vector', ['27'])[0])
             if vector < 0 or vector > 9999:
                 raise ValueError('Invalid vector')

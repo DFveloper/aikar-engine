@@ -502,6 +502,35 @@ static void repeat_back_cuda(
         (src, dst, ne00, ne01, ne02, ne03, s00, s01, s02, s03, ne0, ne1, ne2, ne3);
 }
 
+static __global__ void k_repeat_back_partial(
+        const float * src, float * partial, int64_t n0, int64_t n1, int64_t n2,
+        int64_t d0, int64_t d1, int64_t d2, int64_t d3,
+        size_t s0, size_t s1, size_t s2, size_t s3, int64_t repeats) {
+    const int64_t out = blockIdx.x;
+    const int64_t i0 = out % d0, i1 = out / d0 % d1, i2 = out / (d0*d1) % d2, i3 = out / (d0*d1*d2);
+    const int64_t r0 = n0/d0, r1 = n1/d1, r2 = n2/d2;
+    float sum = 0;
+    for (int64_t j = int64_t(blockIdx.y)*blockDim.x + threadIdx.x; j < repeats; j += int64_t(gridDim.y)*blockDim.x) {
+        const int64_t j0 = j % r0, j1 = j / r0 % r1, j2 = j / (r0*r1) % r2, j3 = j / (r0*r1*r2);
+        sum += src[(i0+j0*d0)*s0 + (i1+j1*d1)*s1 + (i2+j2*d2)*s2 + (i3+j3*d3)*s3];
+    }
+    for (int offset = 16; offset; offset >>= 1) sum += __shfl_down_sync(0xffffffff, sum, offset);
+    __shared__ float values[8];
+    if (threadIdx.x % 32 == 0) values[threadIdx.x / 32] = sum;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        sum = threadIdx.x < 8 ? values[threadIdx.x] : 0;
+        for (int offset = 16; offset; offset >>= 1) sum += __shfl_down_sync(0xffffffff, sum, offset);
+        if (threadIdx.x == 0) partial[out*gridDim.y + blockIdx.y] = sum;
+    }
+}
+
+static __global__ void k_repeat_back_finish(const float * partial, float * dst, int count) {
+    float sum = 0;
+    for (int j = 0; j < count; ++j) sum += partial[int64_t(blockIdx.x)*count + j];
+    dst[blockIdx.x] = sum;
+}
+
 template<class op>
 static void ggml_cuda_op_bin_bcast(
     const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
@@ -649,6 +678,19 @@ void ggml_cuda_op_fused_mul(ggml_backend_cuda_context & ctx, ggml_tensor * dst, 
 }
 
 void ggml_cuda_op_repeat_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const auto * src = dst->src[0];
+    const int64_t outputs = ggml_nelements(dst);
+    const int64_t repeats = ggml_nelements(src) / outputs;
+    if (src->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst) && outputs <= 32 && repeats >= 1024) {
+        const int chunks = int(std::min<int64_t>(256, (repeats + 255) / 256));
+        ggml_cuda_pool_alloc<float> partial(ctx.pool(), outputs*chunks);
+        k_repeat_back_partial<<<dim3(outputs, chunks), 256, 0, ctx.stream()>>>((const float *) src->data, partial.ptr,
+            src->ne[0], src->ne[1], src->ne[2], dst->ne[0], dst->ne[1], dst->ne[2], dst->ne[3],
+            src->nb[0]/4, src->nb[1]/4, src->nb[2]/4, src->nb[3]/4, repeats);
+        k_repeat_back_finish<<<outputs, 1, 0, ctx.stream()>>>(partial.ptr, (float *) dst->data, chunks);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     const ggml_tensor * src0 = dst->src[0];
     if (use_repeat_back_rows(src0, dst)) {
         launch_repeat_back_rows(ctx, src0, nullptr, dst);

@@ -446,6 +446,31 @@ static ggml_opt_context::qat_grad_state & ggml_opt_qat_select_grad_state(
 
 void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor * param) {
     GGML_ASSERT(ggml_opt_optimizer_is_qlion(opt_ctx->optimizer));
+    if (param && (param->type == GGML_TYPE_F16 || param->type == GGML_TYPE_F32)) {
+        GGML_ASSERT(ggml_is_contiguous(param));
+        GGML_ASSERT(opt_ctx->qat_lr_scale_warmup == 0);
+        GGML_ASSERT(opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT);
+        for (auto * existing : opt_ctx->qat_params) {
+            if (existing == param) return;
+        }
+        auto * state_ctx = ggml_init({ggml_tensor_overhead(), nullptr, true});
+        auto * momentum = ggml_new_tensor(state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne);
+        ggml_format_name(momentum, "QLion F32 momentum for %s", param->name);
+        auto buft = param->buffer ? ggml_backend_buffer_get_type(param->buffer) : ggml_backend_cpu_buffer_type();
+        auto * buffer = ggml_backend_alloc_ctx_tensors_from_buft(state_ctx, buft);
+        GGML_ASSERT(buffer);
+        ggml_backend_buffer_clear(buffer, 0);
+        opt_ctx->qat_params.push_back(param);
+        opt_ctx->qat_momentum.push_back(momentum);
+        opt_ctx->qat_residual.push_back(nullptr);
+        opt_ctx->qat_lr_state.push_back(nullptr);
+        opt_ctx->qat_grad_accumulator.push_back(nullptr);
+        opt_ctx->qat_grad_states.emplace_back();
+        opt_ctx->qat_aliases.push_back({param});
+        opt_ctx->qat_buffers.push_back(buffer);
+        opt_ctx->qat_contexts.push_back(state_ctx);
+        return;
+    }
     GGML_ASSERT(param && (param->type == GGML_TYPE_MXFP4 || param->type == GGML_TYPE_Q2_0 || param->type == GGML_TYPE_Q4_0 || param->type == GGML_TYPE_Q8_0));
     GGML_ASSERT(ggml_is_contiguous(param));
     const bool fp32_residual = opt_ctx->qat_fp32_residual && ggml_is_matrix(param) &&
@@ -1531,7 +1556,7 @@ ggml_opt_qlion_qat_backward_callback(
         found->second;
     
     ggml_tensor * step_params = opt_ctx->opt_step_params;
-    if (opt_ctx->qat_lr_scale_unit && opt_ctx->build_type == GGML_OPT_BUILD_TYPE_OPT &&
+    if (opt_ctx->qat_lr_scale_unit && opt_ctx->qat_lr_scale_unit != 2 && opt_ctx->qat_lr_state[i] && opt_ctx->build_type == GGML_OPT_BUILD_TYPE_OPT &&
         (opt_ctx->optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || opt_ctx->qat_lr_scale_warmup > 0)) {
         step_params = ggml_qlion_qat_stats(ctx, opt_ctx->qat_momentum[i], opt_ctx->qat_lr_state[i], step_params, opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT);
         if (opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT) {
@@ -2069,7 +2094,7 @@ if (!dumped_qat_placement &&
                 opt_ctx->qat_momentum[i],
                 opt_ctx->qat_residual[i],
                 step_params);
-        } else if (combined->op ==
+        } else if (ggml_is_quantized(canonical_param->type) && combined->op ==
             GGML_OP_OUT_PROD_ID) {
 
             step =
@@ -2091,7 +2116,7 @@ if (!dumped_qat_placement &&
                     step_params
                 );
 
-        } else if (
+        } else if (ggml_is_quantized(canonical_param->type) &&
             combined->op ==
             GGML_OP_GET_ROWS_BACK) {
 
@@ -2425,23 +2450,23 @@ static void ggml_opt_build_backward(ggml_opt_context_t opt_ctx) {
     if (!opt_ctx->buf_cpu) opt_ctx->buf_cpu = ggml_backend_alloc_ctx_tensors_from_buft(opt_ctx->ctx_cpu, ggml_backend_cpu_buffer_type());
 }
 
-static std::pair<ggml_tensor *, ggml_tensor *> ggml_opt_distillation_tiles(
+static std::pair<ggml_tensor *, ggml_tensor *> ggml_opt_loss_tiles(
         ggml_context * ctx, ggml_cgraph * graph, ggml_tensor * logits,
         ggml_tensor * ids, ggml_tensor * logp, ggml_tensor * weights, float temperature, int64_t total_rows) {
     if (logits->op == GGML_OP_CONCAT && ggml_get_op_params_i32(logits, 0) == 1) {
         const int64_t left_rows = logits->src[0]->ne[1];
         const int64_t right_rows = logits->src[1]->ne[1];
-        const auto left = ggml_opt_distillation_tiles(ctx, graph, logits->src[0],
-            ggml_view_2d(ctx, ids, ids->ne[0], left_rows, ids->nb[1], 0),
-            ggml_view_2d(ctx, logp, logp->ne[0], left_rows, logp->nb[1], 0),
+        const auto left = ggml_opt_loss_tiles(ctx, graph, logits->src[0],
+            logp ? ggml_view_2d(ctx, ids, ids->ne[0], left_rows, ids->nb[1], 0) : ggml_view_1d(ctx, ids, left_rows, 0),
+            logp ? ggml_view_2d(ctx, logp, logp->ne[0], left_rows, logp->nb[1], 0) : nullptr,
             ggml_view_1d(ctx, weights, left_rows, 0), temperature, total_rows);
-        const auto right = ggml_opt_distillation_tiles(ctx, graph, logits->src[1],
-            ggml_view_2d(ctx, ids, ids->ne[0], right_rows, ids->nb[1], left_rows*ids->nb[1]),
-            ggml_view_2d(ctx, logp, logp->ne[0], right_rows, logp->nb[1], left_rows*logp->nb[1]),
+        const auto right = ggml_opt_loss_tiles(ctx, graph, logits->src[1],
+            logp ? ggml_view_2d(ctx, ids, ids->ne[0], right_rows, ids->nb[1], left_rows*ids->nb[1]) : ggml_view_1d(ctx, ids, right_rows, left_rows*ids->nb[0]),
+            logp ? ggml_view_2d(ctx, logp, logp->ne[0], right_rows, logp->nb[1], left_rows*logp->nb[1]) : nullptr,
             ggml_view_1d(ctx, weights, right_rows, left_rows*weights->nb[0]), temperature, total_rows);
         return {ggml_add(ctx, left.first, right.first), ggml_concat(ctx, left.second, right.second, 0)};
     }
-    auto * loss = ggml_opt_distillation_loss(ctx, logits, ids, logp, weights, temperature);
+    auto * loss = logp ? ggml_opt_distillation_loss(ctx, logits, ids, logp, weights, temperature) : ggml_cross_entropy_loss_sparse(ctx, logits, ids, weights);
     loss = ggml_scale(ctx, loss, float(ggml_nrows(logits))/total_rows);
     auto * pred = ggml_argmax(ctx, logits);
     // Consume predictions before the next head tile, so logits can be released and replayed for backward.
@@ -2470,11 +2495,13 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
         opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0;
     const bool need_qat_state = opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_OPT && qlion_qat;
 
-    const bool tiled_distillation = qlion_qat && opt_ctx->activation_recompute && !opt_ctx->static_graphs &&
-        opt_ctx->loss_type == GGML_OPT_LOSS_TYPE_DISTILLATION && opt_ctx->outputs->op == GGML_OP_CONCAT &&
-        ggml_get_op_params_i32(opt_ctx->outputs, 0) == 1 && !(opt_ctx->outputs->flags & GGML_TENSOR_FLAG_OUTPUT);
+    const bool tiled_loss = qlion_qat && opt_ctx->activation_recompute && !opt_ctx->static_graphs &&
+        (opt_ctx->loss_type == GGML_OPT_LOSS_TYPE_DISTILLATION ||
+            (opt_ctx->loss_type == GGML_OPT_LOSS_TYPE_CROSS_ENTROPY && opt_ctx->sparse_labels && !opt_ctx->critical_token_weighting)) &&
+        opt_ctx->outputs->op == GGML_OP_CONCAT && ggml_get_op_params_i32(opt_ctx->outputs, 0) == 1 &&
+        !(opt_ctx->outputs->flags & GGML_TENSOR_FLAG_OUTPUT);
     ggml_set_input(opt_ctx->inputs);
-    if (!tiled_distillation) ggml_set_output(opt_ctx->outputs);
+    if (!tiled_loss) ggml_set_output(opt_ctx->outputs);
 
     int n_param = 0;
     for (int i = 0; i < opt_ctx->gf->n_nodes; ++i) {
@@ -2525,7 +2552,7 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
 
     struct ggml_context * ctx_results = opt_ctx->static_graphs ? opt_ctx->ctx_static : opt_ctx->ctx_compute;
     ggml_set_fused_backward(ctx_results, opt_ctx->fused_backward);
-    if (tiled_distillation) {
+    if (tiled_loss) {
         opt_ctx->gf = ggml_new_graph_custom(ctx_results, opt_ctx->gf->size, true);
     }
     ggml_tensor * tiled_predictions = nullptr;
@@ -2546,8 +2573,8 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
             ggml_set_input(opt_ctx->sparse_weights);
             ggml_set_name(opt_ctx->distillation_ids, "teacher_ids");
             ggml_set_name(opt_ctx->distillation_logp, "teacher_logp");
-            if (tiled_distillation) {
-                const auto tiles = ggml_opt_distillation_tiles(ctx_results, opt_ctx->gf, opt_ctx->outputs,
+            if (tiled_loss) {
+                const auto tiles = ggml_opt_loss_tiles(ctx_results, opt_ctx->gf, opt_ctx->outputs,
                     opt_ctx->distillation_ids, opt_ctx->distillation_logp, opt_ctx->sparse_weights,
                     opt_ctx->distillation_temperature, nrows);
                 opt_ctx->loss = tiles.first;
@@ -2666,8 +2693,14 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
                     }
                     ggml_set_name(opt_ctx->critical_unweighted_loss, "critical_unweighted_loss_sparse");
                 }
-                opt_ctx->loss = ggml_cross_entropy_loss_sparse(
-                    ctx_results, opt_ctx->outputs, opt_ctx->sparse_targets, loss_weights);
+                if (tiled_loss) {
+                    const auto tiles = ggml_opt_loss_tiles(ctx_results, opt_ctx->gf, opt_ctx->outputs,
+                        opt_ctx->sparse_targets, nullptr, loss_weights, 1.0f, nrows);
+                    opt_ctx->loss = tiles.first;
+                    tiled_predictions = tiles.second;
+                } else {
+                    opt_ctx->loss = ggml_cross_entropy_loss_sparse(ctx_results, opt_ctx->outputs, opt_ctx->sparse_targets, loss_weights);
+                }
                 ggml_set_name(opt_ctx->loss, opt_ctx->critical_token_weighting ? "loss_cross_entropy_sparse_critical" : "loss_cross_entropy_sparse");
                 if (opt_ctx->opt_period > 1) {
                     opt_ctx->loss = ggml_scale(ctx_results, opt_ctx->loss, 1.0f / opt_ctx->opt_period);
@@ -2940,7 +2973,8 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
                 continue;
             }
 
-            if (node->type != GGML_TYPE_MXFP4 &&
+            if (node->type != GGML_TYPE_F16 && node->type != GGML_TYPE_F32 &&
+                node->type != GGML_TYPE_MXFP4 &&
                 node->type != GGML_TYPE_Q2_0 &&
                 node->type != GGML_TYPE_Q4_0 &&
                 node->type != GGML_TYPE_Q8_0) {
@@ -3199,10 +3233,10 @@ ggml_opt_context_t ggml_opt_init(struct ggml_opt_params params) {
     result->optimizer                 = params.optimizer;
     if (ggml_opt_optimizer_is_qlion(params.optimizer)) {
         const auto qlion = params.get_opt_pars(params.get_opt_pars_ud).qlion_qat;
-        result->qat_lr_scale_unit = params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT ? 32 : qlion.lr_scale_unit;
+        result->qat_lr_scale_unit = params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && qlion.lr_scale_unit != 2 ? 32 : qlion.lr_scale_unit;
         result->qat_lr_scale_warmup = qlion.lr_scale_warmup;
         result->qat_fp32_residual = qlion.fp32_residual;
-        GGML_ASSERT(result->qat_lr_scale_unit == 0 || result->qat_lr_scale_unit == 1 ||
+        GGML_ASSERT(result->qat_lr_scale_unit == 0 || result->qat_lr_scale_unit == 1 || result->qat_lr_scale_unit == 2 ||
             result->qat_lr_scale_unit == 32 || result->qat_lr_scale_unit == 256);
     }
     result->critical_token_weighting  = params.critical_token_weighting;
@@ -3903,7 +3937,7 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
                 if (opt_ctx->qat_lr_scale_unit) {
                     GGML_ASSERT(std::isfinite(opt_pars.qlion_qat.lr_scale_tau) && opt_pars.qlion_qat.lr_scale_tau >= 0);
                     GGML_ASSERT(opt_pars.qlion_qat.lr_scale_warmup >= 0 && opt_pars.qlion_qat.lr_scale_warmup <= 16777216);
-                    qlion_qat[5] = opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT ? -32 : opt_ctx->qat_lr_scale_unit;
+                    qlion_qat[5] = opt_ctx->qat_lr_scale_unit == 2 ? -1 : opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT ? -32 : opt_ctx->qat_lr_scale_unit;
                     qlion_qat[6] = opt_pars.qlion_qat.lr_scale_tau;
                     qlion_qat[7] = opt_pars.qlion_qat.lr_scale_warmup;
                 }

@@ -221,7 +221,7 @@ std::string get_hash(const gguf_context * meta, int64_t key, size_t index) {
 }
 
 bool supported(ggml_type type) {
-    return type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q2_0 || type == GGML_TYPE_MXFP4;
+    return type == GGML_TYPE_F16 || type == GGML_TYPE_F32 || type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q2_0 || type == GGML_TYPE_MXFP4;
 }
 
 void distinct_output(const std::string & output, const std::string & input) {

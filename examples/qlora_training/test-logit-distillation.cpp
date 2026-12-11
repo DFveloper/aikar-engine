@@ -1289,9 +1289,9 @@ static std::vector<float> full_context_backward(uint32_t tile, bool flash, bool 
         ggml_set_param(inputs[1]);
         ggml_set_param(inputs[2]);
     }
-    auto * output = builder.build_attn_mha(inputs[0], inputs[1], inputs[2], nullptr, inputs[3], nullptr, nullptr, nullptr, 0, .1767767f, 0);
+    auto * output = builder.build_attn_mha(inputs[0], inputs[1], inputs[2], inputs[3], nullptr, nullptr, nullptr, nullptr, nullptr, 0, .1767767f, 0);
     if (tile == 1024 && flash && !last_only && !q_only && !host && !swa) {
-        builder.build_attn_mha(inputs[0], inputs[1], inputs[2], nullptr, inputs[3], nullptr, nullptr, nullptr, 0, .1767767f, 1);
+        builder.build_attn_mha(inputs[0], inputs[1], inputs[2], inputs[3], nullptr, nullptr, nullptr, nullptr, nullptr, 0, .1767767f, 1);
         std::set<const ggml_tensor *> masks;
         int attention_nodes = 0;
         for (int i = 0; i < ggml_graph_n_nodes(result.get_gf()); ++i) {

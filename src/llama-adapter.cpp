@@ -3,6 +3,11 @@
 #include "llama-impl.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
+#include "llama-model-loader.h"
+
+#include <functional>
+#include <cmath>
+#include <cstdlib>
 
 #include <map>
 #include <cassert>
@@ -148,6 +153,228 @@ llama_adapter_lora_weight * llama_adapter_lora::get_weight(ggml_tensor * w) {
     return nullptr;
 }
 
+void llama_configure_recurrent_adapter(llama_model & model, llama_model_loader & loader) {
+    const char * path = std::getenv("AIKAR_GEMMA4_LOOP_ADAPTER");
+    if (!path || !*path) {
+        return;
+    }
+    if (loader.arch_name != "gemma4" || model.hparams.n_layer_all != 30 || model.hparams.n_expert == 0) {
+        throw std::runtime_error("AIKAR_GEMMA4_LOOP_ADAPTER requires a plain Gemma 4 26B-A4B base without an embedded Loop");
+    }
+    gguf_context_ptr metadata{gguf_init_from_file(path, {true, nullptr})};
+    if (!metadata) {
+        throw std::runtime_error("could not read AIKAR_GEMMA4_LOOP_ADAPTER");
+    }
+    auto integer = [&](const char * name) {
+        const auto id = gguf_find_key(metadata.get(), name);
+        if (id < 0 || gguf_get_kv_type(metadata.get(), id) != GGUF_TYPE_UINT32) {
+            throw std::runtime_error(std::string("invalid recurrent adapter metadata: ") + name);
+        }
+        return gguf_get_val_u32(metadata.get(), id);
+    };
+    auto & hp = model.hparams;
+    hp.recurrent_core_start = integer("gemma4.recurrent.core_start");
+    hp.recurrent_core_end = integer("gemma4.recurrent.core_end");
+    hp.recurrent_passes = gguf_find_key(metadata.get(), "gemma4.recurrent.default_passes") < 0
+        ? 3 : integer("gemma4.recurrent.default_passes");
+    loader.get_key("gemma4.recurrent.default_passes", hp.recurrent_passes, false);
+    if (integer("gemma4.recurrent.adapter.version") != 1 || hp.recurrent_passes < 1 || hp.recurrent_passes > 4 ||
+            hp.recurrent_core_start >= hp.recurrent_core_end || hp.recurrent_core_end > hp.n_layer_all) {
+        throw std::runtime_error("unsupported external recurrent adapter version or recurrence settings");
+    }
+    hp.recurrent_loop = true;
+    model.recurrent_adapter_path = path;
+}
+
+static void load_recurrent_adapter(
+        llama_model & model, const gguf_context * gguf, const std::function<ggml_tensor *(const char *)> & get,
+        llama_file & file, llama_adapter_lora & adapter, bool embedded = false, bool no_alloc = false, llama_qlion_overlay * overlay = nullptr) {
+    auto key = [&](const char * name, gguf_type type) {
+        const int64_t id = gguf_find_key(gguf, name);
+        if (id < 0 || gguf_get_kv_type(gguf, id) != type) {
+            throw std::runtime_error(std::string("invalid recurrent adapter metadata: ") + name);
+        }
+        return id;
+    };
+    auto integer = [&](const char * name) { return gguf_get_val_u32(gguf, key(name, GGUF_TYPE_UINT32)); };
+    auto flag = [&](const char * name) { return gguf_get_val_bool(gguf, key(name, GGUF_TYPE_BOOL)); };
+    const auto & hparams = model.hparams;
+    const char * lineage_key = "gemma4.recurrent.adapter.base_lineage";
+    const auto lineage = model.gguf_kv.find(lineage_key);
+    const std::string adapter_lineage = gguf_get_val_str(gguf, key(lineage_key, GGUF_TYPE_STRING));
+    if (model.arch != LLM_ARCH_GEMMA4 || !hparams.recurrent_loop || adapter_lineage.empty() ||
+        (lineage == model.gguf_kv.end() && model.recurrent_adapter_path.empty()) ||
+        (lineage != model.gguf_kv.end() && lineage->second != adapter_lineage)) {
+        throw std::runtime_error("recurrent adapter and base model lineage do not match");
+    }
+    if (lineage == model.gguf_kv.end()) {
+        LLAMA_LOG_WARN("%s: base has no packed lineage metadata; external Loop lineage cannot be verified\n", __func__);
+    }
+    const auto independent = gguf_find_key(gguf, "gemma4.recurrent.independent_kv");
+    if (independent >= 0 && (gguf_get_kv_type(gguf, independent) != GGUF_TYPE_BOOL ||
+            gguf_get_val_bool(gguf, independent))) {
+        throw std::runtime_error("recurrent adapter requires first-pass KV replay");
+    }
+    const auto version = integer("gemma4.recurrent.adapter.version");
+    if (version != 1 ||
+        integer("gemma4.recurrent.core_start") != hparams.recurrent_core_start ||
+        integer("gemma4.recurrent.core_end") != hparams.recurrent_core_end ||
+        flag("gemma4.recurrent.adapter.adaptive_kv")) {
+        throw std::runtime_error("recurrent adapter version, core, or KV policy is unsupported");
+    }
+    const int64_t streams = integer("gemma4.recurrent.adapter.workspace_streams");
+    const int64_t entry = integer("gemma4.recurrent.adapter.entry_rank");
+    const int64_t mixer = integer("gemma4.recurrent.adapter.mixer_rank");
+    const int64_t rank = integer("gemma4.recurrent.adapter.lora_rank");
+    const int64_t hidden = hparams.n_embd;
+    const float alpha = gguf_get_val_f32(gguf, key("gemma4.recurrent.adapter.lora_alpha", GGUF_TYPE_FLOAT32));
+    const bool coda = flag("gemma4.recurrent.adapter.coda_adapter");
+    if (hidden <= 0 || hidden > 65536 || (streams != 1 && streams != 2 && streams != 4) || !entry || !mixer || !rank ||
+            entry > 4096 || mixer > 4096 || rank > 4096 || !std::isfinite(alpha)) {
+        throw std::runtime_error("invalid recurrent adapter sizes or scale");
+    }
+    const int64_t width = hidden * streams;
+    const std::string prefix = embedded ? "recurrent_adapter." : "";
+    size_t count = 0;
+    for (int64_t id = 0; id < gguf_get_n_tensors(gguf); ++id) {
+        const std::string name = gguf_get_tensor_name(gguf, id);
+        count += name.compare(0, prefix.size(), prefix) == 0;
+    }
+    if (!count || count > 4096) {
+        throw std::runtime_error("invalid recurrent adapter tensor count");
+    }
+    ggml_context_ptr storage{ggml_init({size_t(count) * ggml_tensor_overhead(), nullptr, true})};
+    if (!storage) {
+        throw std::runtime_error("could not initialize recurrent adapter tensors");
+    }
+    auto add = [&](const std::string & name, int64_t in, int64_t out = 1) {
+        auto * src = get((prefix + name).c_str());
+        if (!src || (src->type != GGML_TYPE_F32 && src->type != GGML_TYPE_F16) ||
+                src->ne[0] != in || src->ne[1] != out || src->ne[2] != 1 || src->ne[3] != 1) {
+            throw std::runtime_error("invalid recurrent tensor: " + name);
+        }
+        auto * dst = ggml_dup_tensor(storage.get(), src);
+        ggml_set_name(dst, src->name);
+        adapter.recurrent_tensors.emplace(name, dst);
+    };
+    auto low_rank = [&](const std::string & name, int64_t in, int64_t out, int64_t r) {
+        add(name + ".down.weight", in, r);
+        add(name + ".up.weight", r, out);
+    };
+    low_rank("seed", hidden, width, entry);
+    low_rank("entry", 2 * width, width, entry);
+    low_rank("mixer", width, width, mixer);
+    for (auto name : {"anchor_gate", "entry_gate", "mixer_gate"}) {
+        add(name, width);
+    }
+    add("read_logits", streams);
+    add("write_gain", 1, streams);
+    add("pass_lora.weight", 2, rank);
+    add("pass_entry.weight", 2, width);
+    const uint32_t limit = coda ? hparams.n_layer_all : hparams.recurrent_core_end;
+    for (uint32_t layer = hparams.recurrent_core_start; layer < limit; ++layer) {
+        const auto & weights = model.layers.at(layer);
+        const std::string prefix = "projections." + std::to_string(layer);
+        const int64_t q_size = hparams.n_head(layer) * hparams.n_embd_head_k(layer);
+        low_rank(prefix + "_q_proj", hidden, q_size, rank);
+        low_rank(prefix + "_o_proj", hparams.n_head(layer) * hparams.n_embd_head_v(layer), hidden, rank);
+        if (weights.ffn_gate_inp) {
+            low_rank(prefix + "_router", hidden, hparams.n_expert, rank);
+        }
+    }
+    if (adapter.recurrent_tensors.size() != size_t(count)) {
+        throw std::runtime_error("unexpected tensors in recurrent adapter");
+    }
+    auto * cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    if (!cpu) {
+        throw std::runtime_error("CPU backend unavailable for recurrent adapter");
+    }
+    auto * device = no_alloc ? cpu : model.dev_layer(hparams.recurrent_core_start);
+    auto * buft = ggml_backend_dev_buffer_type(device);
+    ggml_backend_buffer_ptr buffer{
+        no_alloc ? ggml_backend_buft_alloc_buffer(buft, 0)
+                 : ggml_backend_alloc_ctx_tensors_from_buft(storage.get(), buft)
+    };
+    if (!buffer) {
+        throw std::runtime_error("could not allocate recurrent adapter buffer");
+    }
+    ggml_backend_buffer_set_usage(buffer.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    std::vector<uint8_t> bytes;
+    for (const auto & [name, dst] : adapter.recurrent_tensors) {
+        if (no_alloc) {
+            dst->buffer = buffer.get();
+            continue;
+        }
+        const auto id = gguf_find_tensor(gguf, (prefix + name).c_str());
+        const size_t data_offset = gguf_get_data_offset(gguf);
+        const size_t tensor_offset = gguf_get_tensor_offset(gguf, id);
+        if (data_offset > file.size() || tensor_offset > file.size() - data_offset) {
+            throw std::runtime_error("recurrent adapter tensor offset exceeds file bounds: " + name);
+        }
+        const size_t offset = data_offset + tensor_offset;
+        const size_t size = ggml_nbytes(dst);
+        if (offset > file.size() || size > file.size() - offset) {
+            throw std::runtime_error("recurrent adapter tensor exceeds file bounds: " + name);
+        }
+        bytes.resize(size);
+        if (overlay && overlay->has(dst->name)) {
+            overlay->read_tensor(dst->name, bytes.data(), size);
+        } else {
+            file.seek(offset, SEEK_SET);
+            file.read_raw(bytes.data(), size);
+        }
+        ggml_backend_tensor_set(dst, bytes.data(), 0, size);
+    }
+    adapter.bufs.emplace_back(std::move(buffer));
+    adapter.ctxs.emplace_back(std::move(storage));
+    adapter.recurrent_streams = streams;
+    adapter.recurrent_rank = rank;
+    adapter.recurrent_alpha = alpha;
+    adapter.recurrent_coda = coda;
+    LLAMA_LOG_INFO("%s: loaded %zu tensors for %u workspace streams\n", __func__,
+        adapter.recurrent_tensors.size(), adapter.recurrent_streams);
+}
+
+void llama_load_embedded_recurrent_adapter(llama_model & model, llama_model_loader & loader) {
+    if (loader.files.size() != 1) {
+        throw std::runtime_error("embedded recurrent adapter requires a single GGUF file");
+    }
+    auto adapter = std::make_unique<llama_adapter_lora>(&model);
+    load_recurrent_adapter(model, loader.metadata,
+        [&](const char * name) { return loader.get_tensor_meta(name); },
+        *loader.files.front(), *adapter, true, loader.no_alloc, loader.qlion.get());
+    loader.n_created += adapter->recurrent_tensors.size();
+    for (const auto & [_, tensor] : adapter->recurrent_tensors) {
+        loader.size_done += ggml_nbytes(tensor);
+        model.tensors_by_name.emplace_back(tensor->name, tensor);
+    }
+    model.loras.insert(adapter.get());
+    model.recurrent_embedded = adapter.release();
+}
+
+void llama_load_external_recurrent_adapter(llama_model & model, bool no_alloc) {
+    ggml_context * ctx_init = nullptr;
+    gguf_context_ptr metadata{gguf_init_from_file(model.recurrent_adapter_path.c_str(), {true, &ctx_init})};
+    ggml_context_ptr ctx{ctx_init};
+    if (!metadata) {
+        throw std::runtime_error("could not read external recurrent adapter");
+    }
+    const auto type = gguf_find_key(metadata.get(), "adapter.type");
+    const auto arch = gguf_find_key(metadata.get(), "general.architecture");
+    if (type < 0 || gguf_get_kv_type(metadata.get(), type) != GGUF_TYPE_STRING ||
+            std::string(gguf_get_val_str(metadata.get(), type)) != "recurrent" ||
+            arch < 0 || gguf_get_kv_type(metadata.get(), arch) != GGUF_TYPE_STRING ||
+            std::string(gguf_get_val_str(metadata.get(), arch)) != "gemma4") {
+        throw std::runtime_error("external Loop must be a Gemma 4 recurrent adapter GGUF");
+    }
+    llama_file file(model.recurrent_adapter_path.c_str(), "rb");
+    auto adapter = std::make_unique<llama_adapter_lora>(&model);
+    load_recurrent_adapter(model, metadata.get(),
+        [&](const char * name) { return ggml_get_tensor(ctx.get(), name); }, file, *adapter, false, no_alloc);
+    model.loras.insert(adapter.get());
+    model.recurrent_embedded = adapter.release();
+}
+
 static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama_adapter_lora & adapter) {
     ggml_context * ctx_init;
     gguf_init_params meta_gguf_params = {
@@ -214,6 +441,12 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
         }
 
         auto adapter_type = get_kv_str(llm_kv(LLM_KV_ADAPTER_TYPE));
+        if (adapter_type == "recurrent") {
+            load_recurrent_adapter(model, gguf_ctx,
+                [&](const char * name) { return ggml_get_tensor(ctx.get(), name); }, gguf_file, adapter);
+            model.loras.insert(&adapter);
+            return;
+        }
         if (adapter_type != "lora") {
             throw std::runtime_error("expect adapter.type to be 'lora', but got: " + adapter_type);
         }

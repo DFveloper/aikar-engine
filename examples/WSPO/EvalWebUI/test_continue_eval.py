@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from continue_eval import run_case, THOUGHT
+from continue_eval import run_case, split_output, THOUGHT
 from scoring import rescore_answer_only
 
 
@@ -9,6 +9,21 @@ class ContinuationTests(unittest.TestCase):
     case = dict(key='q1', original_round=1, sample=dict(id='1', task='murder_mysteries', task_index=1,
                 kind='single', choices=['A', 'B'], labels=['1', '2'], answer=1))
     vector = dict(number=69, path='a,b,c', components=[])
+
+    def test_immediate_close_and_prefix_whitespace(self):
+        for prefix in ('<channel|>', THOUGHT + '<channel|>', ' \n<|channel>thought<channel|>'):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(split_output(prefix + '정답: 2<turn|>'), ('', '정답: 2'))
+
+    def test_malformed_thought_header_keeps_reasoning_out_of_final_answer(self):
+        for header in ('<|channel>thoughtthought\n', '<|channel>thought \n', ' \n' + THOUGHT):
+            with self.subTest(header=header):
+                reasoning, answer = split_output(header + '분석 중\n정답: 2<eos>')
+                self.assertTrue(reasoning.endswith('정답: 2'))
+                self.assertEqual(answer, '')
+
+    def test_eos_before_the_close_ends_thought(self):
+        self.assertEqual(split_output(THOUGHT + '분석<eos><channel|>정답: 2'), ('분석', ''))
 
     def test_direct_16384_can_finish_above_8192_without_restart(self):
         requests=[]

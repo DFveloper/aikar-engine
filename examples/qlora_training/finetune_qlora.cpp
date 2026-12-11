@@ -1334,7 +1334,8 @@ static packed_dataset_partition pack_dataset_partition(
         int32_t                               n_ctx,
         bool                                  train_on_prompt,
         llama_token                           bos_token,
-        bool                                  critical_enabled) {
+        bool                                  critical_enabled,
+        bool                                  nonoverlapping = false) {
 
     packed_dataset_partition out;
 
@@ -1410,7 +1411,7 @@ static packed_dataset_partition pack_dataset_partition(
     }
 
     const int64_t stride =
-        std::max<int64_t>(1, n_ctx / 2);
+        std::max<int64_t>(1, nonoverlapping ? n_ctx : n_ctx / 2);
 
     const int64_t n_tokens =
         (int64_t) out.tokens.size();
@@ -1468,7 +1469,8 @@ static ggml_opt_dataset_t build_dataset(
         bool                                 train_on_prompt = false,
         llama_token                          bos_token = -1,
         bool                                 critical_enabled = false,
-        std::vector<llama_opt_critical_token_metadata> * critical_metadata_out = nullptr) {
+        std::vector<llama_opt_critical_token_metadata> * critical_metadata_out = nullptr,
+        bool                                 nonoverlapping = false) {
 
     idata_split_out = 0;
     window_rewards.clear();
@@ -1522,7 +1524,7 @@ static ggml_opt_dataset_t build_dataset(
             n_ctx,
             train_on_prompt,
             bos_token,
-            critical_enabled);
+            critical_enabled, nonoverlapping);
 
     packed_dataset_partition val =
         pack_dataset_partition(
@@ -1532,7 +1534,7 @@ static ggml_opt_dataset_t build_dataset(
             n_ctx,
             train_on_prompt,
             bos_token,
-            critical_enabled);
+            critical_enabled, nonoverlapping);
 
     if (train.window_offsets.empty()) {
         LOG_ERR(
@@ -1769,7 +1771,7 @@ static ggml_opt_dataset_t build_dataset(
         n_ctx,
         std::max<int32_t>(
             1,
-            n_ctx / 2),
+            nonoverlapping ? n_ctx : n_ctx / 2),
         (long) n_labels,
         (long) n_padded,
         (long) (

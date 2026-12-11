@@ -693,7 +693,9 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 
     const int k_VKQ_0 = kb0 * nbatch_fa;
 #ifdef VOLTA_MMA_AVAILABLE
-    if constexpr (DKQ == 256 && DV == 256 && !use_sparse && nstages == 0) {
+    if constexpr ((DKQ == 256 && DV == 256 ||
+                   DKQ == 512 && DV == 512 && ncols2 == 8 && (ncols1 == 4 || ncols1 == 8)) &&
+                  !use_sparse && nstages == 0) {
         if (mask_h && slope > 0.0f) {
             bool visible = false;
             const int tid = threadIdx.y*warp_size + threadIdx.x;
@@ -917,7 +919,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                     const float bias = stride_mask < 0 ? (i < k_VKQ_sup ?
                         fattn_mask_value(mask_h, stride_mask, fastmodulo(jt*ncols1 + j, ne01), k_VKQ_0 + i) : 0.0f) :
                         __half2float(tile_mask[j*(nbatch_fa + 8) + i]);
-                    KQ_C[i00/(np*T_C_KQ::J)].x[l] += bias;
+                    KQ_C[i00/(np*T_C_KQ::J)].x[l] += slope*bias;
                 }
 #else
 #pragma unroll
@@ -2078,7 +2080,7 @@ static __global__ void flash_attn_ext_f16(
 #endif // __CUDA_ARCH__ == GGML_CUDA_CC_TURING
 
 #if defined(AMD_WMMA_AVAILABLE)
-    if (ncols1*ncols2 < 16 || ncols2 == 1 || DKQ > 256) {
+    if (ncols1*ncols2 < 16 || DKQ > 256) {
         NO_DEVICE_CODE;
         return;
     }

@@ -4,7 +4,7 @@ const states = {'not-applicable':'다른 과목 · 적용 안 함','review-corre
 const phases = {running:'진행 중',complete:'완료',queued:'대기',partial:'일부 측정'};
 const taskNames = {murder_mysteries:'살인 추론',object_placements:'물체 위치',team_allocation:'팀 배정'};
 const nf = new Intl.NumberFormat('ko-KR');
-let run = new URLSearchParams(location.search).get('run') || 'musr-subject-routing-20261124';
+let run = new URLSearchParams(location.search).get('run') || '';
 let snapshot = null;
 let busy = false;
 let gridData = null;
@@ -18,6 +18,14 @@ function el(tag, className, content) {
 }
 function fmt(n) { return nf.format(n || 0); }
 function vectorName(number, modeProbe) {
+  if (run === 'wspo-loop-fresh-20261205' && number === 0) return '새 롤아웃 / 벡터 미적용';
+  if (run === 'musr-qlora-fresh-loop400-rebuilt88-full150' && number === 588) return 'Gemma 4 QLoRA + fresh Loop 400 / recovered WSPO 88';
+  if (run === 'musr-qlora-fresh-loop400-unsteered-full150' && number === 400) return 'Gemma 4 QLoRA + fresh Loop 400 / no WSPO';
+  if (run === 'musr-qlora-fresh-loop400-vector88-full150' && number === 488) return 'Gemma 4 QLoRA + fresh Loop 400 / WSPO 88';
+  if (run === 'musr-lumen4moe-8k400-vector88-full150' && number === 488) return 'Lumen 400step + WSPO 88 / Loop 3';
+  if (run === 'musr-loop-adapter-3420-val103') {
+    return {1:'원본 T=1', 3:'공개 Loop T=3', 3420:'내부 SFT 3420 · T=3'}[number];
+  }
   return modeProbe && number === 0 ? '벡터 미적용' : `Vector ${String(number).padStart(2,'0')}`;
 }
 function duration(seconds) {
@@ -30,7 +38,11 @@ function duration(seconds) {
 async function api(path, params={}) {
   const query = new URLSearchParams({run,...params});
   const response = await fetch(`/api/${path}?${query}`, {cache:'no-store'});
-  if (!response.ok) throw new Error(`데이터를 불러오지 못했습니다 (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(`데이터를 불러오지 못했습니다 (${response.status})`);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 function createCards(grid, data) {
@@ -153,6 +165,22 @@ function updateOverview(data) {
   const paused = data.status.status === 'paused';
   $('#active').textContent = current && current.state === 'running' ? vectorName(current.number, data.mode_probe) : data.status.status === 'complete' ? '평가 완료' : data.status.status === 'recovering' ? '자동 복구 중' : data.status.status === 'failed' ? '평가 오류' : paused ? '평가 중단' : '대기';
   $('#active-sub').textContent = current && current.state === 'running' ? current.resuming ? `끊긴 응답 재개 중 · 현재 미완료 ${current.limited}건 · 총 생성 한도 16384` : `${current.completed} / ${current.total} 측정 · 잔여 ${duration(data.current_eta_seconds)}` : data.status.status === 'recovering' ? `저장된 지점에서 재시작 예정 · 재시도 ${data.status.attempt}회` : paused ? '저장된 결과 표시 중' : '현재 실행 중인 벡터 없음';
+  if (data.status.phase === 'fresh_rollouts') {
+    $('#active').textContent = 'WSPO 새 롤아웃 수집';
+    $('#active-sub').textContent = `${data.status.completed_rollouts} / ${data.status.total_rollouts} 완료 / 이후 과목별 2개씩 총 6개 벡터 생성`;
+  }
+  if (data.status.phase === 'vectors_complete') {
+    $('#active').textContent = 'WSPO 벡터 6개 생성 완료';
+    $('#active-sub').textContent = '3개 과목 / 생성 한도와 완료 오답 분리';
+  }
+  if (data.status.phase === 'generating_vectors') {
+    $('#active').textContent = 'WSPO 벡터 재생성 중';
+    $('#active-sub').textContent = `구성 벡터 ${data.status.component} 생성 중 / ${data.status.components_completed} / ${data.status.components_total} 완료`;
+  }
+  if (data.status.phase === 'missing_inputs') {
+    $('#active').textContent = '원본 입력 데이터 대기';
+    $('#active-sub').textContent = '벡터 66 / 67 / 68 입력 파일 확인 필요';
+  }
   $('#best-label').textContent=data.routing_result?'과목별 합산 성적':data.configuration.grading_mode==='aeonthic_native'?'최종 점수 · Aeonthic 채점':data.configuration.grading_mode==='answer_only'?'완료된 최고 점수 · 정오 채점':'완료된 최고 점수 · 필터 적용';
   $('#best').textContent = data.routing_result?`${data.routing_result.correct} / ${data.routing_result.total}`:data.best ? `${data.best.correct} / ${data.best.total}` : '—';
   $('#best-sub').textContent = data.routing_result?`과목별 벡터 조합 · ${(data.routing_result.accuracy*100).toFixed(1)}%`:data.best ? `${vectorName(data.best.number, data.mode_probe)} · ${(data.best.accuracy*100).toFixed(1)}% · ${fmt(data.best.tokens)} tokens` : '완료된 벡터 기준';
@@ -192,8 +220,22 @@ async function refresh() {
   busy = true;
   const requestedRun = run;
   try {
-    const [data,grid] = await Promise.all([api('overview'),api('grid')]);
+    let data;
+    try {
+      data = await api('overview');
+    } catch (error) {
+      if (!requestedRun || requestedRun !== run || error.status !== 400) throw error;
+      data = await api('overview', {run:''});
+    }
     if (requestedRun !== run) return;
+    const grid = await api('grid', {run:data.run});
+    if (requestedRun !== run) return;
+    if (run !== data.run) {
+      run = data.run;
+      const url = new URL(location);
+      url.searchParams.set('run', run);
+      history.replaceState(null, '', url);
+    }
     const previousSignature = gridData && `${gridData.cards.map(c=>c.number)}:${gridData.columns.map(c=>c.key)}`;
     const signature = `${grid.cards.map(c=>c.number)}:${grid.columns.map(c=>c.key)}`;
     if (signature !== previousSignature) createCards(grid,data);

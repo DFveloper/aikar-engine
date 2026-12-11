@@ -97,7 +97,7 @@ void ggml_cuda_qlion_qat_stats(ggml_backend_cuda_context & ctx, ggml_tensor * ds
 
 static __device__ float qlion_qat_alpha(const float * p, int64_t nb, int64_t ib) {
     if (nb < 0) {
-        assert(p[5] == -32);
+        assert(p[5] == -32 || p[5] == -1);
         return p[0];
     }
     if (nb == 0 || p[5] == -32 || p[6] < 0) {
@@ -304,6 +304,11 @@ static __device__ void opt_step_qlion_qat_apply(
         }
         const float rms = sqrtf(sum / 32);
         alpha *= isfinite(rms) && rms > 0 ? 1.0f / (1.0f + pars[6] / rms) : 0.0f;
+    }
+
+    if (scale_blocks != 0 && pars[5] == -1) {
+        const float magnitude = fabsf(momentum_value);
+        alpha *= isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + pars[6]) : 0.0f;
     }
 
     const float residual_old_scale = fp32_residual ? 0.0f : __half2float(residual[ib].d);
@@ -2042,12 +2047,54 @@ void ggml_cuda_acc_qlion_qat_rows(ggml_backend_cuda_context & ctx, ggml_tensor *
     }
 }
 
+template<typename T>
+static __global__ void opt_step_qlion_float(T * weight, const void * grad, float * momentum,
+        const float * p, int64_t n, bool grad_q8, bool scaled) {
+    const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    // Round the launch to whole warps so the group reference can reduce safely.
+    float old = i < n ? momentum[i] : 0.0f;
+    old = isfinite(old) ? old : 0.0f;
+    float magnitude = fabsf(old);
+    if (scaled && p[5] == -32) {
+        float sum = old * old;
+        for (int mask = 16; mask; mask >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, mask);
+        const int count = int(min(int64_t(32), n - (i / 32) * 32));
+        magnitude = sqrtf(sum / max(count, 1));
+    }
+    if (i >= n) return;
+    const float alpha = p[0] * (scaled ? (magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f) : 1.0f);
+    float g = grad_q8 ? __half2float(((const block_q8_0 *) grad)[i / 32].d) * ((const block_q8_0 *) grad)[i / 32].qs[i % 32] : ((const float *) grad)[i];
+    g = isfinite(g) ? g : 0.0f;
+    if (p[3] > 0) g = fmaxf(-p[3], fminf(p[3], g));
+    float m = p[1] * old + (1.0f - p[1]) * g;
+    m = isfinite(m) ? m : 0.0f;
+    momentum[i] = m;
+    const float w = float(weight[i]);
+    float next = w - alpha * ((m > 0) - (m < 0) + p[2] * w);
+    if constexpr (std::is_same<T, half>::value) next = fmaxf(-65504.0f, fminf(65504.0f, next));
+    weight[i] = T(isfinite(next) ? next : w);
+}
+
 void ggml_cuda_opt_step_qlion_qat(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_tensor * weight = dst->src[0];
     const ggml_tensor * grad = dst->src[1];
     ggml_tensor * momentum = dst->src[2];
-    ggml_tensor * residual = dst->src[3];
-    const ggml_tensor * pars = dst->src[4];
+    const bool floating = weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_F32;
+    ggml_tensor * residual = floating ? nullptr : dst->src[3];
+    const ggml_tensor * pars = dst->src[floating ? 3 : 4];
+    if (weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_F32) {
+        GGML_ASSERT(momentum->type == GGML_TYPE_F32 && !residual);
+        const int64_t n = ggml_nelements(weight);
+        const int blocks = (n + 255) / 256;
+        if (weight->type == GGML_TYPE_F32) {
+            opt_step_qlion_float<<<blocks, 256, 0, ctx.stream()>>>((float *) weight->data, grad->data,
+                (float *) momentum->data, (const float *) pars->data, n, grad->type == GGML_TYPE_Q8_0, ggml_nelements(pars) > 5);
+        } else {
+            opt_step_qlion_float<<<blocks, 256, 0, ctx.stream()>>>((half *) weight->data, grad->data,
+                (float *) momentum->data, (const float *) pars->data, n, grad->type == GGML_TYPE_Q8_0, ggml_nelements(pars) > 5);
+        }
+        return;
+    }
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT((grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0) &&
         momentum->type == GGML_TYPE_Q8_0 && (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32));

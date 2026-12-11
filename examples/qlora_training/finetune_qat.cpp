@@ -69,7 +69,7 @@ struct qat_model_info {
     uint64_t nonquantized_bytes = 0;
     uint64_t momentum_bytes = 0;
     uint64_t residual_bytes = 0;
-    int64_t quantized_tensors = 0;
+    int64_t trainable_tensors = 0;
 };
 
 static std::vector<enum ggml_type> qat_weight_types(const std::string & selected) {
@@ -80,6 +80,8 @@ static std::vector<enum ggml_type> qat_weight_types(const std::string & selected
         if (name == "q2_0") type = GGML_TYPE_Q2_0;
         if (name == "q4_0") type = GGML_TYPE_Q4_0;
         if (name == "q8_0") type = GGML_TYPE_Q8_0;
+        if (name == "f16") type = GGML_TYPE_F16;
+        if (name == "f32") type = GGML_TYPE_F32;
         if (type == GGML_TYPE_COUNT || std::find(result.begin(), result.end(), type) != result.end()) {
             return {};
         }
@@ -90,7 +92,7 @@ static std::vector<enum ggml_type> qat_weight_types(const std::string & selected
 
 struct qat_param_filter_context {
     const std::vector<enum ggml_type> * types;
-    std::vector<std::string> targets;
+    bool loop_only = false;
     int32_t freeze_layers = 0;
     bool tied_embedding = false;
 };
@@ -104,18 +106,14 @@ static bool qat_name_filter(const ggml_tensor * tensor, const qat_param_filter_c
         const long layer = std::strtol(tensor->name + 4, &end, 10);
         if (end != tensor->name + 4 && *end == '.' && layer >= 0 && layer < filter.freeze_layers) return false;
     }
-    const bool tied = filter.tied_embedding && strcmp(tensor->name, "token_embd.weight") == 0;
-    if (filter.targets.empty()) {
-        return !tied;
-    }
-    return std::any_of(filter.targets.begin(), filter.targets.end(), [&](const std::string & target) {
-        return strstr(tensor->name, target.c_str()) || (tied && strstr("output.weight", target.c_str()));
-    });
+    if (filter.loop_only) return strncmp(tensor->name, "recurrent_adapter.", 18) == 0;
+    return !(filter.tied_embedding && strcmp(tensor->name, "token_embd.weight") == 0);
 }
 
 static bool qat_param_filter(const ggml_tensor * tensor, void * userdata) {
     const auto & filter = *static_cast<const qat_param_filter_context *>(userdata);
-    return tensor && std::find(filter.types->begin(), filter.types->end(), tensor->type) != filter.types->end() &&
+    return tensor && (filter.loop_only ? (tensor->type == GGML_TYPE_F16 || tensor->type == GGML_TYPE_F32) :
+        std::find(filter.types->begin(), filter.types->end(), tensor->type) != filter.types->end()) &&
         qat_name_filter(tensor, filter);
 }
 
@@ -129,8 +127,10 @@ static bool qat_inspect_model(const std::string & path, const std::vector<enum g
     }
     filter.tied_embedding = gguf_find_tensor(gctx, "token_embd.weight") >= 0 && gguf_find_tensor(gctx, "output.weight") < 0;
     const int64_t arch_key = gguf_find_key(gctx, "general.architecture");
+    const std::string architecture = arch_key >= 0 && gguf_get_kv_type(gctx, arch_key) == GGUF_TYPE_STRING ? gguf_get_val_str(gctx, arch_key) : "";
+    filter.loop_only = architecture == "looped_gemma4";
     const std::string layers_key = arch_key >= 0 && gguf_get_kv_type(gctx, arch_key) == GGUF_TYPE_STRING ?
-        std::string(gguf_get_val_str(gctx, arch_key)) + ".block_count" : "";
+        (architecture == "looped_gemma4" ? "gemma4" : architecture) + ".block_count" : "";
     const int64_t layers_id = gguf_find_key(gctx, layers_key.c_str());
     const bool valid_layers = layers_id >= 0 && gguf_get_kv_type(gctx, layers_id) == GGUF_TYPE_UINT32 &&
         filter.freeze_layers >= 0 && uint32_t(filter.freeze_layers) <= gguf_get_val_u32(gctx, layers_id);
@@ -146,9 +146,9 @@ static bool qat_inspect_model(const std::string & path, const std::vector<enum g
         const char * name = gguf_get_tensor_name(gctx, i);
         struct ggml_tensor * tensor = ggml_get_tensor(ctx_meta, name);
         GGML_ASSERT(tensor);
-        if (ggml_is_quantized(tensor->type)) {
+        if (ggml_is_quantized(tensor->type) || qat_param_filter(tensor, &filter)) {
             const auto found = std::find(expected.begin(), expected.end(), tensor->type);
-            if (found == expected.end() && qat_name_filter(tensor, filter)) {
+            if (found == expected.end() && qat_name_filter(tensor, filter) && !filter.loop_only) {
                 LOG_ERR("tensor %s has unsupported type %s\n", name, ggml_type_name(tensor->type));
                 gguf_free(gctx);
                 ggml_free(ctx_meta);
@@ -157,13 +157,9 @@ static bool qat_inspect_model(const std::string & path, const std::vector<enum g
             if (found != expected.end()) counts[found - expected.begin()]++;
             info.quantized_bytes += ggml_nbytes(tensor);
             if (qat_param_filter(tensor, &filter)) {
-                info.momentum_bytes += ggml_row_size(GGML_TYPE_Q8_0, tensor->ne[0]) * ggml_nrows(tensor);
-                info.residual_bytes += ggml_row_size(GGML_TYPE_Q4_0, tensor->ne[0]) * ggml_nrows(tensor);
-                info.quantized_tensors++;
-                if (filter.tied_embedding && strcmp(name, "token_embd.weight") == 0) {
-                    LOG_WRN("targets: tied token_embd/output selected; gradient covers the full vocabulary; dense_f32_bytes=%llu full_adapter_bytes=%llu\n",
-                        (unsigned long long) (ggml_nelements(tensor) * sizeof(float)), (unsigned long long) ggml_nbytes(tensor));
-                }
+                info.momentum_bytes += ggml_is_quantized(tensor->type) ? ggml_row_size(GGML_TYPE_Q8_0, tensor->ne[0]) * ggml_nrows(tensor) : ggml_nelements(tensor) * sizeof(float);
+                if (ggml_is_quantized(tensor->type)) info.residual_bytes += ggml_row_size(GGML_TYPE_Q4_0, tensor->ne[0]) * ggml_nrows(tensor);
+                info.trainable_tensors++;
             }
         } else {
             info.nonquantized_bytes += ggml_nbytes(tensor);
@@ -172,13 +168,13 @@ static bool qat_inspect_model(const std::string & path, const std::vector<enum g
     gguf_free(gctx);
     ggml_free(ctx_meta);
     for (size_t i = 0; i < expected.size(); ++i) {
-        if (counts[i] == 0) {
+        if (!filter.loop_only && counts[i] == 0 && expected[i] != GGML_TYPE_F16 && expected[i] != GGML_TYPE_F32) {
             LOG_ERR("model contains no %s tensors\n", ggml_type_name(expected[i]));
             return false;
         }
     }
-    if (info.quantized_tensors == 0) {
-        LOG_ERR("--qat-targets and --freeze-layers select no supported quantized tensors\n");
+    if (info.trainable_tensors == 0) {
+        LOG_ERR("automatic target selection and --freeze-layers select no supported tensors\n");
         return false;
     }
     return true;
@@ -267,8 +263,16 @@ static bool qat_save_state(
         gguf_set_val_f32(gctx, "training.qat.lr.tau", config.qat_lr_scale_tau);
         gguf_set_val_u32(gctx, "training.qat.lr.warmup", config.qat_lr_scale_warmup);
     }
-    gguf_set_val_str(gctx, "training.qat.momentum_type", "q8_0");
-    gguf_set_val_str(gctx, "training.qat.residual_type", "q4_0");
+    bool all_float = true, all_quantized = true, loop_only = count > 0;
+    for (int64_t i = 0; i < count; ++i) {
+        const bool quantized = ggml_is_quantized(llama_opt_qat_state_param(lctx, i)->type);
+        loop_only &= std::strncmp(llama_opt_qat_state_param(lctx, i)->name, "recurrent_adapter.", 18) == 0;
+        all_float &= !quantized;
+        all_quantized &= quantized;
+    }
+    gguf_set_val_u32(gctx, "training.dataset.window_stride", std::max(1, loop_only ? config.n_ctx : config.n_ctx / 2));
+    gguf_set_val_str(gctx, "training.qat.momentum_type", all_float ? "f32" : all_quantized ? "q8_0" : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.residual_type", all_float ? "none" : all_quantized ? "q4_0" : "per_tensor");
     gguf_set_val_i64(gctx, "training.qat.state_count", count);
     gguf_set_val_i64(gctx, "training.optimizer.step", llama_opt_step(lctx));
     gguf_set_val_i64(gctx, "training.scheduler.step", schedule_step);
@@ -281,14 +285,16 @@ static bool qat_save_state(
         struct ggml_tensor * residual = llama_opt_qat_state_residual(lctx, i);
         const std::string param_key = "training.qat.param." + std::to_string(i);
         gguf_set_val_str(gctx, param_key.c_str(), param->name);
-        struct ggml_tensor * momentum_meta = ggml_new_tensor(tensor_ctx, GGML_TYPE_Q8_0, GGML_MAX_DIMS, momentum->ne);
-        struct ggml_tensor * residual_meta = ggml_new_tensor(tensor_ctx, GGML_TYPE_Q4_0, GGML_MAX_DIMS, residual->ne);
+        struct ggml_tensor * momentum_meta = ggml_new_tensor(tensor_ctx, momentum->type, GGML_MAX_DIMS, momentum->ne);
         ggml_format_name(momentum_meta, "qat.m.%06ld", (long) i);
-        ggml_format_name(residual_meta, "qat.r.%06ld", (long) i);
         gguf_add_tensor(gctx, momentum_meta);
-        gguf_add_tensor(gctx, residual_meta);
         sources.push_back(momentum);
-        sources.push_back(residual);
+        if (residual) {
+            auto * residual_meta = ggml_new_tensor(tensor_ctx, residual->type, GGML_MAX_DIMS, residual->ne);
+            ggml_format_name(residual_meta, "qat.r.%06ld", (long) i);
+            gguf_add_tensor(gctx, residual_meta);
+            sources.push_back(residual);
+        }
         if (struct ggml_tensor * lr_state = llama_opt_qat_state_lr_scale(lctx, i)) {
             struct ggml_tensor * meta = ggml_new_tensor_1d(tensor_ctx, GGML_TYPE_F32, 2);
             ggml_format_name(meta, "qat.lr.%06ld", (long) i);
@@ -455,7 +461,7 @@ static bool qat_load_state(
             auto * residual = llama_opt_qat_state_residual(lctx, i);
             auto * lr = llama_opt_qat_state_lr_scale(lctx, i);
             ggml_backend_tensor_memset(momentum, 0, 0, ggml_nbytes(momentum));
-            ggml_backend_tensor_memset(residual, 0, 0, ggml_nbytes(residual));
+            if (residual) ggml_backend_tensor_memset(residual, 0, 0, ggml_nbytes(residual));
             if (lr) ggml_backend_tensor_memset(lr, 0, 0, ggml_nbytes(lr));
             LOG_INF("resume: initialized new target %s with zero optimizer state\n", llama_opt_qat_state_param(lctx, i)->name);
             continue;
@@ -471,17 +477,17 @@ static bool qat_load_state(
         snprintf(residual_name, sizeof(residual_name), "qat.r.%06ld", (long) saved_index);
         struct ggml_tensor * momentum_saved = ggml_get_tensor(data_ctx, momentum_name);
         struct ggml_tensor * residual_saved = ggml_get_tensor(data_ctx, residual_name);
-        if (key < 0 || strcmp(gguf_get_val_str(gctx, key), param->name) != 0 || !momentum_saved || !residual_saved ||
-            momentum_saved->type != momentum->type || residual_saved->type != residual->type ||
-            !ggml_are_same_shape(momentum_saved, momentum) || !ggml_are_same_shape(residual_saved, residual) ||
-            ggml_nbytes(momentum_saved) != ggml_nbytes(momentum) || ggml_nbytes(residual_saved) != ggml_nbytes(residual)) {
+        if (key < 0 || strcmp(gguf_get_val_str(gctx, key), param->name) != 0 || !momentum_saved || bool(residual) != bool(residual_saved) ||
+            momentum_saved->type != momentum->type || (residual && residual_saved->type != residual->type) ||
+            !ggml_are_same_shape(momentum_saved, momentum) || (residual && !ggml_are_same_shape(residual_saved, residual)) ||
+            ggml_nbytes(momentum_saved) != ggml_nbytes(momentum) || (residual && ggml_nbytes(residual_saved) != ggml_nbytes(residual))) {
             LOG_ERR("state %ld does not match parameter %s\n", (long) i, param->name);
             gguf_free(gctx);
             ggml_free(data_ctx);
             return false;
         }
         const size_t momentum_bytes = ggml_nbytes(momentum);
-        const size_t residual_bytes = ggml_nbytes(residual);
+        const size_t residual_bytes = residual ? ggml_nbytes(residual) : 0;
         struct ggml_tensor * lr_state = llama_opt_qat_state_lr_scale(lctx, i);
         char lr_name[32];
         snprintf(lr_name, sizeof(lr_name), "qat.lr.%06ld", (long) saved_index);
@@ -496,6 +502,7 @@ static bool qat_load_state(
         struct ggml_tensor * saved[] = { momentum_saved, residual_saved, lr_saved };
         const size_t sizes[] = { momentum_bytes, residual_bytes, 2 * sizeof(float) };
         for (int state = 0; state < (lr_state ? 3 : 2); ++state) {
+            if (!targets[state]) continue;
             const int64_t tensor_id = gguf_find_tensor(gctx, saved[state]->name);
             GGML_ASSERT(tensor_id >= 0);
             const size_t file_offset = gguf_get_data_offset(gctx) + gguf_get_tensor_offset(gctx, tensor_id);
@@ -876,7 +883,7 @@ static void qat_print_memory(struct llama_context * lctx, const struct qat_model
     uint64_t sparse_gradient_bytes = 0;
     for (int64_t i = 0; i < llama_opt_qat_state_count(lctx); ++i) {
         momentum_bytes += ggml_nbytes(llama_opt_qat_state_momentum(lctx, i));
-        residual_bytes += ggml_nbytes(llama_opt_qat_state_residual(lctx, i));
+        if (auto * residual = llama_opt_qat_state_residual(lctx, i)) residual_bytes += ggml_nbytes(residual);
         const auto * lr_scale = llama_opt_qat_state_lr_scale(lctx, i);
         if (lr_scale) lr_scale_bytes += ggml_nbytes(lr_scale);
         struct ggml_tensor * gradient = llama_opt_qat_state_gradient_accumulator(lctx, i);
@@ -907,7 +914,7 @@ static void qat_print_memory(struct llama_context * lctx, const struct qat_model
             device_used_bytes = total_bytes - free_bytes;
         }
     }
-    LOG_INF("memory: base_quantized=%llu momentum_q8_0=%llu residual_q4_0=%llu lr_scale=%llu dense_gradient_q8_0=%llu sparse_gradient_q8_0=%llu nonquantized_model=%llu context=%llu compute_workspace=%llu persistent_qat=%llu device_used=%zu\n",
+    LOG_INF("memory: base_quantized=%llu momentum=%llu residual=%llu lr_scale=%llu dense_gradient_q8_0=%llu sparse_gradient_q8_0=%llu nonquantized_model=%llu context=%llu compute_workspace=%llu persistent_qat=%llu device_used=%zu\n",
         (unsigned long long) model_info.quantized_bytes, (unsigned long long) momentum_bytes,
         (unsigned long long) residual_bytes, (unsigned long long) lr_scale_bytes, (unsigned long long) dense_gradient_bytes,
         (unsigned long long) sparse_gradient_bytes,
@@ -977,8 +984,12 @@ int main(int argc, char ** argv) {
         LOG_ERR("training only supports --optimizer qlion or qlion2\n");
         return 1;
     }
-    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT) {
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && params.qat_lr_scale_unit != 2) {
         params.qat_lr_scale_unit = 32;
+    }
+    if (params.qat_lr_scale_unit == 2 && (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_warmup)) {
+        LOG_ERR("element scaling requires QLion2 with fixed tau (no LR warmup estimation)\n");
+        return 1;
     }
     LOG_INF("optimizer=%s lr_scale_unit=%d tau=%.9g lr_scale_warmup=%d\n",
             ggml_opt_optimizer_name(params.optimizer), params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup);
@@ -1020,18 +1031,22 @@ int main(int argc, char ** argv) {
         LOG_ERR("q2_0 training requires CPU weights; set -ngl 0\n");
         return 1;
     }
-    qat_param_filter_context qat_filter { &weight_types, {}, params.lora_freeze_layers, false };
-    for (const auto & target : string_split(params.qat_targets, ",")) {
-        if (!target.empty()) {
-            qat_filter.targets.push_back(target);
-        }
-    }
+    qat_param_filter_context qat_filter { &weight_types, false, params.lora_freeze_layers, false };
     struct qat_model_info model_info;
     if (!qat_inspect_model(params.model.path, weight_types, model_info, qat_filter)) {
         return 1;
     }
+    if (qat_filter.loop_only) {
+        if (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_warmup) {
+            LOG_ERR("Loop training requires QLion2 with fixed tau\n");
+            return 1;
+        }
+        params.cache_type_k = GGML_TYPE_F16;
+        params.cache_type_v = GGML_TYPE_F16;
+        LOG_INF("targets: auto-detected Loop Adapter; base model frozen; no residual state\n");
+    }
     const uint64_t gradient_estimate = params.n_ubatch < params.n_batch ? model_info.momentum_bytes : 0;
-    LOG_INF("memory_estimate: base_quantized=%llu momentum_q8_0=%llu residual_q4_0=%llu gradient_q8_0=%llu nonquantized_model=%llu persistent_qat=%llu\n",
+    LOG_INF("memory_estimate: base_quantized=%llu momentum=%llu residual=%llu gradient_q8_0=%llu nonquantized_model=%llu persistent_qat=%llu\n",
         (unsigned long long) model_info.quantized_bytes, (unsigned long long) model_info.momentum_bytes,
         (unsigned long long) model_info.residual_bytes, (unsigned long long) gradient_estimate,
         (unsigned long long) model_info.nonquantized_bytes,
@@ -1163,7 +1178,7 @@ int main(int argc, char ** argv) {
                 params.train_on_prompt,
                 llama_vocab_bos(vocab),
                 critical_enabled,
-                &critical_metadata);
+                &critical_metadata, qat_filter.loop_only);
 
     }
     if (!dataset) {
@@ -1238,6 +1253,7 @@ int main(int argc, char ** argv) {
         params.qat_grad_accumulator_cpu,
         (uint32_t) params.grad_accum_steps,
     };
+    if (qat_filter.loop_only) llama_opt_set_weight_streaming(lctx, true);
     llama_opt_init(lctx, model, opt_params);
     llama_opt_set_graph_reuse(lctx, params.qat_static_graph);
     if (params.qat_moe_gradient != "auto") llama_opt_set_moe_fused(lctx, params.qat_moe_gradient != "dense");
@@ -1286,7 +1302,6 @@ int main(int argc, char ** argv) {
     if (!params.qat_resume.empty() && !qat_load_state(lctx, params.qat_resume, params.qat_quant_type, resume, params)) {
         return 1;
     }
-//    const int64_t idata_split = train_split_from_val_fraction(ndata, params.val_split);
     if (idata_split <= 0) {
         LOG_ERR("no training windows after validation split\n");
         return 1;

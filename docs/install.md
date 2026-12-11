@@ -1,3 +1,11 @@
+# Build this fork locally
+
+Run `./install.sh` to build the CUDA binaries and install launchers in `~/.local/bin`. Set `AIKAR_INSTALL_DEST` to use another installation directory.
+
+The installer detects NVLink connections with `nvidia-smi topo -m`. On a detected NVLink system, executable launchers enable CUDA P2P, internal peer AllReduce, and direct small-tensor peer reductions. CUDA checks peer accessibility at runtime and falls back when the selected devices cannot use it. Libraries remain symbolic links, and GPU selection and command arguments are preserved.
+
+Existing `GGML_CUDA_ALLREDUCE`, `GGML_CUDA_AR_PEER`, and `GGML_CUDA_AR_P2P_DIRECT` settings take precedence. `AIKAR_NVLINK=0` disables the launchers' automatic settings; `AIKAR_NVLINK=0 ./install.sh` installs ordinary symbolic links. `AIKAR_NVLINK=1 ./install.sh` forces installation of the peer-enabled launchers when automatic topology discovery is unavailable.
+
 # Install pre-built version of llama.cpp
 
 | Install via | Windows | Mac  | Linux |

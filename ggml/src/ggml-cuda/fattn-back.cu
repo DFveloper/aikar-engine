@@ -530,6 +530,27 @@ static void launch_gemm_fattn_back(ggml_backend_cuda_context & ctx, ggml_tensor 
                     &beta_zero, (void * const *) q_outputs.ptr, CUDA_R_32F, DK,
                     HQ, CUBLAS_COMPUTE_32F, algorithm));
             }
+            // Heads write disjoint K/V gradients; batch them while preserving GQA accumulation order.
+            for (int ih = 0; ih < q_per_kv; ++ih) {
+                const float * beta = ih == 0 ? &beta_zero : &beta_one;
+                if (need_v) {
+                    CUBLAS_CHECK(cublasGemmStridedBatchedEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
+                        DV, M, N, &alpha,
+                        d_data.ptr + (size_t) DV*ih, data_type, DV*HQ, (long long) DV*q_per_kv,
+                        matrix_p.ptr + matrix_count*ih, data_type, M, (long long) matrix_count*q_per_kv,
+                        beta, grad_v + (size_t) DV*key_begin, CUDA_R_32F, DV, (long long) DV*full_M,
+                        HK, CUBLAS_COMPUTE_32F, algorithm));
+                }
+                if (need_k) {
+                    CUBLAS_CHECK(cublasGemmStridedBatchedEx(handle, CUBLAS_OP_N, CUBLAS_OP_T,
+                        DK, M, N, &alpha,
+                        q_data.ptr + (size_t) DK*N*ih, data_type, DK, (long long) DK*N*q_per_kv,
+                        matrix_ds.ptr + matrix_count*ih, data_type, M, (long long) matrix_count*q_per_kv,
+                        beta, grad_k + (size_t) DK*key_begin, CUDA_R_32F, DK, (long long) DK*full_M,
+                        HK, CUBLAS_COMPUTE_32F, algorithm));
+                }
+            }
+            return;
         }
     }
     for (int ib = 0; ib < B; ++ib) {

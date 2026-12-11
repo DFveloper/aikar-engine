@@ -526,7 +526,6 @@ static __device__ __forceinline__ float mxfp4_get(const block_mxfp4 & block, int
 #include <mma.h>
 
 static constexpr int MUL_MAT_ID_BACK_FUSED_M = 128;
-static constexpr int MUL_MAT_ID_BACK_FUSED_N = 32;
 static constexpr int MUL_MAT_ID_BACK_FUSED_K = 64;
 static constexpr int MUL_MAT_ID_BACK_FUSED_WARPS = 8;
 static constexpr int MUL_MAT_ID_BACK_SCALE_WARPS = 4;
@@ -536,22 +535,47 @@ static __device__ __forceinline__ int mul_mat_id_back_scale_exp(float maximum) {
     return maximum > 0.0f && isfinite(maximum) ? max(-126, min(126, 10 - ilogbf(maximum))) : 0;
 }
 
+static __global__ void mul_mat_id_back_weight_scale(
+        const block_q4_0 * weight, const int32_t * counts, int32_t * exponents, int64_t cols, int64_t rows, int64_t n_col_tiles) {
+    constexpr int tile_m = MUL_MAT_ID_BACK_FUSED_M;
+    constexpr int warps = MUL_MAT_ID_BACK_FUSED_WARPS;
+    if (counts[blockIdx.y] == 0) return;
+    const int64_t col_begin = int64_t(blockIdx.x)*tile_m;
+    const int64_t blocks_row = cols/QK4_0;
+    __shared__ float maxima[warps];
+    float maximum = 0.0f;
+    for (int64_t i = threadIdx.x; i < rows*(tile_m/QK4_0); i += warps*WARP_SIZE) {
+        const int64_t row = i/(tile_m/QK4_0);
+        const int block_m = i%(tile_m/QK4_0);
+        if (col_begin + block_m*QK4_0 < cols) {
+            const auto & block = weight[(int64_t(blockIdx.y)*rows + row)*blocks_row + col_begin/QK4_0 + block_m];
+            maximum = fmaxf(maximum, 8.0f*fabsf(__half2float(block.d)));
+        }
+    }
+    maximum = warp_reduce_max(maximum);
+    if (threadIdx.x%WARP_SIZE == 0) maxima[threadIdx.x/WARP_SIZE] = maximum;
+    __syncthreads();
+    if (threadIdx.x < WARP_SIZE) {
+        maximum = warp_reduce_max(threadIdx.x < warps ? maxima[threadIdx.x] : 0.0f);
+        if (threadIdx.x == 0) exponents[int64_t(blockIdx.y)*n_col_tiles + blockIdx.x] = mul_mat_id_back_scale_exp(maximum);
+    }
+}
+
+template<int tile_n>
 static __global__ void mul_mat_id_back_q4_0_fused(
         const block_q4_0 * weight, const float * grad, const int32_t * routes,
         const int32_t * expert_offsets, const int32_t * experts, const int32_t * offsets, const int32_t * exponents,
-        float * dst, int64_t cols, int64_t rows, int64_t n_used,
+        const int32_t * weight_exponents, float * dst, int64_t cols, int64_t rows, int64_t n_used,
         int64_t grad_s0, int64_t grad_s1, int64_t grad_s2) {
 #ifdef VOLTA_MMA_AVAILABLE
     namespace wmma = nvcuda::wmma;
     const int expert = experts[blockIdx.y];
     if (expert < 0) return;
     constexpr int tile_m = MUL_MAT_ID_BACK_FUSED_M;
-    constexpr int tile_n = MUL_MAT_ID_BACK_FUSED_N;
     constexpr int tile_k = MUL_MAT_ID_BACK_FUSED_K;
     constexpr int warps = MUL_MAT_ID_BACK_FUSED_WARPS;
     const int tid = threadIdx.x;
     const int warp = tid/WARP_SIZE;
-    const int lane = tid%WARP_SIZE;
     const int64_t col_begin = int64_t(blockIdx.x)*tile_m;
     const int64_t blocks_row = cols/QK4_0;
     const int begin = offsets[blockIdx.y];
@@ -583,25 +607,9 @@ static __global__ void mul_mat_id_back_q4_0_fused(
         return;
     }
 
-    __shared__ float weight_maximum[warps];
-    float maximum = 0.0f;
-    for (int64_t i = tid; i < rows*(tile_m/QK4_0); i += warps*WARP_SIZE) {
-        const int64_t row = i/(tile_m/QK4_0);
-        const int block_m = i%(tile_m/QK4_0);
-        if (col_begin + block_m*QK4_0 < cols) {
-            const auto & block = weight[(int64_t(expert)*rows + row)*blocks_row + col_begin/QK4_0 + block_m];
-            maximum = fmaxf(maximum, 8.0f*fabsf(__half2float(block.d)));
-        }
-    }
-    maximum = warp_reduce_max(maximum);
-    if (lane == 0) weight_maximum[warp] = maximum;
-    __syncthreads();
-    if (warp == 0) {
-        maximum = warp_reduce_max(lane < warps ? weight_maximum[lane] : 0.0f);
-        if (lane == 0) {
-            weight_exp = mul_mat_id_back_scale_exp(maximum);
-            weight_scale = ldexpf(1.0f, weight_exp);
-        }
+    if (tid == 0) {
+        weight_exp = weight_exponents[int64_t(expert)*gridDim.x + blockIdx.x];
+        weight_scale = ldexpf(1.0f, weight_exp);
     }
     __syncthreads();
 
@@ -1369,18 +1377,23 @@ void ggml_cuda_mul_mat_id_back(
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     static const bool disable_fusion = std::getenv("GGML_CUDA_DISABLE_FUSION") &&
         std::atoi(std::getenv("GGML_CUDA_DISABLE_FUSION"));
-    constexpr int64_t tile_n = MUL_MAT_ID_BACK_FUSED_N;
+    const int64_t tile_n = total_routes/n_expert >= 64 ? 64 : 32;
     const int64_t n_tiles = n_expert + (total_routes + tile_n - 1)/tile_n;
     if (!disable_fusion && weight->type == GGML_TYPE_Q4_0 && n_tokens >= 128 && n_expert >= 16 &&
             ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_VOLTA && n_tiles <= 65535) {
         ggml_cuda_pool_alloc<int32_t> experts(ctx.pool(), n_tiles);
         ggml_cuda_pool_alloc<int32_t> offsets(ctx.pool(), n_tiles);
         ggml_cuda_pool_alloc<int32_t> exponents(ctx.pool(), total_routes);
+        const int64_t n_col_tiles = (cols + MUL_MAT_ID_BACK_FUSED_M - 1)/MUL_MAT_ID_BACK_FUSED_M;
+        ggml_cuda_pool_alloc<int32_t> weight_exponents(ctx.pool(), n_col_tiles*n_expert);
         CUDA_CHECK(cudaMemsetAsync(cursor.ptr, 0, n_expert*sizeof(int32_t), stream));
         mul_mat_id_back_count_scale<<<(total_routes + MUL_MAT_ID_BACK_SCALE_WARPS - 1)/MUL_MAT_ID_BACK_SCALE_WARPS, MUL_MAT_ID_BACK_SCALE_WARPS*WARP_SIZE, 0, stream>>>(
                 static_cast<const float *>(grad->data), static_cast<const int32_t *>(ids->data),
                 cursor.ptr, exponents.ptr, rows, n_expert, n_used, total_routes,
                 grad_s0, grad_s1, grad_s2, ids_s0, ids_s1);
+        CUDA_CHECK(cudaGetLastError());
+        mul_mat_id_back_weight_scale<<<dim3(n_col_tiles, n_expert), MUL_MAT_ID_BACK_FUSED_WARPS*WARP_SIZE, 0, stream>>>(
+                static_cast<const block_q4_0 *>(weight->data), cursor.ptr, weight_exponents.ptr, cols, rows, n_col_tiles);
         CUDA_CHECK(cudaGetLastError());
         mul_mat_id_back_prefix_tiles<<<1, 1, 0, stream>>>(
                 cursor.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr, n_expert, n_tiles, tile_n);
@@ -1389,10 +1402,17 @@ void ggml_cuda_mul_mat_id_back(
                 static_cast<const int32_t *>(ids->data), expert_offsets.ptr, routes.ptr, nullptr,
                 total_routes, n_used, ids_s0, ids_s1);
         CUDA_CHECK(cudaGetLastError());
-        mul_mat_id_back_q4_0_fused<<<dim3((cols + MUL_MAT_ID_BACK_FUSED_M - 1)/MUL_MAT_ID_BACK_FUSED_M, n_tiles), MUL_MAT_ID_BACK_FUSED_WARPS*WARP_SIZE, 0, stream>>>(
+        if (tile_n == 64) {
+            mul_mat_id_back_q4_0_fused<64><<<dim3((cols + MUL_MAT_ID_BACK_FUSED_M - 1)/MUL_MAT_ID_BACK_FUSED_M, n_tiles), MUL_MAT_ID_BACK_FUSED_WARPS*WARP_SIZE, 0, stream>>>(
                 static_cast<const block_q4_0 *>(weight->data), static_cast<const float *>(grad->data),
-                routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr, exponents.ptr,
+                routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr, exponents.ptr, weight_exponents.ptr,
                 static_cast<float *>(dst->data), cols, rows, n_used, grad_s0, grad_s1, grad_s2);
+        } else {
+            mul_mat_id_back_q4_0_fused<32><<<dim3((cols + MUL_MAT_ID_BACK_FUSED_M - 1)/MUL_MAT_ID_BACK_FUSED_M, n_tiles), MUL_MAT_ID_BACK_FUSED_WARPS*WARP_SIZE, 0, stream>>>(
+                static_cast<const block_q4_0 *>(weight->data), static_cast<const float *>(grad->data),
+                routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr, exponents.ptr, weight_exponents.ptr,
+                static_cast<float *>(dst->data), cols, rows, n_used, grad_s0, grad_s1, grad_s2);
+        }
         CUDA_CHECK(cudaGetLastError());
         return;
     }
