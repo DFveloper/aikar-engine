@@ -388,6 +388,9 @@ llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
 llama_build_and_test(test-backend-meta-worker.cpp LABEL "main behavior backend" LINK ggml Threads::Threads)
 set_tests_properties(test-backend-meta-worker PROPERTIES SKIP_RETURN_CODE 77)
 
+# the internal ops of the MoE expert cache, on the devices that have them
+llama_build_and_test(test-moe-cache-ops.cpp LINK ggml)
+
 llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)
