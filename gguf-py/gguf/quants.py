@@ -950,12 +950,8 @@ class MXFP8_E4M3(__Quant, qtype=GGMLQuantizationType.MXFP8_E4M3):
 
         with np.errstate(over="ignore", invalid="ignore"):
             scale = np.ldexp(np.float32(1.0), e.astype(np.int32) - 127)
-<<<<<<< HEAD
-            return (scale[..., None] * values).reshape(-1, cls.block_size).astype(np.float32, copy=False)
-=======
             scale[e == 0xFF] = np.nan
-            return (scale * values).astype(np.float32, copy=False)
->>>>>>> bbd50a7b4 (E8M0 NaN correction)
+            return (scale[..., None] * values).reshape(-1, cls.block_size).astype(np.float32, copy=False)
 
 
 class IQ2_XXS(__Quant, qtype=GGMLQuantizationType.IQ2_XXS):

@@ -432,40 +432,38 @@ static int test_f8_e4m3(bool verbose) {
     return num_failed;
 }
 
-<<<<<<< HEAD
-=======
 static int test_mxfp8_e4m3(bool verbose) {
     const auto * traits = ggml_get_type_traits(GGML_TYPE_MXFP8_E4M3);
     const auto * traits_cpu = ggml_get_type_traits_cpu(GGML_TYPE_MXFP8_E4M3);
     int num_failed = 0;
 
-    const bool traits_failed = traits->blck_size != 32 || traits->type_size != 33 || !traits->is_quantized;
+    const bool traits_failed = traits->blck_size != 256 || traits->type_size != 264 || !traits->is_quantized;
     num_failed += traits_failed;
     if (verbose || traits_failed) {
         printf("mxfp8_e4m3 type traits:             %s\n", RESULT_STR[traits_failed]);
     }
 
-    // Verify exact [e | qs[32]] block layout and decode across exponents and signed E4M3 codes.
+    // Each block stores 256 E4M3 values followed by eight E8M0 scales.
     const uint8_t test_exps[] = {0, 120, 127, 130, 254};
     const int n_blocks = (int) (sizeof(test_exps) / sizeof(test_exps[0]));
-    std::vector<uint8_t> raw(n_blocks * 33);
-    std::vector<float> decoded(n_blocks * 32);
+    std::vector<uint8_t> raw(n_blocks * 264);
+    std::vector<float> decoded(n_blocks * 256);
     for (int b = 0; b < n_blocks; ++b) {
-        raw[b * 33] = test_exps[b];
-        for (int j = 0; j < 32; ++j) {
+        std::fill_n(raw.data() + b * 264 + 256, 8, test_exps[b]);
+        for (int j = 0; j < 256; ++j) {
             const uint8_t mag = (uint8_t) ((b * 19 + j * 3) % 127);
             const uint8_t sign = (j & 1) ? 0x80 : 0x00;
-            raw[b * 33 + 1 + j] = sign | mag;
+            raw[b * 264 + j] = sign | mag;
         }
     }
     traits->to_float(raw.data(), decoded.data(), decoded.size());
     for (int b = 0; b < n_blocks; ++b) {
         const float scale = std::ldexp(1.0f, (int) test_exps[b] - 127);
-        for (int j = 0; j < 32; ++j) {
-            const uint8_t code = raw[b * 33 + 1 + j];
+        for (int j = 0; j < 256; ++j) {
+            const uint8_t code = raw[b * 264 + j];
             const float val = std::copysign(F8_E4M3_VALUES[code & 0x7F], (code & 0x80) ? -1.0f : 1.0f);
             const float expected = val * scale;
-            const float actual = decoded[b * 32 + j];
+            const float actual = decoded[b * 256 + j];
             const bool bad = actual != expected || (expected == 0.0f && std::signbit(actual) != std::signbit(expected));
             if (bad) {
                 num_failed++;
@@ -479,9 +477,9 @@ static int test_mxfp8_e4m3(bool verbose) {
     // Validation must accept valid rows and reject E8M0/E4M3 NaN encodings.
     num_failed += !ggml_validate_row_data(GGML_TYPE_MXFP8_E4M3, raw.data(), raw.size());
     for (const std::pair<size_t, uint8_t> bad_byte : {
-        std::pair<size_t, uint8_t>{0, 0xFF},
-        std::pair<size_t, uint8_t>{1, 0x7F},
-        std::pair<size_t, uint8_t>{33 + 17, 0xFF},
+        std::pair<size_t, uint8_t>{256, 0xFF},
+        std::pair<size_t, uint8_t>{0, 0x7F},
+        std::pair<size_t, uint8_t>{264 + 17, 0xFF},
     }) {
         std::vector<uint8_t> invalid = raw;
         invalid[bad_byte.first] = bad_byte.second;
@@ -494,24 +492,22 @@ static int test_mxfp8_e4m3(bool verbose) {
     }
 
     // A NaN scale overrides every E4M3 code, including signed zeros.
-    raw[0] = 0xFF;
-    for (int first = 0; first < 256; first += 32) {
-        for (int j = 0; j < 32; ++j) {
-            raw[1 + j] = (uint8_t) (first + j);
-        }
-        traits->to_float(raw.data(), decoded.data(), 32);
-        for (int j = 0; j < 32; ++j) {
-            if (!std::isnan(decoded[j])) {
-                num_failed++;
-                if (verbose) {
-                    printf("mxfp8_e4m3 NaN scale with code 0x%02x: got=%a\n", first + j, decoded[j]);
-                }
+    std::fill_n(raw.data() + 256, 8, 0xFF);
+    for (int j = 0; j < 256; ++j) {
+        raw[j] = (uint8_t) j;
+    }
+    traits->to_float(raw.data(), decoded.data(), 256);
+    for (int j = 0; j < 256; ++j) {
+        if (!std::isnan(decoded[j])) {
+            num_failed++;
+            if (verbose) {
+                printf("mxfp8_e4m3 NaN scale with code 0x%02x: got=%a\n", j, decoded[j]);
             }
         }
     }
 
-    // Test quantize, dequantize, and unaligned vec_dot across non-256 and 256-aligned widths.
-    for (int n : {32, 64, 96, 128, 224, 256, 288, 512, 640}) {
+    // Test quantize, dequantize, and unaligned vec_dot across block-aligned widths.
+    for (int n : {256, 512, 768, 1024}) {
         std::vector<float> a(n);
         std::vector<float> b(n);
         generate_data(0.25f, n, a.data());
@@ -537,7 +533,6 @@ static int test_mxfp8_e4m3(bool verbose) {
     return num_failed;
 }
 
->>>>>>> bbd50a7b4 (E8M0 NaN correction)
 static int test_vec_dot_q(bool verbose) {
     int num_failed = 0;
 
@@ -947,6 +942,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_q8_0_signed_extrema(verbose);
     num_failed += test_q8_kv_row(verbose);
     num_failed += test_f8_e4m3(verbose);
+    num_failed += test_mxfp8_e4m3(verbose);
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_vec_dot_q8_0_nrc2_cancel(verbose);
     num_failed += test_nvfp4_rows(verbose);
