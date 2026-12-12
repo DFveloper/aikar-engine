@@ -1288,11 +1288,13 @@ struct llama_moe_cache::impl {
                     bindings[l.experts[ip]] = { il, (int32_t) ip, cached, bound };
                 }
                 l.slot_map = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
+                l.slot_map->flags |= GGML_TENSOR_FLAG_HOST;
                 ggml_format_name(l.slot_map, "moe_cache.slot_map-%d", il);
                 layer_of[l.slot_map] = { il, false };
                 buf_host_size += GGML_PAD(ggml_nbytes(l.slot_map), alignment_host);
                 if (n_zero > 0) {
                     l.slot_map_cpu = ggml_new_tensor_2d(ctx_host.get(), GGML_TYPE_I32, 1, g.ref[0]->ne[2]);
+                    l.slot_map_cpu->flags |= GGML_TENSOR_FLAG_HOST;
                     ggml_format_name(l.slot_map_cpu, "moe_cache.slot_map_cpu-%d", il);
                     layer_of[l.slot_map_cpu] = { il, true };
                     buf_host_size += GGML_PAD(ggml_nbytes(l.slot_map_cpu), alignment_host);
@@ -2166,7 +2168,7 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
 
     ids = ggml_reshape_1d(ctx0, ids, ggml_nelements(ids));
 
-    // the slot map is a host weight, so the scheduler starts a new split here and copies it with the copy callback
+    // the host flag starts a new split even when weight streaming groups host weights
     // the callback reads the selected experts, uploads the missing ones and updates the slot map
     ggml_tensor * slots = ggml_get_rows(ctx0, slot_map, ids); // [1, n_expert_used*n_tokens]
     if (!ggml_backend_supports_op(pimpl->backend(il), slots)) {
