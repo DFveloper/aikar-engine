@@ -3,6 +3,7 @@
 #include "mmid.cuh"
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cstdlib>
 #include <cstring>
@@ -65,7 +66,7 @@ __device__ __forceinline__ weight_fragment load_weight(const uint32_t * src, int
     const uint8_t scale = uint8_t(*reinterpret_cast<const uint32_t *>(block.d) >> (sub*8));
     result.scale = scale == 0x7f ? 0 : scale & 127;
     const auto * qs = reinterpret_cast<const uint32_t *>(block.qs + sub*8);
-    if ((k & 64) == 0 && (reinterpret_cast<uintptr_t>(qs) & 7) == 0) {
+    if ((reinterpret_cast<uintptr_t>(qs) & 7) == 0) {
         const uint2 words = *reinterpret_cast<const uint2 *>(qs);
         result.words[0] = words.x;
         result.words[1] = words.y;
@@ -220,19 +221,24 @@ __global__ void row_abs_max_kernel(const T * __restrict__ src, float * __restric
     }
 }
 
+// The MMA fragment represents E2M1 * E4M3 / 128.
+__device__ __forceinline__ float activation_gain(float amax, float input_scale) {
+    if (!isfinite(amax)) {
+        return __int_as_float(0x7fffffff);
+    }
+    if (input_scale > 0.0f && input_scale <= FLT_MAX/128.0f) {
+        return input_scale*128.0f;
+    }
+    return amax == 0.0f ? 1.0f : fmaxf(FLT_MIN, amax*(128.0f/(6.0f*448.0f)));
+}
+
 __device__ __forceinline__ int fast_scale_code(float mx) {
-    if (mx == 0.0f) {
-        return 0;
-    }
-    const float t = mx*(128.0f/6.0f);
-    int code = t < 0x1p-6f ? __float2int_ru(t*512.0f) : int((__float_as_uint(t) + 0x000fffffu) >> 20) - 960;
-    code = max(0, min(126, code));
-    if (code > 0 && 12.0f*scale_embed(uint8_t(code - 1)) >= mx) {
-        --code;
-    } else if (code < 126 && 12.0f*scale_embed(uint8_t(code)) < mx) {
-        ++code;
-    }
-    return code;
+    const float t = fminf(mx*(128.0f/6.0f), 448.0f);
+    const int lower = t < 0x1p-6f ? __float2int_rd(t*512.0f) : int(__float_as_uint(t) >> 20) - 960;
+    // The rounded product can cross a representable scale but cannot cross both it and a midpoint.
+    const int upper = min(lower + 1, 126);
+    const float midpoint = 6.0f*(scale_embed(uint8_t(lower)) + scale_embed(uint8_t(upper)));
+    return mx > midpoint || (mx == midpoint && (lower & 1)) ? upper : lower;
 }
 
 __device__ __forceinline__ unsigned quant_code(float v, float s) {
@@ -240,17 +246,36 @@ __device__ __forceinline__ unsigned quant_code(float v, float s) {
         return 0;
     }
     const float x = fabsf(v);
-    const unsigned q = unsigned(x >= s*0.25f) + unsigned(x >= s*0.75f) + unsigned(x >= s*1.25f) +
-                       unsigned(x >= s*1.75f) + unsigned(x >= s*2.5f) + unsigned(x >= s*3.5f) + unsigned(x >= s*5.0f);
+    const unsigned q = unsigned(x > s*0.25f) + unsigned(x >= s*0.75f) + unsigned(x > s*1.25f) +
+                       unsigned(x >= s*1.75f) + unsigned(x > s*2.5f) + unsigned(x >= s*3.5f) + unsigned(x > s*5.0f);
     return q | (v < 0.0f ? 8 : 0);
 }
+
+struct activation_scales {
+    const float * values = nullptr;
+    const int32_t * experts = nullptr;
+    const int32_t * slots = nullptr;
+    int used = 0;
+    int stride = 0;
+
+    __device__ float get(int row) const {
+        if (!values) {
+            return 0.0f;
+        }
+        if (!experts) {
+            return values[0];
+        }
+        const int slot = slots[row];
+        return values[experts[(slot / used)*stride + slot % used]];
+    }
+};
 
 // Groups stay together for the 8-lane block reduction. Stage the transposed result
 // so global stores cover full rows instead of one word per row.
 template<typename T, int TILE_M, int TILE_KB>
 __global__ void quantize_activation(const T * __restrict__ src, const float * __restrict__ partial, int chunks,
                                     uint32_t * __restrict__ packed, uint8_t * __restrict__ scales,
-                                    float * __restrict__ row_scale, int m, int k) {
+                                    float * __restrict__ row_scale, int m, int k, activation_scales input_scales) {
     static_assert(TILE_M*TILE_KB*8 == 256);
     __shared__ float gain_sh[TILE_M];
     __shared__ uint32_t words_sh[2*TILE_KB][TILE_M];
@@ -282,7 +307,7 @@ __global__ void quantize_activation(const T * __restrict__ src, const float * __
             mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, d));
         }
         if (lane == 0) {
-            const float g = isfinite(mx) ? fmaxf(1.0f, mx*0.0625f) : __int_as_float(0x7fffffff);
+            const float g = activation_gain(mx, row < m ? input_scales.get(row) : 0.0f);
             gain_sh[warp] = g;
             if (blockIdx.x == 0 && row < m) {
                 row_scale[row] = g;
@@ -352,7 +377,7 @@ __global__ void quantize_activation(const T * __restrict__ src, const float * __
 template<typename T>
 __global__ void quantize_activation_fused(const T * __restrict__ src, uint32_t * __restrict__ packed,
                                          uint8_t * __restrict__ scales, float * __restrict__ row_scale,
-                                         int m, int k) {
+                                         int m, int k, activation_scales input_scales) {
     constexpr int vec = activation_vec_width<T>();
     __shared__ float gain_sh;
     __shared__ float warp_max[8];
@@ -394,7 +419,7 @@ __global__ void quantize_activation_fused(const T * __restrict__ src, uint32_t *
             row_max = fmaxf(row_max, warp_max[i]);
             row_finite &= warp_finite[i];
         }
-        gain_sh = row_finite ? fmaxf(1.0f, row_max*0.0625f) : __int_as_float(0x7fffffff);
+        gain_sh = row_finite ? activation_gain(row_max, input_scales.get(row)) : __int_as_float(0x7fffffff);
         if (blockIdx.y == 0) {
             row_scale[row] = gain_sh;
         }
@@ -489,7 +514,7 @@ __global__ void row_abs_max_gather_kernel(const T * __restrict__ src, const int3
 template<typename T>
 __global__ void quantize_activation_fused_gather(const T * __restrict__ src, const int32_t * __restrict__ row_map,
                                                  uint32_t * __restrict__ packed, uint8_t * __restrict__ scales,
-                                                 float * __restrict__ row_scale, int m, int k) {
+                                                 float * __restrict__ row_scale, int m, int k, activation_scales input_scales) {
     constexpr int vec = activation_vec_width<T>();
     __shared__ float gain_sh;
     __shared__ float warp_max[8];
@@ -532,7 +557,7 @@ __global__ void quantize_activation_fused_gather(const T * __restrict__ src, con
             row_max = fmaxf(row_max, warp_max[i]);
             row_finite &= warp_finite[i];
         }
-        gain_sh = row_finite ? fmaxf(1.0f, row_max*0.0625f) : __int_as_float(0x7fffffff);
+        gain_sh = row_finite ? activation_gain(row_max, source_row >= 0 ? input_scales.get(row) : 0.0f) : __int_as_float(0x7fffffff);
         if (blockIdx.y == 0) {
             row_scale[row] = gain_sh;
         }
@@ -575,7 +600,7 @@ template<typename T, int TILE_M, int TILE_KB>
 __global__ void quantize_activation_gather(const T * __restrict__ src, const int32_t * __restrict__ row_map,
                                            const float * __restrict__ partial, int chunks,
                                            uint32_t * __restrict__ packed, uint8_t * __restrict__ scales,
-                                           float * __restrict__ row_scale, int m, int k) {
+                                           float * __restrict__ row_scale, int m, int k, activation_scales input_scales) {
     static_assert(TILE_M*TILE_KB*8 == 256);
     __shared__ float gain_sh[TILE_M];
     __shared__ uint32_t words_sh[2*TILE_KB][TILE_M];
@@ -607,7 +632,7 @@ __global__ void quantize_activation_gather(const T * __restrict__ src, const int
             mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, d));
         }
         if (lane == 0) {
-            const float g = isfinite(mx) ? fmaxf(1.0f, mx*0.0625f) : __int_as_float(0x7fffffff);
+            const float g = activation_gain(mx, row < m && row_map[row] >= 0 ? input_scales.get(row) : 0.0f);
             gain_sh[warp] = g;
             if (blockIdx.x == 0 && row < m) {
                 row_scale[row] = g;
@@ -1328,6 +1353,11 @@ bool ggml_cuda_volta_nvfp4_supported(const ggml_tensor * dst, int cc) {
             return false;
         }
     }
+    const auto * input_scale = ggml_get_src_scale(dst, 1);
+    if (input_scale && (input_scale->type != GGML_TYPE_F32 || !ggml_is_contiguous(input_scale) ||
+            (!ggml_is_scalar(input_scale) && (!mul_mat_id || ggml_nelements(input_scale) != w->ne[2])))) {
+        return false;
+    }
     // Bound all index products, launch dimensions and workspace sizes before narrowing.
     const int64_t k = w->ne[0], n = w->ne[1], m = a->ne[1];
     const int64_t rows = mul_mat_id ? ids->ne[0]*ids->ne[1] : m;
@@ -1370,84 +1400,94 @@ void ggml_cuda_volta_nvfp4_row_max(const void * src, ggml_type type, float * row
 
 template<typename T, int TILE_M, int TILE_KB>
 static void launch_quantize_activation(const void * src, const float * row_max, int chunks, void * packed, float * row_scale,
-                                       int m, int k, cudaStream_t stream) {
+                                       int m, int k, activation_scales input_scales, cudaStream_t stream) {
     auto * scales = (uint8_t *) packed + size_t(m)*(k/2);
     const int kblocks = k/16;
     const dim3 grid((kblocks + TILE_KB - 1)/TILE_KB, (m + TILE_M - 1)/TILE_M);
     quantize_activation<T, TILE_M, TILE_KB><<<grid, 256, 0, stream>>>(
-        (const T *) src, row_max, chunks, (uint32_t *) packed, scales, row_scale, m, k);
+        (const T *) src, row_max, chunks, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
 }
 
-void ggml_cuda_volta_nvfp4_pack(const void * src, ggml_type type, const float * row_max, int chunks,
-                               void * packed, float * row_scale, int m, int k, cudaStream_t stream) {
+static void pack_activation(const void * src, ggml_type type, const float * row_max, int chunks,
+                               void * packed, float * row_scale, int m, int k, activation_scales input_scales, cudaStream_t stream) {
     if (type == GGML_TYPE_F32) {
         if (m <= 1) {
-            launch_quantize_activation<float, 1, 32>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<float, 1, 32>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         } else if (m <= 2) {
-            launch_quantize_activation<float, 2, 16>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<float, 2, 16>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         } else if (m <= 4) {
-            launch_quantize_activation<float, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<float, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         } else {
-            launch_quantize_activation<float, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<float, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         }
     } else {
         GGML_ASSERT(type == GGML_TYPE_F16);
         if (m <= 1) {
-            launch_quantize_activation<half, 1, 32>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<half, 1, 32>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         } else if (m <= 2) {
-            launch_quantize_activation<half, 2, 16>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<half, 2, 16>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         } else if (m <= 4) {
-            launch_quantize_activation<half, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<half, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         } else {
-            launch_quantize_activation<half, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation<half, 4, 8>(src, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
         }
     }
     CUDA_CHECK(cudaGetLastError());
 }
 
-void ggml_cuda_volta_nvfp4_quantize(const void * src, ggml_type type, void * packed, float * row_scale,
-                                   float * row_max, int m, int k, cudaStream_t stream) {
+static void quantize_activation_cuda(const void * src, ggml_type type, void * packed, float * row_scale,
+                                   float * row_max, int m, int k, activation_scales input_scales, cudaStream_t stream) {
     if (m <= 8 && k <= 16384) {
         auto * scales = (uint8_t *) packed + size_t(m)*(k/2);
         if (type == GGML_TYPE_F32) {
             quantize_activation_fused<float><<<dim3(m, (k + 511)/512), 256, 0, stream>>>(
-                (const float *) src, (uint32_t *) packed, scales, row_scale, m, k);
+                (const float *) src, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
         } else {
             GGML_ASSERT(type == GGML_TYPE_F16);
             quantize_activation_fused<half><<<dim3(m, (k + 511)/512), 256, 0, stream>>>(
-                (const half *) src, (uint32_t *) packed, scales, row_scale, m, k);
+                (const half *) src, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
         }
         CUDA_CHECK(cudaGetLastError());
         return;
     }
     const int chunks = ggml_cuda_volta_nvfp4_quant_chunks(type, m, k);
     ggml_cuda_volta_nvfp4_row_max(src, type, row_max, m, k, stream);
-    ggml_cuda_volta_nvfp4_pack(src, type, row_max, chunks, packed, row_scale, m, k, stream);
+    pack_activation(src, type, row_max, chunks, packed, row_scale, m, k, input_scales, stream);
+}
+
+void ggml_cuda_volta_nvfp4_pack(const void * src, ggml_type type, const float * row_max, int chunks,
+                               void * packed, float * row_scale, int m, int k, cudaStream_t stream) {
+    pack_activation(src, type, row_max, chunks, packed, row_scale, m, k, {}, stream);
+}
+
+void ggml_cuda_volta_nvfp4_quantize(const void * src, ggml_type type, void * packed, float * row_scale,
+                                   float * row_max, int m, int k, cudaStream_t stream) {
+    quantize_activation_cuda(src, type, packed, row_scale, row_max, m, k, {}, stream);
 }
 
 template<typename T, int TILE_M, int TILE_KB>
 static void launch_quantize_activation_gather(const void * src, const int32_t * row_map, const float * row_max,
                                               int chunks, void * packed, float * row_scale, int m, int k,
-                                              cudaStream_t stream) {
+                                              activation_scales input_scales, cudaStream_t stream) {
     auto * scales = (uint8_t *) packed + size_t(m)*(k/2);
     const int kblocks = k/16;
     const dim3 grid((kblocks + TILE_KB - 1)/TILE_KB, (m + TILE_M - 1)/TILE_M);
     quantize_activation_gather<T, TILE_M, TILE_KB><<<grid, 256, 0, stream>>>(
-        (const T *) src, row_map, row_max, chunks, (uint32_t *) packed, scales, row_scale, m, k);
+        (const T *) src, row_map, row_max, chunks, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
 }
 
 static void quantize_activation_gather_cuda(const void * src, ggml_type type, const int32_t * row_map,
                                             void * packed, float * row_scale, float * row_max, int m, int k,
-                                            cudaStream_t stream) {
+                                            activation_scales input_scales, cudaStream_t stream) {
     if (m <= 8 && k <= 16384) {
         auto * scales = (uint8_t *) packed + size_t(m)*(k/2);
         if (type == GGML_TYPE_F32) {
             quantize_activation_fused_gather<float><<<dim3(m, (k + 511)/512), 256, 0, stream>>>(
-                (const float *) src, row_map, (uint32_t *) packed, scales, row_scale, m, k);
+                (const float *) src, row_map, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
         } else {
             GGML_ASSERT(type == GGML_TYPE_F16);
             quantize_activation_fused_gather<half><<<dim3(m, (k + 511)/512), 256, 0, stream>>>(
-                (const half *) src, row_map, (uint32_t *) packed, scales, row_scale, m, k);
+                (const half *) src, row_map, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
         }
         CUDA_CHECK(cudaGetLastError());
         return;
@@ -1464,19 +1504,19 @@ static void quantize_activation_gather_cuda(const void * src, ggml_type type, co
     }
     if (type == GGML_TYPE_F32) {
         if (m <= 1) {
-            launch_quantize_activation_gather<float, 1, 32>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation_gather<float, 1, 32>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, input_scales, stream);
         } else if (m <= 2) {
-            launch_quantize_activation_gather<float, 2, 16>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation_gather<float, 2, 16>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, input_scales, stream);
         } else {
-            launch_quantize_activation_gather<float, 4, 8>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation_gather<float, 4, 8>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, input_scales, stream);
         }
     } else {
         if (m <= 1) {
-            launch_quantize_activation_gather<half, 1, 32>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation_gather<half, 1, 32>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, input_scales, stream);
         } else if (m <= 2) {
-            launch_quantize_activation_gather<half, 2, 16>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation_gather<half, 2, 16>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, input_scales, stream);
         } else {
-            launch_quantize_activation_gather<half, 4, 8>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, stream);
+            launch_quantize_activation_gather<half, 4, 8>(src, row_map, row_max, plan.chunks, packed, row_scale, m, k, input_scales, stream);
         }
     }
     CUDA_CHECK(cudaGetLastError());
@@ -1614,7 +1654,9 @@ void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_t
     if (splits > 1) {
         partial.alloc(size_t(m)*n*splits);
     }
-    ggml_cuda_volta_nvfp4_quantize(a->data, a->type, aq.get(), scales.get(), row_max.get(), m, k, ctx.stream());
+    const auto * input_scale = ggml_get_src_scale(dst, 1);
+    quantize_activation_cuda(a->data, a->type, aq.get(), scales.get(), row_max.get(), m, k,
+        {input_scale ? static_cast<const float *>(input_scale->data) : nullptr}, ctx.stream());
     const ggml_tensor * scale = ggml_get_src_scale(dst, 0);
     ggml_cuda_volta_nvfp4_gemm(aq.get(), weights, scales.get(), scale ? (const float *) scale->data : nullptr,
                              (float *) dst->data, partial.get(), m, n, k, splits, ctx.stream());
@@ -1651,17 +1693,22 @@ void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggm
     ggml_cuda_pool_alloc<uint8_t> aq(ctx.pool(), packed_bytes);
     ggml_cuda_pool_alloc<float> scales(ctx.pool(), rows);
     ggml_cuda_pool_alloc<float> row_max(ctx.pool(), ggml_cuda_volta_nvfp4_quant_workspace(a->type, rows, k));
-    if (a->ne[1] == 1 && used > 1) {
+    const auto * input_scale = ggml_get_src_scale(dst, 1);
+    activation_scales input_scales{input_scale ? static_cast<const float *>(input_scale->data) : nullptr};
+    if (input_scale && !ggml_is_scalar(input_scale)) {
+        input_scales = {input_scales.values, static_cast<const int32_t *>(ids->data), ids_dst.get(), used, si1};
+    }
+    if (a->ne[1] == 1 && used > 1 && !input_scales.experts) {
         const size_t token_packed_bytes = size_t(tokens)*(k/16)*9;
         ggml_cuda_pool_alloc<uint8_t> token_q(ctx.pool(), token_packed_bytes);
         ggml_cuda_pool_alloc<float> token_scales(ctx.pool(), tokens);
         ggml_cuda_pool_alloc<float> token_row_max(ctx.pool(), ggml_cuda_volta_nvfp4_quant_workspace(a->type, tokens, k));
-        ggml_cuda_volta_nvfp4_quantize(a->data, a->type, token_q.get(), token_scales.get(), token_row_max.get(), tokens, k, stream);
+        quantize_activation_cuda(a->data, a->type, token_q.get(), token_scales.get(), token_row_max.get(), tokens, k, input_scales, stream);
         auto * token_q_scales = token_q.get() + size_t(tokens)*(k/2);
         scatter_activation_tokens_cuda(token_q.get(), token_q_scales, token_scales.get(), ids_src1.get(), aq.get(), scales.get(),
                                       rows, tokens, k, stream);
     } else {
-        quantize_activation_gather_cuda(a->data, a->type, ids_src1.get(), aq.get(), scales.get(), row_max.get(), rows, k, stream);
+        quantize_activation_gather_cuda(a->data, a->type, ids_src1.get(), aq.get(), scales.get(), row_max.get(), rows, k, input_scales, stream);
     }
 
     const ggml_tensor * scale = ggml_get_src_scale(dst, 0);

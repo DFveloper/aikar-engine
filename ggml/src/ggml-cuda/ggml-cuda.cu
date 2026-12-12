@@ -2,6 +2,11 @@
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
 
+#if __has_include(<nvtx3/nvToolsExt.h>)
+#include <nvtx3/nvToolsExt.h>
+#define GGML_CUDA_EXPERT_AUDIT_NVTX
+#endif
+
 #include "ggml-cuda/allreduce.cuh"
 #include "ggml-cuda/common.cuh"
 #include "ggml-cuda/graph.cuh"
@@ -33,6 +38,7 @@
 #include "ggml-cuda/fattn-back.cuh"
 #include "ggml-cuda/fp8.cuh"
 #include "ggml-cuda/volta-nvfp4.cuh"
+#include "ggml-cuda/volta-q4-g16.cuh"
 #include "ggml-cuda/fusion.cuh"
 #include "ggml-cuda/moe-weighted-reduction.cuh"
 #include "ggml-cuda/snake.cuh"
@@ -2757,6 +2763,62 @@ static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_t
     return ggml_cuda_mmq_fusion_is_efficient(x_up->type, ggml_prec_get_src(up, 1), x_up->ne[1], ncols, nchannels, device);
 }
 
+class ggml_cuda_expert_audit {
+    bool active;
+public:
+    explicit ggml_cuda_expert_audit(const ggml_tensor * node) {
+        static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_EXPERT_AUDIT");
+        active = enabled && node->op == GGML_OP_MUL_MAT_ID;
+        if (!active) {
+            return;
+        }
+        char label[2*GGML_MAX_NAME + 32];
+        snprintf(label, sizeof(label), "expert:%s:%s", node->name, node->src[0]->name);
+#ifdef GGML_CUDA_EXPERT_AUDIT_NVTX
+        nvtxRangePushA(label);
+#endif
+        GGML_LOG_INFO("EXPERT_AUDIT\t%s\t%s\toffset=%d\tq4_supported=%d\n", node->name, node->src[0]->name,
+            ggml_get_op_params_i32(node, GGML_MUL_MAT_ID_EXPERT_OFFSET),
+            ggml_cuda_volta_q4_g16_supported(node, GGML_CUDA_CC_VOLTA));
+        for (int i = -1; i < GGML_MAX_SRC; ++i) {
+            const auto * t = i < 0 ? node : node->src[i];
+            if (t) {
+                GGML_LOG_INFO("EXPERT_TENSOR\t%d\t%s\t%s\t%lld,%lld,%lld,%lld\t%zu,%zu,%zu,%zu\talign=%zu\tcontiguous=%d\tflags=%d\n",
+                    i, t->name, ggml_type_name(t->type), (long long)t->ne[0], (long long)t->ne[1],
+                    (long long)t->ne[2], (long long)t->ne[3], t->nb[0], t->nb[1], t->nb[2], t->nb[3],
+                    uintptr_t(t->data) % 256, ggml_is_contiguous(t), t->flags);
+            }
+        }
+    }
+    ~ggml_cuda_expert_audit() {
+#ifdef GGML_CUDA_EXPERT_AUDIT_NVTX
+        if (active) {
+            nvtxRangePop();
+        }
+#endif
+    }
+};
+
+static bool ggml_cuda_can_use_volta_q4_g16(const ggml_backend_cuda_context & ctx, const ggml_tensor * dst) {
+#if !defined(GGML_USE_VMM)
+    GGML_UNUSED(ctx);
+    GGML_UNUSED(dst);
+    return false;
+#else
+    const auto & device = ggml_cuda_info().devices[ctx.device];
+    if (!ggml_cuda_volta_q4_g16_supported(dst, device.cc) || ggml_cuda_high_precision() ||
+            !device.vmm || ggml_cuda_pool_debug_enabled()) {
+        return false;
+    }
+    const auto local_buft = ggml_backend_cuda_buffer_type(ctx.device);
+    return dst->buffer && dst->buffer->buft == local_buft &&
+        dst->src[0]->buffer && dst->src[0]->buffer->buft == local_buft &&
+        dst->src[1]->buffer && dst->src[1]->buffer->buft == local_buft &&
+        (!dst->src[2] || (dst->src[2]->buffer && dst->src[2]->buffer->buft == local_buft)) &&
+        (!dst->src[3] || (dst->src[3]->buffer && dst->src[3]->buffer->buft == local_buft));
+#endif
+}
+
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
@@ -2772,6 +2834,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     if (const void * weights = ggml_cuda_volta_nvfp4_weights_get(dst, ctx.device)) {
         ggml_cuda_mul_mat_volta_nvfp4(ctx, dst, weights);
         return ggml_get_src_scale(dst, 0) != nullptr;
+    }
+
+    if (ggml_cuda_can_use_volta_q4_g16(ctx, dst)) {
+        ggml_cuda_mul_mat_volta_q4_g16(ctx, dst);
+        return false;
     }
 
     // mmvq and mmq can fold the weight scale (src[2]) into their epilogue for NVFP4 per-tensor scales, few-row mmq for F8_E4M3
@@ -2902,6 +2969,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     if (const void * weights = ggml_cuda_volta_nvfp4_weights_get(dst, ctx.device)) {
         ggml_cuda_mul_mat_id_volta_nvfp4(ctx, dst, weights);
         return ggml_get_src_scale(dst, 0) != nullptr;
+    }
+
+    if (ggml_cuda_can_use_volta_q4_g16(ctx, dst)) {
+        ggml_cuda_mul_mat_volta_q4_g16(ctx, dst);
+        return false;
     }
 
     if (!ggml_cuda_high_precision() && ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) {
@@ -5000,7 +5072,7 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 }
 
 // try and fuse nodes and return the number of nodes to skip
-static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i, bool allow_q4_g16_pair) {
 
     if (ggml_cuda_fusion_disabled()) {
         return 0;
@@ -5009,6 +5081,20 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
     static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
 
     ggml_tensor * node = cgraph->nodes[i];
+    if (ggml_cuda_can_use_volta_q4_g16(*cuda_ctx, node)) {
+        if (allow_q4_g16_pair && !node->src[3] && i + 1 < cgraph->n_nodes) {
+            ggml_tensor * next = cgraph->nodes[i + 1];
+            const int outputs[] = { i, i + 1 };
+            if ((next->flags & GGML_TENSOR_FLAG_COMPUTE) && !next->src[3] && next->src[1] == node->src[1] && next->src[2] == node->src[2] &&
+                    ggml_cuda_can_use_volta_q4_g16(*cuda_ctx, next) &&
+                    !ggml_cuda_internal_async_reads(*cuda_ctx, next) &&
+                    ggml_cuda_check_fusion_memory_ranges(cgraph, i, 2, outputs, 2)) {
+                ggml_cuda_mul_mat_volta_q4_g16(*cuda_ctx, node, next);
+                return 1;
+            }
+        }
+        return 0;
+    }
     if (std::getenv("AIKAR_DEBUG_FUSE") && node->op == GGML_OP_MUL_MAT_ID) {
         const bool volta = ggml_cuda_volta_nvfp4_weights_get(node, cuda_ctx->device) != nullptr;
         const bool mmvq = ggml_cuda_fork_should_fuse_mul_mat_vec_q(node);
@@ -6356,7 +6442,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     continue;
                 }
 
-                int nodes_to_skip = ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i);
+                const ggml_cuda_expert_audit expert_audit(node);
+                int nodes_to_skip = ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, !is_concurrent_event_active);
 
                 // only the first node of a fused group can join
                 for (int j = i + 1; j <= i + nodes_to_skip; ++j) {

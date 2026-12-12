@@ -44,7 +44,7 @@ struct quant_reference {
     std::vector<float> values;
 };
 
-static quant_reference quant_ref(const std::vector<float> & input, int m, int k) {
+static quant_reference quant_ref(const std::vector<float> & input, int m, int k, float input_scale = 0.0f, bool legacy = false) {
     quant_reference ref{std::vector<uint8_t>(size_t(m)*(k/16)*9), std::vector<float>(m), std::vector<float>(input.size())};
     for (int row = 0; row < m; ++row) {
         float amax = 0.0f;
@@ -54,7 +54,9 @@ static quant_reference quant_ref(const std::vector<float> & input, int m, int k)
             amax = std::fmax(amax, std::fabs(v));
             finite &= std::isfinite(v);
         }
-        const float g = finite ? std::fmax(1.0f, amax/16.0f) : std::numeric_limits<float>::quiet_NaN();
+        const float dynamic_gain = amax == 0.0f ? 1.0f : std::fmax(std::numeric_limits<float>::min(), float(amax*(128.0f/(6.0f*448.0f))));
+        const float g = !finite ? std::numeric_limits<float>::quiet_NaN() :
+            legacy ? std::fmax(1.0f, amax/16.0f) : input_scale > 0.0f ? input_scale*128.0f : dynamic_gain;
         ref.scales[row] = g;
         for (int kb = 0; kb < k/16; ++kb) {
             float block[16], mx = 0.0f;
@@ -63,18 +65,27 @@ static quant_reference quant_ref(const std::vector<float> & input, int m, int k)
                 mx = std::fmax(mx, std::fabs(block[j]));
             }
             int code = 0;
-            while (code < 126 && scale_ref(code)*(6.0f/128.0f) < mx) {
-                ++code;
+            double error = std::numeric_limits<double>::infinity();
+            const double target = std::fmin(448.0, double(mx)*128.0/6.0);
+            for (int candidate = 0; candidate <= 126; ++candidate) {
+                if (legacy && candidate < 126 && scale_ref(candidate) < target) {
+                    continue;
+                }
+                const double distance = std::abs(target - scale_ref(candidate));
+                if (distance < error || (!legacy && distance == error && candidate % 2 == 0)) {
+                    code = candidate;
+                    error = distance;
+                }
             }
             const float s = scale_ref(code)/128.0f;
             ref.packed[size_t(m)*(k/2) + size_t(kb)*m + row] = uint8_t(code);
             unsigned q[16];
             for (int j = 0; j < 16; ++j) {
                 unsigned best = 0;
-                float err = std::fabs(block[j]);
+                double err = std::abs(double(block[j]));
                 for (unsigned c = 1; c < 8 && s > 0.0f; ++c) {
-                    const float d = std::fabs(std::fabs(block[j]) - levels[c]*s);
-                    if (d <= err) {
+                    const double d = std::abs(std::abs(double(block[j])) - double(levels[c])*s);
+                    if (d < err || (d == err && (legacy || c % 2 == 0))) {
                         err = d;
                         best = c;
                     }
@@ -153,6 +164,55 @@ static void check_quant(cudaStream_t stream) {
     CUDA_CHECK(cudaStreamSynchronize(stream));
     assert(actual == half_ref.packed);
     printf("F32/F16 quantizer: packed bytes, zero/outlier/non-finite rows and row scales PASS\n");
+}
+
+static void report_activation_error() {
+    constexpr int m = 128, k = 2816;
+    std::vector<float> x(m*k);
+    for (size_t i = 0; i < x.size(); ++i) {
+        x[i] = std::sin(float(i)*0.013f)*(i/k % 5 == 2 ? 64.0f : 1.0f);
+    }
+    for (bool legacy : {true, false}) {
+        const auto ref = quant_ref(x, m, k, 0.0f, legacy);
+        double error = 0.0, norm = 0.0;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const double diff = double(ref.values[i]) - x[i];
+            error += diff*diff;
+            norm += double(x[i])*x[i];
+        }
+        printf("Activation %s RMSE %.8f relative L2 %.8f\n", legacy ? "Ceil" : "RNE",
+               std::sqrt(error/x.size()), std::sqrt(error/norm));
+    }
+}
+
+static void check_rne_midpoints(cudaStream_t stream) {
+    constexpr int m = 1, k = 2048;
+    std::vector<float> x(k);
+    // The last block sets the dynamic gain to 1. Exercise all E4M3 midpoints.
+    x.back() = 21.0f;
+    for (int code = 0; code < 126; ++code) {
+        const float midpoint = (scale_ref(code) + scale_ref(code + 1))*(3.0f/128.0f);
+        x[16*code] = midpoint;
+        for (int q = 0; q < 7; ++q) {
+            const float boundary = (levels[q] + levels[q + 1])*(0.5f/128.0f)*scale_ref(code + (code % 2));
+            x[16*code + 1 + q] = boundary;
+            x[16*code + 8 + q] = -boundary;
+        }
+    }
+    const auto ref = quant_ref(x, m, k);
+    device_array<float> input(k), gain(m);
+    device_array<float> workspace(ggml_cuda_volta_nvfp4_quant_workspace(GGML_TYPE_F32, m, k));
+    device_array<uint8_t> packed(ref.packed.size());
+    CUDA_CHECK(cudaMemcpyAsync(input.data, x.data(), k*sizeof(float), cudaMemcpyHostToDevice, stream));
+    ggml_cuda_volta_nvfp4_quantize(input.data, GGML_TYPE_F32, packed.data, gain.data, workspace.data, m, k, stream);
+    std::vector<uint8_t> actual(ref.packed.size());
+    CUDA_CHECK(cudaMemcpyAsync(actual.data(), packed.data, actual.size(), cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    assert(actual == ref.packed);
+    for (int code = 0; code < 126; ++code) {
+        assert(actual[k/2 + code] == code + (code % 2));
+    }
+    printf("E4M3 midpoints and signed E2M1 ties PASS\n");
 }
 
 static void check_quant_shape(int m, int k, ggml_type type, cudaStream_t stream, int offset = 0) {
@@ -564,9 +624,10 @@ static void check_backend() {
     ggml_context * ctx = ggml_init(params);
     ggml_tensor * weights = ggml_new_tensor_2d(cw, GGML_TYPE_NVFP4, k, n);
     ggml_tensor * global = ggml_new_tensor_1d(cw, GGML_TYPE_F32, 1);
+    ggml_tensor * calibration = ggml_new_tensor_1d(cw, GGML_TYPE_F32, 1);
     ggml_tensor * input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, m);
     ggml_set_name(weights, "volta_test_weights");
-    ggml_tensor * out = ggml_mul_mat_ext(ctx, weights, input, global, nullptr);
+    ggml_tensor * out = ggml_mul_mat_ext(ctx, weights, input, global, calibration);
     ggml_prec_set_src(out, GGML_PREC_Q4, 1);
     ggml_cgraph * graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, out);
@@ -591,12 +652,14 @@ static void check_backend() {
             ggml_backend_tensor_memset(weights, 0, 0, raw.size());
             std::fill(raw.begin(), raw.end(), 0);
         }
+        const float input_scale = std::ldexp(1.0f, -10 + run % 3);
+        ggml_backend_tensor_set(calibration, &input_scale, 0, sizeof(input_scale));
         ggml_get_type_traits(GGML_TYPE_NVFP4)->to_float(raw.data(), w.data(), n*k);
         ggml_backend_tensor_set(input, x.data(), 0, x.size()*sizeof(float));
         assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
         ggml_backend_synchronize(backend);
         ggml_backend_tensor_get(out, c.data(), 0, c.size()*sizeof(float));
-        const auto ref = quant_ref(x, m, k);
+        const auto ref = quant_ref(x, m, k, input_scale);
         check_result(c, ref.values, w, m, n, k, scale);
         std::vector<uint8_t> readback(raw.size());
         ggml_backend_tensor_get(weights, readback.data(), 0, raw.size());
@@ -619,6 +682,7 @@ struct mmid_case {
     bool broadcast;
     bool skew;
     bool skip;
+    bool calibrated = false;
 };
 
 static std::vector<int32_t> make_mmid_ids(const mmid_case & tc) {
@@ -661,7 +725,8 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
     ggml_tensor * scale = ggml_new_tensor_1d(cw, GGML_TYPE_F32, tc.experts);
     ggml_tensor * input = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, tc.k, tc.broadcast ? 1 : tc.used, tc.tokens);
     ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, tc.used, tc.tokens);
-    ggml_tensor * out = ggml_mul_mat_id_ext(ctx, weights, input, ids, scale, nullptr);
+    ggml_tensor * input_scale = tc.calibrated ? ggml_new_tensor_1d(cw, GGML_TYPE_F32, tc.experts) : nullptr;
+    ggml_tensor * out = ggml_mul_mat_id_ext(ctx, weights, input, ids, scale, input_scale);
     if (custom) {
         ggml_prec_set_src(out, GGML_PREC_Q4, 1);
     }
@@ -684,6 +749,13 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
     std::vector<float> scales(tc.experts);
     for (int e = 0; e < tc.experts; ++e) {
         scales[e] = 0.25f + 0.125f*(e % 5);
+    }
+    std::vector<float> input_scales(tc.experts);
+    if (input_scale) {
+        for (int e = 0; e < tc.experts; ++e) {
+            input_scales[e] = std::ldexp(1.0f, -11 + e % 5);
+        }
+        ggml_backend_tensor_set(input_scale, input_scales.data(), 0, input_scales.size()*sizeof(float));
     }
     if (bench) {
         ggml_backend_tensor_memset(weights, 0, 0, ggml_nbytes(weights));
@@ -731,6 +803,12 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
                 }
                 const int arow = tc.broadcast ? t : s + tc.used*t;
                 const float * av = (custom ? aref.values.data() : x.data()) + size_t(arow)*tc.k;
+                quant_reference reference;
+                if (input_scale) {
+                    auto start = x.begin() + size_t(arow)*tc.k;
+                    reference = quant_ref(std::vector<float>(start, start + tc.k), 1, tc.k, input_scales[expert]);
+                    av = reference.values.data();
+                }
                 const float * ew = w.data() + size_t(expert)*tc.n*tc.k;
                 for (int col = 0; col < tc.n; ++col) {
                     double sum = 0.0;
@@ -786,12 +864,12 @@ static void check_mmid() {
     assert(ggml_cuda_volta_nvfp4_mmid_tile(1032, 8) == 192);
     const mmid_case cases[] = {
         {  8, 2,    5, 37, 192, false, false, false},
-        {  8, 2,    1, 67, 192, true,  false, false},
+        {  8, 2,    1, 67, 192, true,  false, false, true},
         {  8, 1,    1, 37, 192, true,  false, true },
         { 16, 4,   17, 32, 192, false, true,  true },
         {  8, 2,   64, 37, 192, false, false, false},
         {128, 8,   64, 37, 192, true,  true,  false},
-        { 32, 8,   64, 64, 256, true,  true,  false},
+        { 32, 8,   64, 64, 256, true,  true,  false, true},
         { 16, 4,  129, 64, 256, false, false, false},
         {  8, 2,  512, 64, 192, true,  false, false},
         {  8, 2, 1024, 64, 192, false, false, false},
@@ -840,6 +918,8 @@ int main(int argc, char ** argv) {
     if (!std::getenv("VOLTA_BENCH_ONLY")) {
         check_scale_decode(stream);
         check_quant(stream);
+    check_rne_midpoints(stream);
+    report_activation_error();
         check_quant_shapes(stream);
         check_extreme_scales(stream);
         check_backend();
