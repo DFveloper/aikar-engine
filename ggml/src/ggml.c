@@ -7039,13 +7039,21 @@ struct ggml_tensor * ggml_opt_step_sgd(
     return result;
 }
 
+static bool ggml_is_qlion_state_type_momentum(enum ggml_type type) {
+    return type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL;
+}
+
+static bool ggml_is_qlion_state_type_residual(enum ggml_type type) {
+    return type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_F32;
+}
+
 struct ggml_tensor * ggml_qlion_qat_stats(
         struct ggml_context * ctx,
         struct ggml_tensor * momentum,
         struct ggml_tensor * state,
         struct ggml_tensor * params,
         bool compact) {
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && ggml_is_contiguous(momentum));
+    GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_contiguous(momentum));
     GGML_ASSERT(state->type == GGML_TYPE_F32 && ggml_nelements(state) == 2 && ggml_is_contiguous(state));
     GGML_ASSERT(params->type == GGML_TYPE_F32 && ggml_nelements(params) == 8 && ggml_is_contiguous(params));
     struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, compact ? 9 : 9 + ggml_nelements(momentum) / 32);
@@ -7243,8 +7251,8 @@ struct ggml_tensor * ggml_opt_step_qlion_qat(
     GGML_ASSERT(grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(ggml_are_same_shape(weight, grad));
     const bool floating = weight->type == GGML_TYPE_F16 || weight->type == GGML_TYPE_F32;
-    GGML_ASSERT(momentum->type == (floating ? GGML_TYPE_F32 : GGML_TYPE_Q8_0));
-    GGML_ASSERT(floating ? residual == NULL : residual && (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32));
+    GGML_ASSERT(floating ? momentum->type == GGML_TYPE_F32 : ggml_is_qlion_state_type_momentum(momentum->type));
+    GGML_ASSERT(floating ? residual == NULL : residual && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(momentum));
     GGML_ASSERT(!residual || ggml_is_contiguous(residual));
     GGML_ASSERT(ggml_nelements(momentum) == ggml_nelements(weight));
@@ -7287,7 +7295,7 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_id(
 
     GGML_ASSERT(ids->ne[0] == n_exp_used);
     GGML_ASSERT(ids->ne[1] == n_tokens);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
     GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
 
@@ -7317,7 +7325,7 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_rows(
     GGML_ASSERT(weight->ne[0] == grad->ne[0]);
     GGML_ASSERT(ggml_nelements(ids) == ggml_nrows(grad));
     GGML_ASSERT(weight->ne[2] == 1 && weight->ne[3] == 1);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
     GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
@@ -7350,7 +7358,7 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_sparse_rows(
     GGML_ASSERT(weight->ne[0] == grad->ne[0]);
     GGML_ASSERT(ggml_nelements(ids) == ggml_nrows(grad));
     GGML_ASSERT(weight->ne[2] == 1 && weight->ne[3] == 1);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
     GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
@@ -7384,7 +7392,7 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_experts(
     GGML_ASSERT(grad->type == GGML_TYPE_Q8_0 && grad->ne[0] == width && ggml_is_contiguous(grad));
     GGML_ASSERT(ids->type == GGML_TYPE_I32 && ggml_nelements(ids) == ggml_nrows(grad) && ggml_is_contiguous(ids));
     GGML_ASSERT(count->type == GGML_TYPE_I32 && ggml_nelements(count) == 1 && ggml_is_contiguous(count));
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
     GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
@@ -7424,8 +7432,8 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_tied(
     GGML_ASSERT(sparse_grad->type == GGML_TYPE_F32);
     GGML_ASSERT(sparse_ids->type == GGML_TYPE_I32);
 
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0);
-    GGML_ASSERT(residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type));
+    GGML_ASSERT(ggml_is_qlion_state_type_residual(residual->type));
 
     GGML_ASSERT(
         params->type == GGML_TYPE_F32 &&

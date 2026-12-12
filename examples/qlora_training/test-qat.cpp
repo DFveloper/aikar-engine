@@ -680,6 +680,142 @@ static void test_adaptive_backend_step(ggml_backend_dev_t device, bool fast = fa
     }
 }
 
+static void check_state_decodes(const char * what, const std::vector<uint8_t> & bytes, enum ggml_type type,
+        int64_t ne, const std::vector<float> & expected) {
+    std::vector<float> decoded(ne);
+    ggml_get_type_traits(type)->to_float(bytes.data(), decoded.data(), ne);
+    for (int64_t ib = 0; ib < ne / 32; ++ib) {
+        float maximum = 0;
+        for (int j = 0; j < 32; ++j) {
+            maximum = std::max(maximum, std::abs(expected[ib * 32 + j]));
+        }
+        for (int j = 0; j < 32; ++j) {
+            const float value = decoded[ib * 32 + j];
+            check(std::isfinite(value) && std::abs(value - expected[ib * 32 + j]) <= 0.15f * maximum + 1e-4f, what);
+        }
+    }
+}
+
+static void test_adaptive_iq4_states(ggml_backend_dev_t device) {
+    const int64_t ne = 544;
+    const int64_t nb = ne / 32;
+    const float lr = 0.5f;
+    const float beta = 0.85f;
+    const float wd = 0.01f;
+    const float tau = 0.1f;
+    for (const ggml_type mt : { GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL }) {
+        for (const ggml_type rt : { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL }) {
+            for (const int unit : { -32, -1, -2, 32 }) {
+                const bool fused = unit < 0;
+                qat_tensor_state before = make_state(QAT_WEIGHT_Q4_0, ne);
+                std::vector<float> mv(ne);
+                for (int64_t i = 0; i < ne; ++i) {
+                    mv[i] = ((i / 32) % 4 == 3 ? -1.0f : 1.0f) * (float) ((i % 13) * (i / 97 + 1));
+                }
+                std::vector<float> rv(ne);
+                for (int64_t i = 0; i < ne; ++i) {
+                    rv[i] = 0.25f * std::sin((float) i);
+                }
+                std::vector<uint8_t> m0(ggml_row_size(mt, ne));
+                std::vector<uint8_t> r0(ggml_row_size(rt, ne));
+                ggml_get_type_traits(mt)->from_float_ref(mv.data(), m0.data(), ne);
+                ggml_get_type_traits(rt)->from_float_ref(rv.data(), r0.data(), ne);
+                std::vector<float> gmv(ne), grv(ne);
+                ggml_get_type_traits(mt)->to_float(m0.data(), gmv.data(), ne);
+                ggml_get_type_traits(rt)->to_float(r0.data(), grv.data(), ne);
+                std::vector<float> wv(ne);
+                ggml_get_type_traits(GGML_TYPE_Q4_0)->to_float(before.weight.data(), wv.data(), ne);
+                std::vector<float> gradient(ne, 0.5f);
+                gradient[0] = NAN;
+                gradient[1] = INFINITY;
+                gradient[2] = -INFINITY;
+                ggml_backend_t backend = ggml_backend_dev_init(device, nullptr);
+                check(backend != nullptr, "iq4 state backend init failed");
+                ggml_init_params ip = { 16 * ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true };
+                ggml_context * ctx = ggml_init(ip);
+                ggml_tensor * w = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, ne);
+                ggml_set_param(w);
+                ggml_tensor * g = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne);
+                ggml_tensor * m = ggml_new_tensor_1d(ctx, mt, ne);
+                ggml_tensor * r = ggml_new_tensor_1d(ctx, rt, ne);
+                ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
+                ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+                ggml_tensor * stats = fused ? p : ggml_qlion_qat_stats(ctx, m, state, p, false);
+                ggml_tensor * step = ggml_opt_step_qlion_qat(ctx, w, g, m, r, stats);
+                check(ggml_backend_supports_op(backend, step), "iq4 state step unsupported");
+                ggml_cgraph * graph = ggml_new_graph_custom(ctx, 16, false);
+                ggml_build_forward_expand(graph, step);
+                ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+                check(buffer != nullptr, "iq4 state allocation failed");
+                ggml_backend_buffer_clear(buffer, 0);
+                const float pars[] = { lr, beta, wd, 0.0f, 0.0f, (float) unit, tau, 0.0f };
+                ggml_backend_tensor_set(w, before.weight.data(), 0, before.weight.size());
+                ggml_backend_tensor_set(m, m0.data(), 0, m0.size());
+                ggml_backend_tensor_set(r, r0.data(), 0, r0.size());
+                ggml_backend_tensor_set(g, gradient.data(), 0, gradient.size() * sizeof(float));
+                ggml_backend_tensor_set(p, pars, 0, sizeof(pars));
+                check(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "iq4 state step failed");
+                std::vector<float> alpha(ne, lr);
+                if (unit == -32 || unit == 32) {
+                    for (int64_t ib = 0; ib < nb; ++ib) {
+                        float sum = 0;
+                        for (int j = 0; j < 32; ++j) {
+                            sum += gmv[ib * 32 + j] * gmv[ib * 32 + j];
+                        }
+                        const float rms = std::sqrt(sum / 32);
+                        const float scale = rms > 0 ? lr / (1.0f + tau / rms) : 0.0f;
+                        for (int j = 0; j < 32; ++j) {
+                            alpha[ib * 32 + j] = scale;
+                        }
+                    }
+                } else if (unit == -1) {
+                    for (int64_t i = 0; i < ne; ++i) {
+                        const float a = std::abs(gmv[i]);
+                        alpha[i] = a > 0 ? lr * a / (a + tau) : 0.0f;
+                    }
+                }
+                std::vector<float> want_m(ne), want_w(ne);
+                for (int64_t i = 0; i < ne; ++i) {
+                    const float gv = std::isfinite(gradient[i]) ? gradient[i] : 0.0f;
+                    float mn = beta * gmv[i] + (1.0f - beta) * gv;
+                    if (!std::isfinite(mn)) {
+                        mn = 0.0f;
+                    }
+                    mn = std::max(-128.0f * 65504.0f, std::min(128.0f * 65504.0f, mn));
+                    want_m[i] = mn;
+                    if (unit == -2) {
+                        const float a = std::abs(mn);
+                        alpha[i] = a > 0 ? lr * a / (a + tau) : 0.0f;
+                    }
+                    const float direction = mn > 0.0f ? 1.0f : (mn < 0.0f ? -1.0f : 0.0f);
+                    want_w[i] = wv[i] + grv[i] - alpha[i] * (direction + wd * wv[i]);
+                }
+                std::vector<uint8_t> actual_m(m0.size()), actual_r(r0.size()), actual_w(before.weight.size());
+                ggml_backend_tensor_get(m, actual_m.data(), 0, actual_m.size());
+                ggml_backend_tensor_get(r, actual_r.data(), 0, actual_r.size());
+                ggml_backend_tensor_get(w, actual_w.data(), 0, actual_w.size());
+                check_state_decodes("iq4 state momentum exceeds quantization error", actual_m, mt, ne, want_m);
+                check_state_decodes("iq4 state weight exceeds quantization error", actual_w, GGML_TYPE_Q4_0, ne, want_w);
+                // The stored residual must equal target minus the requantized weight.
+                std::vector<float> wd_(ne), want_r(ne);
+                ggml_get_type_traits(GGML_TYPE_Q4_0)->to_float(actual_w.data(), wd_.data(), ne);
+                for (int64_t i = 0; i < ne; ++i) {
+                    want_r[i] = want_w[i] - wd_[i];
+                }
+                check_state_decodes("iq4 state residual exceeds quantization error", actual_r, rt, ne, want_r);
+                if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU && mt == GGML_TYPE_Q8_0) {
+                    std::vector<uint8_t> expect_m(m0.size());
+                    ggml_get_type_traits(mt)->from_float_ref(want_m.data(), expect_m.data(), ne);
+                    check(actual_m == expect_m, "CPU Q8_0 momentum bytes changed under iq4 state test");
+                }
+                ggml_backend_buffer_free(buffer);
+                ggml_free(ctx);
+                ggml_backend_free(backend);
+            }
+        }
+    }
+}
+
 static void test_adaptive_update_variants(ggml_backend_dev_t device, bool fused = false) {
     for (int variant = 0; variant < 6; ++variant) {
         const int64_t ne = variant == 2 ? 512 : 256;
@@ -1452,7 +1588,8 @@ static void test_native_sparse_rows_accumulation(
     const float weight_difference = max_logical_difference(weight_type, reference.weight, nonaccumulated.weight);
     const float momentum_difference = max_logical_difference(GGML_TYPE_Q8_0, reference.momentum, nonaccumulated.momentum);
     const float residual_difference = max_logical_difference(GGML_TYPE_Q4_0, reference.residual, nonaccumulated.residual);
-    const char * format_name = format == QAT_WEIGHT_MXFP4 ? "mxfp4" : format == QAT_WEIGHT_Q4_0 ? "q4_0" : "q8_0";
+    const char * format_name = format == QAT_WEIGHT_MXFP4 ? "mxfp4" : format == QAT_WEIGHT_Q4_0 ? "q4_0" :
+        format == QAT_WEIGHT_Q2_0 ? "q2_0" : "q8_0";
     printf("QLion sparse effective-batch comparison %s: weight=%g momentum=%g residual=%g\n",
         format_name, weight_difference, momentum_difference, residual_difference);
     check(weight_difference <= (format == QAT_WEIGHT_Q8_0 ? 6.0e-3f : 0.0f) &&
@@ -2459,6 +2596,19 @@ static void test_fused_moe_accumulation(ggml_backend_dev_t device, bool broadcas
 
 int main() {
     ggml_backend_load_all();
+    if (const char * filter = getenv("QAT_TEST_IQ4_ONLY")) {
+        int tested = 0;
+        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+            ggml_backend_dev_t device = ggml_backend_dev_get(i);
+            if (strstr(ggml_backend_dev_name(device), filter)) {
+                test_adaptive_iq4_states(device);
+                ++tested;
+            }
+        }
+        check(tested > 0, "no backend matched QAT_TEST_IQ4_ONLY");
+        printf("QAT iq4 state tests passed on %d backend(s)\n", tested);
+        return 0;
+    }
     if (const char * filter = getenv("QAT_TEST_ADAPTIVE_ONLY")) {
         int tested = 0;
         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
@@ -2480,6 +2630,7 @@ int main() {
         test_adaptive_statistics(device, true);
                 test_adaptive_backend_step(device);
                 test_adaptive_backend_step(device, true);
+                test_adaptive_iq4_states(device);
                 test_adaptive_update_variants(device);
         test_adaptive_update_variants(device, true);
                 ++tested;
@@ -2527,9 +2678,11 @@ int main() {
     test_batched_router_backward(cpu_device, true, true, GGML_TYPE_F16);
     test_native_backend_step(QAT_WEIGHT_MXFP4, cpu_device, true);
     test_native_backend_step(QAT_WEIGHT_Q4_0, cpu_device, true);
+    test_native_backend_step(QAT_WEIGHT_Q2_0, cpu_device, true);
     test_native_backend_step(QAT_WEIGHT_Q8_0, cpu_device, true);
     test_native_microbatch_step(QAT_WEIGHT_MXFP4, cpu_device, true);
     test_native_microbatch_step(QAT_WEIGHT_Q4_0, cpu_device, true);
+    test_native_microbatch_step(QAT_WEIGHT_Q2_0, cpu_device, true);
     test_native_microbatch_step(QAT_WEIGHT_Q8_0, cpu_device, true);
     for (bool broadcast : { false, true }) {
         for (int64_t cols : { 32, 96, 704 }) test_fused_moe_accumulation(cpu_device, broadcast, cols);
@@ -2568,9 +2721,11 @@ int main() {
     test_native_routed_update(QAT_WEIGHT_Q8_0, cpu_device, true);
     test_native_rows_update(QAT_WEIGHT_MXFP4, cpu_device, true);
     test_native_rows_update(QAT_WEIGHT_Q4_0, cpu_device, true);
+    test_native_rows_update(QAT_WEIGHT_Q2_0, cpu_device, true);
     test_native_rows_update(QAT_WEIGHT_Q8_0, cpu_device, true);
     test_native_sparse_rows_accumulation(QAT_WEIGHT_MXFP4, cpu_device, true);
     test_native_sparse_rows_accumulation(QAT_WEIGHT_Q4_0, cpu_device, true);
+    test_native_sparse_rows_accumulation(QAT_WEIGHT_Q2_0, cpu_device, true);
     test_native_sparse_rows_accumulation(QAT_WEIGHT_Q8_0, cpu_device, true);
     const char * backend_filter = getenv("QAT_TEST_BACKEND");
     for (size_t i = 0; backend_filter && i < ggml_backend_dev_count(); ++i) {
@@ -2598,9 +2753,12 @@ int main() {
         test_batched_router_backward(device, false, true);
         test_native_backend_step(QAT_WEIGHT_MXFP4, device, false);
         test_native_backend_step(QAT_WEIGHT_Q4_0, device, false);
+        test_native_backend_step(QAT_WEIGHT_Q2_0, device, false);
         test_native_backend_step(QAT_WEIGHT_Q8_0, device, false);
+        test_qlion2_q2_groups(device);
         test_native_microbatch_step(QAT_WEIGHT_MXFP4, device, false);
         test_native_microbatch_step(QAT_WEIGHT_Q4_0, device, false);
+        test_native_microbatch_step(QAT_WEIGHT_Q2_0, device, false);
         test_native_microbatch_step(QAT_WEIGHT_Q8_0, device, false);
         test_native_moe_dx(QAT_WEIGHT_MXFP4, device, false);
         test_native_moe_dx(QAT_WEIGHT_Q4_0, device, false);
@@ -2614,9 +2772,11 @@ int main() {
         }
         test_native_rows_update(QAT_WEIGHT_MXFP4, device, false);
         test_native_rows_update(QAT_WEIGHT_Q4_0, device, false);
+        test_native_rows_update(QAT_WEIGHT_Q2_0, device, false);
         test_native_rows_update(QAT_WEIGHT_Q8_0, device, false);
         test_native_sparse_rows_accumulation(QAT_WEIGHT_MXFP4, device, false);
         test_native_sparse_rows_accumulation(QAT_WEIGHT_Q4_0, device, false);
+        test_native_sparse_rows_accumulation(QAT_WEIGHT_Q2_0, device, false);
         test_native_sparse_rows_accumulation(QAT_WEIGHT_Q8_0, device, false);
         test_qlion_lazy_gradient_state(QAT_WEIGHT_MXFP4, device);
         test_qlion_lazy_gradient_state(QAT_WEIGHT_Q4_0, device);

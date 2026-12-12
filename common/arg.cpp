@@ -5509,21 +5509,21 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
-        {"--qat-momentum"}, "q8_0",
-        "native QAT momentum format; only q8_0 is supported",
+        {"--qat-momentum"}, "q8_0|iq4_nl",
+        "native QAT momentum format (default: q8_0; iq4_nl halves momentum state memory)",
         [](common_params & params, const std::string & value) {
-            if (value != "q8_0") {
-                throw std::invalid_argument("--qat-momentum only supports q8_0");
+            if (value != "q8_0" && value != "iq4_nl") {
+                throw std::invalid_argument("--qat-momentum only supports q8_0 or iq4_nl");
             }
             params.qat_momentum = value;
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
-        {"--qat-residual"}, "q4_0",
-        "native QAT error-feedback format; only q4_0 is supported",
+        {"--qat-residual"}, "q4_0|iq4_nl|q8_0",
+        "native QAT error-feedback format (default: q4_0)",
         [](common_params & params, const std::string & value) {
-            if (value != "q4_0") {
-                throw std::invalid_argument("--qat-residual only supports q4_0");
+            if (value != "q4_0" && value != "iq4_nl" && value != "q8_0") {
+                throw std::invalid_argument("--qat-residual only supports q4_0, iq4_nl or q8_0");
             }
             params.qat_residual = value;
         }
@@ -5547,13 +5547,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
-        {"--qat-lr-scale"}, "off|layer|256|32|element",
-        "gradient-adaptive QLion LR scaling unit (default: off; QLion2 defaults to 32)",
+        {"--qat-lr-scale"}, "off|layer|256|32|element|element-current",
+        "gradient-adaptive QLion LR scaling unit (default: off; QLion2 defaults to 32; element-current scales by the updated momentum magnitude)",
         [](common_params & params, const std::string & value) {
-            if (value != "off" && value != "layer" && value != "256" && value != "32" && value != "element") {
+            if (value != "off" && value != "layer" && value != "256" && value != "32" && value != "element" && value != "element-current") {
                 throw std::invalid_argument("unsupported --qat-lr-scale");
             }
-            params.qat_lr_scale_unit = value == "off" ? 0 : value == "layer" ? 1 : value == "element" ? 2 : std::stoi(value);
+            params.qat_lr_scale_unit = value == "off" ? 0 : value == "layer" ? 1 : value == "element" ? 2 : value == "element-current" ? 3 : std::stoi(value);
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(

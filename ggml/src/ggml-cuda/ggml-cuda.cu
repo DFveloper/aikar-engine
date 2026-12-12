@@ -5009,6 +5009,12 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
     static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
 
     ggml_tensor * node = cgraph->nodes[i];
+    if (std::getenv("AIKAR_DEBUG_FUSE") && node->op == GGML_OP_MUL_MAT_ID) {
+        const bool volta = ggml_cuda_volta_nvfp4_weights_get(node, cuda_ctx->device) != nullptr;
+        const bool mmvq = ggml_cuda_fork_should_fuse_mul_mat_vec_q(node);
+        const bool few = ggml_cuda_should_use_mmq_few(node->src[0], node->src[1], node->src[2], node, ggml_cuda_info().devices[cuda_ctx->device].cc);
+        fprintf(stderr, "AIKAR_FUSE i=%d name=%s volta=%d mmvq=%d few=%d src0=%s scale=%p\n", i, node->name, int(volta), int(mmvq), int(few), ggml_type_name(node->src[0]->type), (void *) ggml_get_src_scale(node, 0));
+    }
     if (ggml_cuda_volta_nvfp4_weights_get(node, cuda_ctx->device)) {
         return 0;
     }
@@ -7725,7 +7731,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_ACC_QLION_QAT_ROWS:
             return ggml_get_op_params_i32(op, 2) == 0 || ggml_get_op_params_i32(op, 2) == 1;
         case GGML_OP_OPT_STEP_QLION_QAT_SPARSE_ROWS:
-            return op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_Q4_0 || op->src[0]->type == GGML_TYPE_Q8_0;
+            return op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_Q2_0 || op->src[0]->type == GGML_TYPE_Q4_0 || op->src[0]->type == GGML_TYPE_Q8_0;
         case GGML_OP_QLION_QAT_STATS:
         case GGML_OP_OPT_STEP_QLION_QAT:
         case GGML_OP_OPT_STEP_QLION_QAT_ID:

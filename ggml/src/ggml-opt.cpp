@@ -97,6 +97,8 @@ struct ggml_opt_context {
     std::vector<struct ggml_tensor *> qat_residual;
     std::vector<struct ggml_tensor *> qat_lr_state;
     bool qat_fp32_residual = false;
+    enum ggml_type qat_momentum_type = GGML_TYPE_Q8_0;
+    enum ggml_type qat_residual_type = GGML_TYPE_Q4_0;
     int32_t qat_lr_scale_unit = 0;
     int32_t qat_lr_scale_warmup = 0;
     std::vector<struct ggml_tensor *> qat_grad_accumulator;
@@ -559,7 +561,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                 struct ggml_tensor * new_momentum =
                     ggml_new_tensor(
                         new_state_ctx,
-                        GGML_TYPE_Q8_0,
+                        opt_ctx->qat_momentum_type,
                         GGML_MAX_DIMS,
                         param->ne
                     );
@@ -567,20 +569,22 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                 struct ggml_tensor * new_residual =
                     ggml_new_tensor(
                         new_state_ctx,
-                        fp32_residual ? GGML_TYPE_F32 : GGML_TYPE_Q4_0,
+                        fp32_residual ? GGML_TYPE_F32 : opt_ctx->qat_residual_type,
                         GGML_MAX_DIMS,
                         param->ne
                     );
 
                 ggml_format_name(
                     new_momentum,
-                    "QLion Q8_0 momentum for %s",
+                    "QLion %s momentum for %s",
+                    ggml_type_name(opt_ctx->qat_momentum_type),
                     param->name
                 );
 
                 ggml_format_name(
                     new_residual,
-                    fp32_residual ? "QLion F32 residual for %s" : "QLion Q4_0 residual for %s",
+                    fp32_residual ? "QLion F32 residual for %s" : "QLion %s residual for %s",
+                    fp32_residual ? ggml_type_name(GGML_TYPE_F32) : ggml_type_name(opt_ctx->qat_residual_type),
                     param->name
                 );
 
@@ -721,11 +725,12 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
         /*.no_alloc   =*/ true,
     };
     struct ggml_context * state_ctx = ggml_init(state_params);
-    struct ggml_tensor * momentum = ggml_new_tensor(state_ctx, GGML_TYPE_Q8_0, GGML_MAX_DIMS, param->ne);
-    struct ggml_tensor * residual = ggml_new_tensor(state_ctx, fp32_residual ? GGML_TYPE_F32 : GGML_TYPE_Q4_0, GGML_MAX_DIMS, param->ne);
+    const enum ggml_type residual_type = fp32_residual ? GGML_TYPE_F32 : opt_ctx->qat_residual_type;
+    struct ggml_tensor * momentum = ggml_new_tensor(state_ctx, opt_ctx->qat_momentum_type, GGML_MAX_DIMS, param->ne);
+    struct ggml_tensor * residual = ggml_new_tensor(state_ctx, residual_type, GGML_MAX_DIMS, param->ne);
     struct ggml_tensor * lr_state = opt_ctx->qat_lr_scale_unit ? ggml_new_tensor_1d(state_ctx, GGML_TYPE_F32, 2) : nullptr;
-    ggml_format_name(momentum, "QLion Q8_0 momentum for %s", param->name);
-    ggml_format_name(residual, fp32_residual ? "QLion F32 residual for %s" : "QLion Q4_0 residual for %s", param->name);
+    ggml_format_name(momentum, "QLion %s momentum for %s", ggml_type_name(opt_ctx->qat_momentum_type), param->name);
+    ggml_format_name(residual, "QLion %s residual for %s", ggml_type_name(residual_type), param->name);
     ggml_backend_buffer_t state_buffer = ggml_backend_alloc_ctx_tensors_from_buft(state_ctx, param_buft);
     GGML_ASSERT(state_buffer);
     ggml_backend_buffer_clear(state_buffer, 0);
@@ -1024,6 +1029,8 @@ struct ggml_opt_optimizer_params ggml_opt_get_default_optimizer_params(void * us
     result.qlion_qat.gclip = 0.0f;
     result.qlion_qat.fast_state_scale = false;
     result.qlion_qat.fp32_residual = false;
+    result.qlion_qat.momentum_type = GGML_TYPE_Q8_0;
+    result.qlion_qat.residual_type = GGML_TYPE_Q4_0;
     result.qlion_qat.lr_scale_unit = 0;
     result.qlion_qat.lr_scale_tau = 1e-3f;
     result.qlion_qat.lr_scale_warmup = 0;
@@ -1556,7 +1563,7 @@ ggml_opt_qlion_qat_backward_callback(
         found->second;
     
     ggml_tensor * step_params = opt_ctx->opt_step_params;
-    if (opt_ctx->qat_lr_scale_unit && opt_ctx->qat_lr_scale_unit != 2 && opt_ctx->qat_lr_state[i] && opt_ctx->build_type == GGML_OPT_BUILD_TYPE_OPT &&
+    if (opt_ctx->qat_lr_scale_unit && opt_ctx->qat_lr_scale_unit != 2 && opt_ctx->qat_lr_scale_unit != 3 && opt_ctx->qat_lr_state[i] && opt_ctx->build_type == GGML_OPT_BUILD_TYPE_OPT &&
         (opt_ctx->optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || opt_ctx->qat_lr_scale_warmup > 0)) {
         step_params = ggml_qlion_qat_stats(ctx, opt_ctx->qat_momentum[i], opt_ctx->qat_lr_state[i], step_params, opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT);
         if (opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT) {
@@ -3233,11 +3240,16 @@ ggml_opt_context_t ggml_opt_init(struct ggml_opt_params params) {
     result->optimizer                 = params.optimizer;
     if (ggml_opt_optimizer_is_qlion(params.optimizer)) {
         const auto qlion = params.get_opt_pars(params.get_opt_pars_ud).qlion_qat;
-        result->qat_lr_scale_unit = params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && qlion.lr_scale_unit != 2 ? 32 : qlion.lr_scale_unit;
+        result->qat_lr_scale_unit = params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && qlion.lr_scale_unit != 2 && qlion.lr_scale_unit != 3 ? 32 : qlion.lr_scale_unit;
         result->qat_lr_scale_warmup = qlion.lr_scale_warmup;
         result->qat_fp32_residual = qlion.fp32_residual;
+        result->qat_momentum_type = qlion.momentum_type;
+        result->qat_residual_type = qlion.residual_type;
         GGML_ASSERT(result->qat_lr_scale_unit == 0 || result->qat_lr_scale_unit == 1 || result->qat_lr_scale_unit == 2 ||
-            result->qat_lr_scale_unit == 32 || result->qat_lr_scale_unit == 256);
+            result->qat_lr_scale_unit == 3 || result->qat_lr_scale_unit == 32 || result->qat_lr_scale_unit == 256);
+        GGML_ASSERT(result->qat_momentum_type == GGML_TYPE_Q8_0 || result->qat_momentum_type == GGML_TYPE_IQ4_NL);
+        GGML_ASSERT(result->qat_residual_type == GGML_TYPE_Q4_0 || result->qat_residual_type == GGML_TYPE_Q8_0 ||
+            result->qat_residual_type == GGML_TYPE_IQ4_NL || result->qat_residual_type == GGML_TYPE_F32);
     }
     result->critical_token_weighting  = params.critical_token_weighting;
     result->critical_confidence_weighting = params.critical_confidence_weighting;
@@ -3934,10 +3946,13 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
                 qlion_qat[4] = opt_pars.qlion_qat.fast_state_scale ? 1.0f : 0.0f;
                 GGML_ASSERT(opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || opt_pars.qlion_qat.lr_scale_unit == opt_ctx->qat_lr_scale_unit);
                 GGML_ASSERT(opt_pars.qlion_qat.lr_scale_warmup == opt_ctx->qat_lr_scale_warmup);
+                GGML_ASSERT(opt_pars.qlion_qat.momentum_type == opt_ctx->qat_momentum_type);
+                GGML_ASSERT(opt_pars.qlion_qat.residual_type == opt_ctx->qat_residual_type);
                 if (opt_ctx->qat_lr_scale_unit) {
                     GGML_ASSERT(std::isfinite(opt_pars.qlion_qat.lr_scale_tau) && opt_pars.qlion_qat.lr_scale_tau >= 0);
                     GGML_ASSERT(opt_pars.qlion_qat.lr_scale_warmup >= 0 && opt_pars.qlion_qat.lr_scale_warmup <= 16777216);
-                    qlion_qat[5] = opt_ctx->qat_lr_scale_unit == 2 ? -1 : opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT ? -32 : opt_ctx->qat_lr_scale_unit;
+                    qlion_qat[5] = opt_ctx->qat_lr_scale_unit == 2 ? -1 : opt_ctx->qat_lr_scale_unit == 3 ? -2 :
+                        opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT ? -32 : opt_ctx->qat_lr_scale_unit;
                     qlion_qat[6] = opt_pars.qlion_qat.lr_scale_tau;
                     qlion_qat[7] = opt_pars.qlion_qat.lr_scale_warmup;
                 }

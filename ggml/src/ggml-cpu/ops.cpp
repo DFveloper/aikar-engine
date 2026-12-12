@@ -14075,7 +14075,20 @@ void ggml_compute_forward_opt_step_sgd(const ggml_compute_params * params, ggml_
 }
 
 void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, ggml_tensor * dst) {
-    const auto * m = (const block_q8_0 *) dst->src[0]->data;
+    const enum ggml_type momentum_type = dst->src[0]->type;
+    GGML_ASSERT(momentum_type == GGML_TYPE_Q8_0 || momentum_type == GGML_TYPE_IQ4_NL);
+    static const int8_t iq4nl_values[16] = { -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 };
+    auto momentum_value = [dst, momentum_type, &iq4nl_values](int64_t ib, int j) -> float {
+        if (momentum_type == GGML_TYPE_Q8_0) {
+            const block_q8_0 & block = ((const block_q8_0 *) dst->src[0]->data)[ib];
+            const float d = GGML_FP16_TO_FP32(block.d);
+            return std::isfinite(d) ? d * block.qs[j] : 0.0f;
+        }
+        const block_iq4_nl & block = ((const block_iq4_nl *) dst->src[0]->data)[ib];
+        const float d = GGML_FP16_TO_FP32(block.d);
+        const int q = j < 16 ? (block.qs[j & 15] & 15) : (block.qs[j & 15] >> 4);
+        return std::isfinite(d) ? d * (float) iq4nl_values[q] : 0.0f;
+    };
     float * state = (float *) dst->src[1]->data;
     const float * p = (const float *) dst->src[2]->data;
     float * out = (float *) dst->data;
@@ -14095,10 +14108,9 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
         }
         double sum = 0;
         for (int64_t ib = 0; ib < nb; ++ib) {
-            const float d = GGML_FP16_TO_FP32(m[ib].d);
             float group_sum = 0;
             for (int j = 0; j < 32; ++j) {
-                const float v = std::isfinite(d) ? d * m[ib].qs[j] : 0.0f;
+                const float v = momentum_value(ib, j);
                 group_sum += v * v;
             }
             sum += group_sum / 32;
@@ -14116,10 +14128,9 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
         return;
     }
     for (int64_t ib = params->ith; ib < nb; ib += params->nth) {
-        const float d = GGML_FP16_TO_FP32(m[ib].d);
         float sum = 0;
         for (int j = 0; j < 32; ++j) {
-            const float v = std::isfinite(d) ? d * m[ib].qs[j] : 0.0f;
+            const float v = momentum_value(ib, j);
             sum += v * v;
         }
         out[9 + ib] = sum / 32;
@@ -14148,7 +14159,7 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
 
 static float ggml_qlion_qat_alpha(const float * p, int64_t nb, int64_t ib) {
     if (nb < 0) {
-        GGML_ASSERT(p[5] == -32 || p[5] == -1);
+        GGML_ASSERT(p[5] == -32 || p[5] == -1 || p[5] == -2);
         return p[0];
     }
     if (nb == 0 || p[5] == -32 || p[6] < 0) {
@@ -14222,6 +14233,9 @@ static void ggml_qlion_qat_update_block(
         float element_alpha = group_alpha[j / 32];
         if (fused_scale && p[5] == -1) {
             const float magnitude = std::fabs(old_momentum);
+            element_alpha = alpha * (std::isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f);
+        } else if (fused_scale && p[5] == -2) {
+            const float magnitude = std::fabs(m);
             element_alpha = alpha * (std::isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f);
         }
         next_residual[j] = std::fma(-element_alpha, direction + p[2] * weight_f32[j], residual_f32[j]);
@@ -14667,8 +14681,9 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
     }
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q2_0 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0);
-    GGML_ASSERT(residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32);
+    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL);
+    GGML_ASSERT(residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32 ||
+        residual->type == GGML_TYPE_IQ4_NL || residual->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(opt_params->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(weight));
     GGML_ASSERT(ggml_is_contiguous(grad));
@@ -14711,7 +14726,7 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
                 grad_block, weight_block_size);
         }
         ggml_qlion_qat_update_block(weight->type, weight_traits, momentum_traits, residual_traits,
-            weight_block, momentum_block, residual_block, grad_values, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1));
+            weight_block, momentum_block, residual_block, grad_values, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -14728,7 +14743,8 @@ void ggml_compute_forward_opt_step_qlion_qat_tied(const ggml_compute_params * pa
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(dense_a->type == GGML_TYPE_F32 && dense_b->type == GGML_TYPE_F32);
     GGML_ASSERT(sparse_grad->type == GGML_TYPE_F32 && sparse_ids->type == GGML_TYPE_I32);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+        (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_Q8_0 || residual->type == GGML_TYPE_IQ4_NL));
     GGML_ASSERT(opt_params->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(dense_a) && ggml_is_contiguous(dense_b));
     GGML_ASSERT(ggml_is_contiguous(sparse_grad) && ggml_is_contiguous(sparse_ids));
@@ -14774,7 +14790,7 @@ void ggml_compute_forward_opt_step_qlion_qat_tied(const ggml_compute_params * pa
             (uint8_t *) weight->data + ib * weight_traits->type_size,
             (uint8_t *) momentum->data + ib * momentum_traits->type_size,
             (uint8_t *) residual->data + ib * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1));
+            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -14788,7 +14804,8 @@ void ggml_compute_forward_opt_step_qlion_qat_id(const ggml_compute_params * para
     const ggml_tensor * opt_params = dst->src[6];
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(activations->type == GGML_TYPE_F32 && grad->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+        (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_Q8_0 || residual->type == GGML_TYPE_IQ4_NL));
 
     const ggml_type_traits * weight_traits = ggml_get_type_traits(weight->type);
     const ggml_type_traits * momentum_traits = ggml_get_type_traits(momentum->type);
@@ -14817,7 +14834,7 @@ void ggml_compute_forward_opt_step_qlion_qat_id(const ggml_compute_params * para
             (uint8_t *) weight->data + ib * weight_traits->type_size,
             (uint8_t *) momentum->data + ib * momentum_traits->type_size,
             (uint8_t *) residual->data + ib * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1));
+            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -14830,7 +14847,8 @@ void ggml_compute_forward_opt_step_qlion_qat_rows(const ggml_compute_params * pa
     const ggml_tensor * opt_params = dst->src[5];
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q2_0 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(grad->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+        (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_Q8_0 || residual->type == GGML_TYPE_IQ4_NL));
     GGML_ASSERT(opt_params->type == GGML_TYPE_F32 && (ggml_nelements(opt_params) == 5 || ggml_nelements(opt_params) == 8 || ggml_nelements(opt_params) == 9 || ggml_nelements(opt_params) == 9 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
     GGML_ASSERT(ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
@@ -14880,7 +14898,7 @@ void ggml_compute_forward_opt_step_qlion_qat_rows(const ggml_compute_params * pa
             (uint8_t *) weight->data + ib * weight_traits->type_size,
             (uint8_t *) momentum->data + ib * state_blocks * momentum_traits->type_size,
             (uint8_t *) residual->data + ib * state_blocks * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1));
+            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -14930,7 +14948,7 @@ void ggml_compute_forward_opt_step_qlion_qat_sparse_rows(const ggml_compute_para
             (uint8_t *) weight->data + weight_block_index * weight_traits->type_size,
             (uint8_t *) momentum->data + weight_block_index * state_blocks * momentum_traits->type_size,
             (uint8_t *) residual->data + weight_block_index * state_blocks * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, weight_block_index), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1));
+            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, weight_block_index), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 

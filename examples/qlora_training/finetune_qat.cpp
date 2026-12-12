@@ -186,6 +186,8 @@ struct qat_opt_lr_context {
     int32_t lr_scale_unit;
     float lr_scale_tau;
     int32_t lr_scale_warmup;
+    enum ggml_type momentum_type;
+    enum ggml_type residual_type;
 };
 
 static ggml_opt_optimizer_params qat_opt_lr_pars(
@@ -217,6 +219,8 @@ static ggml_opt_optimizer_params qat_opt_lr_pars(
     result.qlion_qat.lr_scale_unit = opt.lr_scale_unit;
     result.qlion_qat.lr_scale_tau = opt.lr_scale_tau;
     result.qlion_qat.lr_scale_warmup = opt.lr_scale_warmup;
+    result.qlion_qat.momentum_type = opt.momentum_type;
+    result.qlion_qat.residual_type = opt.residual_type;
     return result;
 }
 
@@ -264,15 +268,25 @@ static bool qat_save_state(
         gguf_set_val_u32(gctx, "training.qat.lr.warmup", config.qat_lr_scale_warmup);
     }
     bool all_float = true, all_quantized = true, loop_only = count > 0;
+    bool state_types_detected = false;
+    const char * momentum_type_name = "q8_0";
+    const char * residual_type_name = "q4_0";
     for (int64_t i = 0; i < count; ++i) {
         const bool quantized = ggml_is_quantized(llama_opt_qat_state_param(lctx, i)->type);
         loop_only &= std::strncmp(llama_opt_qat_state_param(lctx, i)->name, "recurrent_adapter.", 18) == 0;
         all_float &= !quantized;
         all_quantized &= quantized;
+        if (quantized && !state_types_detected) {
+            momentum_type_name = ggml_type_name(llama_opt_qat_state_momentum(lctx, i)->type);
+            if (struct ggml_tensor * residual = llama_opt_qat_state_residual(lctx, i)) {
+                residual_type_name = ggml_type_name(residual->type);
+            }
+            state_types_detected = true;
+        }
     }
     gguf_set_val_u32(gctx, "training.dataset.window_stride", std::max(1, loop_only ? config.n_ctx : config.n_ctx / 2));
-    gguf_set_val_str(gctx, "training.qat.momentum_type", all_float ? "f32" : all_quantized ? "q8_0" : "per_tensor");
-    gguf_set_val_str(gctx, "training.qat.residual_type", all_float ? "none" : all_quantized ? "q4_0" : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.momentum_type", all_float ? "f32" : all_quantized ? momentum_type_name : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.residual_type", all_float ? "none" : all_quantized ? residual_type_name : "per_tensor");
     gguf_set_val_i64(gctx, "training.qat.state_count", count);
     gguf_set_val_i64(gctx, "training.optimizer.step", llama_opt_step(lctx));
     gguf_set_val_i64(gctx, "training.scheduler.step", schedule_step);
@@ -984,10 +998,10 @@ int main(int argc, char ** argv) {
         LOG_ERR("training only supports --optimizer qlion or qlion2\n");
         return 1;
     }
-    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && params.qat_lr_scale_unit != 2) {
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && params.qat_lr_scale_unit != 2 && params.qat_lr_scale_unit != 3) {
         params.qat_lr_scale_unit = 32;
     }
-    if (params.qat_lr_scale_unit == 2 && (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_warmup)) {
+    if ((params.qat_lr_scale_unit == 2 || params.qat_lr_scale_unit == 3) && (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_warmup)) {
         LOG_ERR("element scaling requires QLion2 with fixed tau (no LR warmup estimation)\n");
         return 1;
     }
@@ -1025,10 +1039,6 @@ int main(int argc, char ** argv) {
     std::vector<enum ggml_type> weight_types = qat_weight_types(params.qat_quant_type);
     if (weight_types.empty()) {
         LOG_ERR("invalid --quant-type list\n");
-        return 1;
-    }
-    if (params.qat_quant_type == "q2_0" && params.n_gpu_layers > 0) {
-        LOG_ERR("q2_0 training requires CPU weights; set -ngl 0\n");
         return 1;
     }
     qat_param_filter_context qat_filter { &weight_types, false, params.lora_freeze_layers, false };
@@ -1235,9 +1245,13 @@ int main(int argc, char ** argv) {
         &params.lr, params.lr_scheduler, params.warmup_steps, params.warmup_init_ratio,
         params.lr_decay_steps, 0, 0
     };
+    const enum ggml_type qat_momentum_type = params.qat_momentum == "iq4_nl" ? GGML_TYPE_IQ4_NL : GGML_TYPE_Q8_0;
+    const enum ggml_type qat_residual_type = params.qat_residual == "iq4_nl" ? GGML_TYPE_IQ4_NL :
+        params.qat_residual == "q8_0" ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
     qat_opt_lr_context qat_lr_ctx {
         &schedule,
-        params.qat_fast_state_scale, params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup
+        params.qat_fast_state_scale, params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup,
+        qat_momentum_type, qat_residual_type
     };
     struct llama_opt_params opt_params {
         0, params.mtp_mode == "only" ? lora_param_filter_none : qat_param_filter, &qat_filter, qat_opt_lr_pars, &qat_lr_ctx,

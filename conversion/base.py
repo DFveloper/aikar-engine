@@ -1469,13 +1469,28 @@ class ModelBase:
                 # Collect per-expert input_scale (scalar per expert)
                 expert_input_scales[key].append((expert_id, float(input_scale.float().sum())))
 
-                # Flush when all experts for this (layer, proj) are collected
+                # Flush when all experts for this (layer, proj) are collected.
+                # Gate and up are fused automatically for NVFP4 Gemma4 checkpoints.
                 if n_experts > 0 and len(expert_blocks[key]) >= n_experts:
-                    self._flush_nvfp4_experts(key, expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid, proj_type)
+                    if proj_type in ("gate_proj", "up_proj"):
+                        gate_key = (bid, "gate_proj")
+                        up_key = (bid, "up_proj")
+                        if len(expert_blocks.get(gate_key, [])) >= n_experts and len(expert_blocks.get(up_key, [])) >= n_experts:
+                            self._flush_nvfp4_gate_up(expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid)
+                    else:
+                        self._flush_nvfp4_experts(key, expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid, proj_type)
             else:
                 self._repack_nvfp4(name, weight, scale, scale2, input_scale)
 
-        # Flush any remaining experts (fallback if n_experts was unknown)
+        # Flush any remaining experts (fallback if n_experts was unknown).
+        # Fuse gate/up pairs first so no separate projections remain.
+        for bid in sorted({bid for bid, proj_type in expert_blocks if proj_type in ("gate_proj", "up_proj")}):
+            gate_key = (bid, "gate_proj")
+            up_key = (bid, "up_proj")
+            if gate_key in expert_blocks or up_key in expert_blocks:
+                if gate_key not in expert_blocks or up_key not in expert_blocks:
+                    raise ValueError(f"NVFP4 gate/up fusion requires both projections for layer {bid}")
+                self._flush_nvfp4_gate_up(expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid)
         for bid, proj_type in list(expert_blocks.keys()):
             self._flush_nvfp4_experts((bid, proj_type), expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid, proj_type)
 
@@ -1487,6 +1502,56 @@ class ModelBase:
         for name in list(self.model_tensors.keys()):
             if name.endswith((".k_scale", ".v_scale")):
                 del self.model_tensors[name]
+
+    @staticmethod
+    def _rescale_nvfp4_blocks(raw: np.ndarray, ratio: float) -> np.ndarray:
+        if ratio == 1.0:
+            return raw
+        blocks = raw.reshape(raw.shape[0], -1, 36).copy()
+        scales = gguf.quants.NVFP4.ue4m3_to_fp32(blocks[:, :, :4])
+        blocks[:, :, :4] = gguf.quants.NVFP4.fp32_to_ue4m3(scales * np.float32(ratio))
+        return blocks.reshape(raw.shape)
+
+    def _flush_nvfp4_gate_up(self, expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid):
+        gate_key = (bid, "gate_proj")
+        up_key = (bid, "up_proj")
+        gate_experts = expert_blocks.pop(gate_key)
+        up_experts = expert_blocks.pop(up_key)
+        gate_scales = expert_scales.pop(gate_key)
+        up_scales = expert_scales.pop(up_key)
+        gate_input_scales = expert_input_scales.pop(gate_key)
+        up_input_scales = expert_input_scales.pop(up_key)
+        shape = expert_shapes.pop(gate_key)
+        expert_shapes.pop(up_key)
+        gate_name = expert_names.pop(gate_key)
+        expert_names.pop(up_key)
+
+        gate_experts.sort(key=lambda x: x[0])
+        up_experts.sort(key=lambda x: x[0])
+        gate_scales.sort(key=lambda x: x[0])
+        up_scales.sort(key=lambda x: x[0])
+        gate_input_scales.sort(key=lambda x: x[0])
+        up_input_scales.sort(key=lambda x: x[0])
+        if [x[0] for x in gate_experts] != [x[0] for x in up_experts]:
+            raise ValueError(f"NVFP4 gate/up expert ids differ for layer {bid}")
+
+        fused_scales = [max(gate[1], up[1]) for gate, up in zip(gate_scales, up_scales)]
+        fused_input_scales = [max(gate[1], up[1]) for gate, up in zip(gate_input_scales, up_input_scales)]
+        merged = np.stack([
+            np.concatenate((
+                self._rescale_nvfp4_blocks(gate[1], gate_scale / fused_scale),
+                self._rescale_nvfp4_blocks(up[1], up_scale / fused_scale),
+            ), axis=0)
+            for gate, up, gate_scale, up_scale, fused_scale in zip(
+                gate_experts, up_experts, (x[1] for x in gate_scales), (x[1] for x in up_scales), fused_scales)
+        ], axis=0)
+        new_name = self.map_tensor_name(f"model.layers.{bid}.experts.gate_up_proj.weight")
+        logger.info(f"Fused gate/up NVFP4 experts for layer {bid} as {new_name} with shape [{merged.shape[0]}, {merged.shape[1]}, {merged.shape[2]}]")
+        self.gguf_writer.add_tensor(new_name, merged, raw_dtype=gguf.GGMLQuantizationType.NVFP4)
+        self._tag_prec_a4(gate_name, new_name)
+        self._write_scales_tensor(new_name.replace(".weight", ".scale"), fused_scales)
+        self._write_scales_tensor(new_name.replace(".weight", ".input_scale"), fused_input_scales)
+        del merged
 
     def _flush_nvfp4_experts(self, key, expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid, proj_type):
         experts = expert_blocks.pop(key)
@@ -1596,6 +1661,9 @@ class ModelBase:
         # This must run before dequant_model so NVFP4 tensors are removed
         # from model_tensors, leaving only non-NVFP4 (e.g. FP8) for dequant.
         if self._is_nvfp4:
+            if self.model_arch == gguf.MODEL_ARCH.GEMMA4:
+                self.fuse_gate_up_exps = True
+                self.fuse_qkv = True
             if nvfp4_compressed_tensors:
                 # Convert compressed-tensors 'global' scales into the reciprocal
                 def inverse_scale(gen):

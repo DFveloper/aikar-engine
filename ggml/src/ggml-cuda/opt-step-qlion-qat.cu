@@ -8,14 +8,36 @@
 #include <cstdint>
 #include <type_traits>
 
-static __global__ void qlion_qat_stats_blocks(const block_q8_0 * m, float * out, int64_t nb) {
+static int qlion_qat_momentum_kind(const ggml_tensor * t) {
+    GGML_ASSERT(t->type == GGML_TYPE_Q8_0 || t->type == GGML_TYPE_IQ4_NL);
+    return t->type == GGML_TYPE_IQ4_NL ? 1 : 0;
+}
+
+static int qlion_qat_residual_kind(const ggml_tensor * t) {
+    GGML_ASSERT(t->type == GGML_TYPE_Q4_0 || t->type == GGML_TYPE_F32 ||
+        t->type == GGML_TYPE_IQ4_NL || t->type == GGML_TYPE_Q8_0);
+    return t->type == GGML_TYPE_F32 ? 1 : t->type == GGML_TYPE_IQ4_NL ? 2 : t->type == GGML_TYPE_Q8_0 ? 3 : 0;
+}
+
+static __device__ __forceinline__ float qlion_qat_momentum_value(const void * m, int kind, int64_t ib, int lane) {
+    if (kind == 0) {
+        const block_q8_0 & block = ((const block_q8_0 *) m)[ib];
+        const float d = __half2float(block.d);
+        return isfinite(d) ? d * (float) block.qs[lane] : 0.0f;
+    }
+    const block_iq4_nl & block = ((const block_iq4_nl *) m)[ib];
+    const float d = __half2float(block.d);
+    const int q = lane < 16 ? block.qs[lane] & 0x0f : block.qs[lane & 15] >> 4;
+    return isfinite(d) ? d * (float) kvalues_iq4nl[q] : 0.0f;
+}
+
+static __global__ void qlion_qat_stats_blocks(const void * m, int kind, float * out, int64_t nb) {
     const int64_t ib = (int64_t) blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
     const int lane = threadIdx.x % 32;
     if (ib >= nb) {
         return;
     }
-    const float d = __half2float(m[ib].d);
-    const float v = isfinite(d) ? d * m[ib].qs[lane] : 0.0f;
+    const float v = qlion_qat_momentum_value(m, kind, ib, lane);
     float sum = v * v;
     for (int mask = 16; mask > 0; mask >>= 1) {
         sum += __shfl_xor_sync(0xffffffff, sum, mask, 32);
@@ -26,7 +48,7 @@ static __global__ void qlion_qat_stats_blocks(const block_q8_0 * m, float * out,
 }
 
 template <bool compact>
-static __global__ void qlion_qat_stats_finish(const block_q8_0 * m, float * out, float * state, const float * p, int64_t nb, bool threshold_only) {
+static __global__ void qlion_qat_stats_finish(const void * m, int kind, float * out, float * state, const float * p, int64_t nb, bool threshold_only) {
     if constexpr (compact) {
         if (threshold_only && p[5] == -32 && (p[7] == 0 || state[1] >= p[7])) {
             if (threadIdx.x == 0) {
@@ -42,10 +64,9 @@ static __global__ void qlion_qat_stats_finish(const block_q8_0 * m, float * out,
     float sum = 0;
     for (int64_t ib = threadIdx.x; ib < nb; ib += blockDim.x) {
         if constexpr (compact) {
-            const float d = __half2float(m[ib].d);
             float group_sum = 0;
             for (int j = 0; j < 32; ++j) {
-                const float v = isfinite(d) ? d * m[ib].qs[j] : 0.0f;
+                const float v = qlion_qat_momentum_value(m, kind, ib, j);
                 group_sum += v * v;
             }
             sum += group_sum / (32 * nb);
@@ -82,14 +103,15 @@ static __global__ void qlion_qat_stats_finish(const block_q8_0 * m, float * out,
 
 void ggml_cuda_qlion_qat_stats(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const int64_t nb = ggml_nelements(dst->src[0]) / 32;
-    const auto * m = (const block_q8_0 *) dst->src[0]->data;
+    const void * m = dst->src[0]->data;
+    const int kind = qlion_qat_momentum_kind(dst->src[0]);
     if (ggml_nelements(dst) == 9) {
-        qlion_qat_stats_finish<true><<<1, 256, 0, ctx.stream()>>>(m,
+        qlion_qat_stats_finish<true><<<1, 256, 0, ctx.stream()>>>(m, kind,
             (float *) dst->data, (float *) dst->src[1]->data, (const float *) dst->src[2]->data, nb, ggml_get_op_params_i32(dst, 0) != 0);
     } else {
-        qlion_qat_stats_blocks<<<(nb + 7) / 8, 256, 0, ctx.stream()>>>(m, (float *) dst->data, nb);
+        qlion_qat_stats_blocks<<<(nb + 7) / 8, 256, 0, ctx.stream()>>>(m, kind, (float *) dst->data, nb);
         CUDA_CHECK(cudaGetLastError());
-        qlion_qat_stats_finish<false><<<1, 256, 0, ctx.stream()>>>(m,
+        qlion_qat_stats_finish<false><<<1, 256, 0, ctx.stream()>>>(m, kind,
             (float *) dst->data, (float *) dst->src[1]->data, (const float *) dst->src[2]->data, nb, false);
     }
     CUDA_CHECK(cudaGetLastError());
@@ -97,7 +119,7 @@ void ggml_cuda_qlion_qat_stats(ggml_backend_cuda_context & ctx, ggml_tensor * ds
 
 static __device__ float qlion_qat_alpha(const float * p, int64_t nb, int64_t ib) {
     if (nb < 0) {
-        assert(p[5] == -32 || p[5] == -1);
+        assert(p[5] == -32 || p[5] == -1 || p[5] == -2);
         return p[0];
     }
     if (nb == 0 || p[5] == -32 || p[6] < 0) {
@@ -224,6 +246,126 @@ static __device__ __forceinline__ void qlion_qat_store_q8(block_q8_0 * block, fl
     block->qs[lane] = (int8_t) max(-128, min(127, (int) roundf(value * inverse)));
 }
 
+static __device__ __forceinline__ float q8_0_value(const block_q8_0 & block, int lane) {
+    return __half2float(block.d) * (float) block.qs[lane];
+}
+
+static __device__ __forceinline__ float iq4_nl_value(const block_iq4_nl & block, int lane) {
+    const uint8_t packed = block.qs[lane & 15];
+    const int q = lane < 16 ? packed & 0x0f : packed >> 4;
+    return __half2float(block.d) * (float) kvalues_iq4nl[q];
+}
+
+static __device__ __forceinline__ float q2_0_value(const block_q2_0 & block, int j) {
+    const int q = (block.qs[j >> 2] >> ((j & 3) * 2)) & 3;
+    return __half2float(block.d) * (float) (q - 1);
+}
+
+static __device__ __forceinline__ void qlion_qat_store_q4_0(
+        block_q4_0 * block, float value, int lane, bool fast_reuse, float old_scale) {
+    float d = 0.0f;
+    int q = 8;
+    bool reused = false;
+    if (fast_reuse && isfinite(old_scale) && old_scale != 0.0f) {
+        const float qf = value * (1.0f / old_scale) + 8.5f;
+        reused = __all_sync(0xffffffff, isfinite(qf) && qf >= 0.0f && qf < 16.0f);
+        if (reused) {
+            d = old_scale;
+            q = (int) qf;
+        }
+    }
+    if (!reused) {
+        float v = value;
+        float signed_max = warp_signed_absmax(v);
+        const float absmax = fabsf(signed_max);
+        if (absmax > 0.0f && absmax < 8.0f * 0x1p-24f) {
+            v = 0.0f;
+            signed_max = 0.0f;
+        }
+        d = signed_max / -8.0f;
+        const float inverse = d != 0.0f ? 1.0f / d : 0.0f;
+        q = min(15, (int) (v * inverse + 8.5f));
+    }
+    if (lane == 0) {
+        block->d = __float2half(d);
+    }
+    const int q_hi = __shfl_sync(0xffffffff, q, (lane + 16) & 31);
+    if (lane < 16) {
+        block->qs[lane] = (uint8_t) (q | (q_hi << 4));
+    }
+}
+
+
+// nearest IQ4_NL code index via kvalues_iq4nl midpoints
+static __device__ __forceinline__ int qlion_qat_best_index_iq4nl(float x) {
+    static const float mid[15] = {
+        -115.5f, -93.5f, -74.0f, -57.0f, -42.0f, -28.5f, -16.0f, -4.5f,
+        7.0f, 19.0f, 31.5f, 45.5f, 61.0f, 79.0f, 101.0f,
+    };
+    int l = 15;
+    #pragma unroll
+    for (int k = 0; k < 15; ++k) {
+        l -= x < mid[k];
+    }
+    return l;
+}
+
+// warp IQ4_NL quantization matching quantize_row_iq4_nl_ref (ntry = -1):
+// signed-absmax initial scale, codes from it, then least-squares scale refit
+// with x^2 weights; ref keeps the initial codes (re-scan only for ntry > 0)
+static __device__ __forceinline__ void qlion_qat_store_iq4(
+        block_iq4_nl * block, float value, int lane, bool fast_reuse, float old_scale) {
+    int q;
+    float d;
+    const float amax = warp_reduce_max(fabsf(value));
+    if (fast_reuse && isfinite(old_scale) && old_scale != 0.0f) {
+        d = old_scale;
+        q = qlion_qat_best_index_iq4nl(value * (1.0f / old_scale));
+    } else if (amax < 1e-15f) {
+        d = 0.0f;
+        q = 0;
+    } else {
+        const float d0 = -warp_signed_absmax(value) / 127.0f;
+        q = qlion_qat_best_index_iq4nl(value * (1.0f / d0));
+        // LS fit with x^2 weights, matching quantize_row_iq4_nl_impl (ntry = -1)
+        const float qv = (float) kvalues_iq4nl[q];
+        const float sqx = warp_reduce_sum<32>(value * value * value * qv);
+        const float sq2 = warp_reduce_sum<32>(value * value * qv * qv);
+        d = sq2 > 0.0f ? sqx / sq2 : 0.0f;
+    }
+    if (lane == 0) {
+        block->d = __float2half(d);
+    }
+    const int q_hi = __shfl_sync(0xffffffff, q, (lane + 16) & 31);
+    if (lane < 16) {
+        block->qs[lane] = (uint8_t) (q | (q_hi << 4));
+    }
+}
+
+static __device__ __forceinline__ void qlion_qat_store_q8_reuse(
+        block_q8_0 * block, float value, int lane, bool fast_reuse, float old_scale) {
+    float d = 0.0f;
+    int q = 0;
+    bool reused = false;
+    if (fast_reuse && isfinite(old_scale) && old_scale != 0.0f) {
+        const float qf = roundf(value * (1.0f / old_scale));
+        reused = __all_sync(0xffffffff, isfinite(qf) && qf >= -128.0f && qf <= 127.0f);
+        if (reused) {
+            d = old_scale;
+            q = (int) qf;
+        }
+    }
+    if (!reused) {
+        d = warp_signed_absmax(value) / -128.0f;
+        const float inverse = d != 0.0f ? 1.0f / d : 0.0f;
+        q = max(-128, min(127, (int) roundf(value * inverse)));
+    }
+    if (lane == 0) {
+        block->d = __float2half(d);
+    }
+    block->qs[lane] = (int8_t) q;
+}
+
 static __device__ __forceinline__ int mxfp4_best_index(
         float value,
         float inv_scale) {
@@ -269,14 +411,33 @@ static __device__ __forceinline__ int mxfp4_best_index(
 template<ggml_type weight_type>
 static __device__ void opt_step_qlion_qat_apply(
         void * __restrict__ weight_data,
-        block_q8_0 * __restrict__ momentum,
-        block_q4_0 * __restrict__ residual,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
         const float * __restrict__ pars,
         int64_t scale_blocks,
         int64_t ib,
         int lane,
-        float g,
-        bool fp32_residual = false) {
+        float g) {
+
+    const bool fp32_residual =
+        residual_kind == 1;
+
+    block_q8_0 * momentum =
+        (block_q8_0 *) momentum_data;
+
+    block_iq4_nl * momentum_iq4 =
+        (block_iq4_nl *) momentum_data;
+
+    block_q4_0 * residual =
+        residual_kind == 0 ? (block_q4_0 *) residual_data : nullptr;
+
+    block_iq4_nl * residual_iq4 =
+        (block_iq4_nl *) residual_data;
+
+    block_q8_0 * residual_q8 =
+        (block_q8_0 *) residual_data;
 
     float alpha = qlion_qat_alpha(pars, scale_blocks, ib);
     const float beta  = pars[1];
@@ -287,14 +448,14 @@ static __device__ void opt_step_qlion_qat_apply(
         pars[4] != 0.0f;
 
     const float momentum_old_scale =
-        __half2float(
-            momentum[ib].d
-        );
+        momentum_kind == 0 ?
+            __half2float(momentum[ib].d) :
+            __half2float(momentum_iq4[ib].d);
 
     const float momentum_value =
-        momentum_old_scale *
-        (float)
-            momentum[ib].qs[lane];
+        momentum_kind == 0 ?
+            momentum_old_scale * (float) momentum[ib].qs[lane] :
+            iq4_nl_value(momentum_iq4[ib], lane);
 
     if (scale_blocks != 0 && pars[5] == -32 && pars[6] >= 0) {
         const float v = isfinite(momentum_old_scale) ? momentum_value : 0.0f;
@@ -311,8 +472,17 @@ static __device__ void opt_step_qlion_qat_apply(
         alpha *= isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + pars[6]) : 0.0f;
     }
 
-    const float residual_old_scale = fp32_residual ? 0.0f : __half2float(residual[ib].d);
-    const float residual_value = fp32_residual ? ((float *) residual)[ib*32 + lane] : q4_0_value(residual[ib], lane);
+    const float residual_old_scale =
+        residual_kind == 1 ? 0.0f :
+        residual_kind == 0 ? __half2float(residual[ib].d) :
+        residual_kind == 2 ? __half2float(residual_iq4[ib].d) :
+                             __half2float(residual_q8[ib].d);
+
+    const float residual_value =
+        residual_kind == 1 ? ((float *) residual_data)[ib*32 + lane] :
+        residual_kind == 0 ? q4_0_value(residual[ib], lane) :
+        residual_kind == 2 ? iq4_nl_value(residual_iq4[ib], lane) :
+                             q8_0_value(residual_q8[ib], lane);
 
     float weight_old;
     if constexpr (weight_type == GGML_TYPE_MXFP4) {
@@ -330,6 +500,10 @@ static __device__ void opt_step_qlion_qat_apply(
     float momentum_new = beta * momentum_value + (1.0f - beta) * g;
     momentum_new = isfinite(momentum_new) ? momentum_new : 0.0f;
     momentum_new = fmaxf(-128.0f * 65504.0f, fminf(128.0f * 65504.0f, momentum_new));
+    if (scale_blocks != 0 && pars[5] == -2) {
+        const float magnitude = fabsf(momentum_new);
+        alpha *= isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + pars[6]) : 0.0f;
+    }
     const float direction = momentum_new > 0.0f ? 1.0f : (momentum_new < 0.0f ? -1.0f : 0.0f);
     float next_residual = fmaf(-alpha, direction + wd * weight_old, residual_value);
     float target = fp32_residual ? weight_old + next_residual : weight_old + residual_value - alpha * (direction + wd * weight_old);
@@ -485,7 +659,19 @@ static __device__ void opt_step_qlion_qat_apply(
 
     if (fp32_residual) {
         const float value = next_residual + (weight_old - weight_new);
-        ((float *) residual)[ib*32 + lane] = isfinite(value) ? value : 0.0f;
+        ((float *) residual_data)[ib*32 + lane] = isfinite(value) ? value : 0.0f;
+    } else if (residual_kind != 0) {
+
+    float residual_new =
+        target - weight_new;
+    residual_new = isfinite(residual_new) ? residual_new : 0.0f;
+    residual_new = fmaxf(-8.0f * 65504.0f, fminf(8.0f * 65504.0f, residual_new));
+
+    if (residual_kind == 2) {
+        qlion_qat_store_iq4(residual_iq4 + ib, residual_new, lane, fast_state_scale, residual_old_scale);
+    } else {
+        qlion_qat_store_q8_reuse(residual_q8 + ib, residual_new, lane, fast_state_scale, residual_old_scale);
+    }
     } else {
     float residual_new =
         target - weight_new;
@@ -731,6 +917,12 @@ static __device__ void opt_step_qlion_qat_apply(
 
     }
 
+    if (momentum_kind != 0) {
+
+        qlion_qat_store_iq4(momentum_iq4 + ib, momentum_new, lane, fast_state_scale, momentum_old_scale);
+
+    } else {
+
     float momentum_scale   = 0.0f;
     float momentum_inverse = 0.0f;
     int   momentum_q       = 0;
@@ -882,8 +1074,168 @@ static __device__ void opt_step_qlion_qat_apply(
     //
     momentum[ib].qs[lane] =
         momentum_q;
+
+    }
 }
 
+
+static __device__ __forceinline__ void opt_step_qlion_qat_apply_q2_0(
+        void * __restrict__ weight_data,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
+        const float * __restrict__ pars,
+        int64_t scale_blocks,
+        int64_t ib,
+        int lane,
+        float g_low,
+        float g_high) {
+
+    block_q2_0 * weight = (block_q2_0 *) weight_data + ib;
+    block_q8_0 * momentum_q8 = (block_q8_0 *) momentum_data;
+    block_iq4_nl * momentum_iq4 = (block_iq4_nl *) momentum_data;
+    block_q4_0 * residual_q4 = (block_q4_0 *) residual_data;
+    block_q8_0 * residual_q8 = (block_q8_0 *) residual_data;
+    block_iq4_nl * residual_iq4 = (block_iq4_nl *) residual_data;
+
+    const int64_t ib0 = 2 * ib;
+    const int64_t ib1 = ib0 + 1;
+
+    const float alpha = qlion_qat_alpha(pars, scale_blocks, ib);
+    const float beta = pars[1];
+    const float wd = pars[2];
+    const float gclip = pars[3];
+    const bool fast_state_scale = pars[4] != 0.0f;
+    const bool fused_scale = scale_blocks != 0 && (pars[5] == -32 || pars[5] == -1 || pars[5] == -2);
+
+    float momentum_old_scale[2];
+    float momentum_value[2];
+    for (int h = 0; h < 2; ++h) {
+        const int64_t i = ib0 + h;
+        if (momentum_kind == 0) {
+            momentum_old_scale[h] = __half2float(momentum_q8[i].d);
+            momentum_value[h] = momentum_old_scale[h] * (float) momentum_q8[i].qs[lane];
+        } else {
+            momentum_old_scale[h] = __half2float(momentum_iq4[i].d);
+            momentum_value[h] = iq4_nl_value(momentum_iq4[i], lane);
+        }
+    }
+
+    float alpha_group[2] = { alpha, alpha };
+    if (fused_scale && pars[5] == -32 && pars[6] >= 0.0f) {
+        for (int h = 0; h < 2; ++h) {
+            const float v = isfinite(momentum_old_scale[h]) ? momentum_value[h] : 0.0f;
+            float sum = v * v;
+            for (int mask = 16; mask > 0; mask >>= 1) {
+                sum += __shfl_xor_sync(0xffffffff, sum, mask, 32);
+            }
+            const float rms = sqrtf(sum / 32.0f);
+            alpha_group[h] *= isfinite(rms) && rms > 0.0f ? 1.0f / (1.0f + pars[6] / rms) : 0.0f;
+        }
+    }
+
+    const float residual_old_scale[2] = {
+        residual_kind == 1 ? 0.0f : residual_kind == 0 ? __half2float(residual_q4[ib0].d) :
+        residual_kind == 2 ? __half2float(residual_iq4[ib0].d) : __half2float(residual_q8[ib0].d),
+        residual_kind == 1 ? 0.0f : residual_kind == 0 ? __half2float(residual_q4[ib1].d) :
+        residual_kind == 2 ? __half2float(residual_iq4[ib1].d) : __half2float(residual_q8[ib1].d),
+    };
+    const float residual_value[2] = {
+        residual_kind == 1 ? ((const float *) residual_data)[ib0 * 32 + lane] :
+        residual_kind == 0 ? q4_0_value(residual_q4[ib0], lane) :
+        residual_kind == 2 ? iq4_nl_value(residual_iq4[ib0], lane) : q8_0_value(residual_q8[ib0], lane),
+        residual_kind == 1 ? ((const float *) residual_data)[ib1 * 32 + lane] :
+        residual_kind == 0 ? q4_0_value(residual_q4[ib1], lane) :
+        residual_kind == 2 ? iq4_nl_value(residual_iq4[ib1], lane) : q8_0_value(residual_q8[ib1], lane),
+    };
+    const float weight_old[2] = { q2_0_value(*weight, lane), q2_0_value(*weight, lane + 32) };
+
+    float momentum_new[2];
+    float target[2];
+    float next_residual[2];
+    const float g_in[2] = { g_low, g_high };
+    for (int h = 0; h < 2; ++h) {
+        float g = isfinite(g_in[h]) ? g_in[h] : 0.0f;
+        if (gclip > 0.0f) {
+            g = fmaxf(-gclip, fminf(gclip, g));
+        }
+        float a = alpha_group[h];
+        if (fused_scale && pars[5] == -1) {
+            const float magnitude = fabsf(momentum_value[h]);
+            a = alpha * (isfinite(magnitude) && magnitude > 0.0f ? magnitude / (magnitude + pars[6]) : 0.0f);
+        }
+        float m = beta * momentum_value[h] + (1.0f - beta) * g;
+        m = isfinite(m) ? m : 0.0f;
+        m = fmaxf(-128.0f * 65504.0f, fminf(128.0f * 65504.0f, m));
+        momentum_new[h] = m;
+        if (fused_scale && pars[5] == -2) {
+            const float magnitude = fabsf(m);
+            a = alpha * (isfinite(magnitude) && magnitude > 0.0f ? magnitude / (magnitude + pars[6]) : 0.0f);
+        }
+        const float direction = m > 0.0f ? 1.0f : (m < 0.0f ? -1.0f : 0.0f);
+        float r = fmaf(-a, direction + wd * weight_old[h], residual_value[h]);
+        float t = residual_kind == 1 ? weight_old[h] + r :
+                  weight_old[h] + residual_value[h] - a * (direction + wd * weight_old[h]);
+        const float unclipped = t;
+        t = isfinite(t) ? t : weight_old[h];
+        const float limit = 2.0f * 65504.0f;
+        t = fmaxf(-limit, fminf(limit, t));
+        if (residual_kind == 1 && t != unclipped) {
+            r = t - weight_old[h];
+        }
+        target[h] = t;
+        next_residual[h] = r;
+    }
+
+    const float amax = warp_reduce_max(fmaxf(fabsf(target[0]), fabsf(target[1])));
+    const float d = amax;
+    const float inverse = d > 0.0f ? 1.0f / d : 0.0f;
+    const int q0 = max(0, min(3, (int) roundf(target[0] * inverse) + 1));
+    const int q1 = max(0, min(3, (int) roundf(target[1] * inverse) + 1));
+    if (lane == 0) {
+        weight->d = __float2half(d);
+    }
+    const int base = (lane & 7) * 4;
+    const bool high = lane >= 8;
+    int packed = 0;
+    #pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        const int ql = __shfl_sync(0xffffffff, q0, base + k);
+        const int qh = __shfl_sync(0xffffffff, q1, base + k);
+        packed |= (high ? qh : ql) << (2 * k);
+    }
+    if (lane < 16) {
+        weight->qs[lane] = (uint8_t) packed;
+    }
+    const float stored_scale = __half2float(__float2half(d));
+    const float weight_new[2] = {
+        stored_scale * (float) (q0 - 1),
+        stored_scale * (float) (q1 - 1),
+    };
+
+    for (int h = 0; h < 2; ++h) {
+        const int64_t i = ib0 + h;
+        float residual_new = target[h] - weight_new[h];
+        residual_new = isfinite(residual_new) ? residual_new : 0.0f;
+        residual_new = fmaxf(-8.0f * 65504.0f, fminf(8.0f * 65504.0f, residual_new));
+        if (residual_kind == 1) {
+            const float value = next_residual[h] + (weight_old[h] - weight_new[h]);
+            ((float *) residual_data)[i * 32 + lane] = isfinite(value) ? value : 0.0f;
+        } else if (residual_kind == 0) {
+            qlion_qat_store_q4_0(residual_q4 + i, residual_new, lane, fast_state_scale, residual_old_scale[h]);
+        } else if (residual_kind == 2) {
+            qlion_qat_store_iq4(residual_iq4 + i, residual_new, lane, fast_state_scale, residual_old_scale[h]);
+        } else {
+            qlion_qat_store_q8_reuse(residual_q8 + i, residual_new, lane, fast_state_scale, residual_old_scale[h]);
+        }
+        if (momentum_kind == 0) {
+            qlion_qat_store_q8_reuse(momentum_q8 + i, momentum_new[h], lane, fast_state_scale, momentum_old_scale[h]);
+        } else {
+            qlion_qat_store_iq4(momentum_iq4 + i, momentum_new[h], lane, fast_state_scale, momentum_old_scale[h]);
+        }
+    }
+}
 
 template<ggml_type weight_type>
 static __global__ void
@@ -894,11 +1246,17 @@ opt_step_qlion_qat_tied_apply(
         const float * __restrict__
             tile_grad,
 
-        block_q8_0 * __restrict__
-            momentum,
+        void * __restrict__
+            momentum_data,
 
-        block_q4_0 * __restrict__
-            residual,
+        const int
+            momentum_kind,
+
+        void * __restrict__
+            residual_data,
+
+        const int
+            residual_kind,
 
         const float * __restrict__
             pars,
@@ -961,8 +1319,10 @@ opt_step_qlion_qat_tied_apply(
 
     opt_step_qlion_qat_apply<weight_type>(
         weight_data,
-        momentum,
-        residual,
+        momentum_data,
+        momentum_kind,
+        residual_data,
+        residual_kind,
         pars,
         scale_blocks,
         ib,
@@ -1219,12 +1579,13 @@ template<ggml_type weight_type, bool grad_q8>
 static __global__ void opt_step_qlion_qat(
         void * __restrict__ weight_data,
         const void * __restrict__ grad,
-        block_q8_0 * __restrict__ momentum,
-        block_q4_0 * __restrict__ residual,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
         const float * __restrict__ pars,
         int64_t scale_blocks,
-        int64_t n_blocks,
-        bool fp32_residual) {
+        int64_t n_blocks) {
 
     const int warp =
         threadIdx.x >> 5;
@@ -1247,17 +1608,53 @@ static __global__ void opt_step_qlion_qat(
 
     opt_step_qlion_qat_apply<weight_type>(
         weight_data,
-        momentum,
-        residual,
+        momentum_data,
+        momentum_kind,
+        residual_data,
+        residual_kind,
         pars,
         scale_blocks,
         ib,
         lane,
-        g,
-        fp32_residual
+        g
     );
 }
 
+
+template <bool grad_q8>
+static __global__ void opt_step_qlion_qat_q2_0(
+        void * __restrict__ weight_data,
+        const void * __restrict__ grad,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
+        const float * __restrict__ pars,
+        int64_t scale_blocks,
+        int64_t n_blocks) {
+
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int64_t ib = (int64_t) blockIdx.x * QLION_QAT_WARPS_PER_BLOCK + warp;
+    if (ib >= n_blocks) {
+        return;
+    }
+
+    float g0;
+    float g1;
+    if constexpr (grad_q8) {
+        const block_q8_0 * g = (const block_q8_0 *) grad + 2 * ib;
+        g0 = __half2float(g[0].d) * (float) g[0].qs[lane];
+        g1 = __half2float(g[1].d) * (float) g[1].qs[lane];
+    } else {
+        const float * g = (const float *) grad + ib * 64;
+        g0 = g[lane];
+        g1 = g[32 + lane];
+    }
+
+    opt_step_qlion_qat_apply_q2_0(weight_data, momentum_data, momentum_kind, residual_data,
+        residual_kind, pars, scale_blocks, ib, lane, g0, g1);
+}
 
 static __global__ void qlion_qat_id_gather_expert_batch_padded(
         const float * __restrict__ activations,
@@ -1384,8 +1781,10 @@ static __global__ void opt_step_qlion_qat_id_apply_gemm(
         const float * __restrict__ grad,
         const int32_t * __restrict__ expert_offsets,
         const int32_t * __restrict__ routes,
-        block_q8_0 * __restrict__ momentum,
-        block_q4_0 * __restrict__ residual,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
         const float * __restrict__ pars,
         int64_t scale_blocks,
         int64_t n_blocks_row,
@@ -1487,8 +1886,10 @@ static __global__ void opt_step_qlion_qat_id_apply_gemm(
 
     opt_step_qlion_qat_apply<weight_type>(
         weight_data,
-        momentum,
-        residual,
+        momentum_data,
+        momentum_kind,
+        residual_data,
+        residual_kind,
         pars,
         scale_blocks,
         global_ib,
@@ -1502,8 +1903,10 @@ static __global__ void opt_step_qlion_qat_rows(
         void * __restrict__ weight_data,
         const float * __restrict__ grad,
         const int32_t * __restrict__ ids,
-        block_q8_0 * __restrict__ momentum,
-        block_q4_0 * __restrict__ residual,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
         const float * __restrict__ pars,
         int64_t scale_blocks,
         int64_t n_blocks_row,
@@ -1554,7 +1957,7 @@ static __global__ void opt_step_qlion_qat_rows(
         }
     }
     const int64_t ib = row * n_blocks_row + block;
-    opt_step_qlion_qat_apply<weight_type>(weight_data, momentum, residual, pars, scale_blocks, ib, lane, g);
+    opt_step_qlion_qat_apply<weight_type>(weight_data, momentum_data, momentum_kind, residual_data, residual_kind, pars, scale_blocks, ib, lane, g);
 }
 
 template<ggml_type weight_type, bool dense_update = false>
@@ -1563,8 +1966,10 @@ static __global__ void opt_step_qlion_qat_sparse_rows(
         const block_q8_0 * __restrict__ grad,
         const int32_t * __restrict__ ids,
         const int32_t * __restrict__ count,
-        block_q8_0 * __restrict__ momentum,
-        block_q4_0 * __restrict__ residual,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
         const float * __restrict__ pars,
         int64_t scale_blocks,
         int64_t n_blocks_row,
@@ -1592,7 +1997,105 @@ static __global__ void opt_step_qlion_qat_sparse_rows(
         const block_q8_0 q = grad[slot*n_blocks_row + block];
         g = __half2float(q.d) * (float) q.qs[lane];
     }
-    opt_step_qlion_qat_apply<weight_type>(weight_data, momentum, residual, pars, scale_blocks, ib, lane, g);
+    opt_step_qlion_qat_apply<weight_type>(weight_data, momentum_data, momentum_kind, residual_data, residual_kind, pars, scale_blocks, ib, lane, g);
+}
+
+static __global__ void opt_step_qlion_qat_rows_q2_0(
+        void * __restrict__ weight_data,
+        const float * __restrict__ grad,
+        const int32_t * __restrict__ ids,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
+        const float * __restrict__ pars,
+        int64_t scale_blocks,
+        int64_t n_blocks_row,
+        int64_t n_rows,
+        int64_t n_indices) {
+
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int64_t task = (int64_t) blockIdx.x * QLION_QAT_WARPS_PER_BLOCK + warp;
+    if (task >= n_indices * n_blocks_row) {
+        return;
+    }
+    const int64_t index = task / n_blocks_row;
+    const int64_t block = task % n_blocks_row;
+    if (index >= n_indices) {
+        return;
+    }
+    const int32_t row = ids[index];
+    if (row < 0 || row >= n_rows) {
+        return;
+    }
+    for (int64_t i = 0; i < index; ++i) {
+        if (ids[i] == row) {
+            return;
+        }
+    }
+    float g0 = 0.0f;
+    float g1 = 0.0f;
+    for (int64_t i = index; i < n_indices; ++i) {
+        if (ids[i] != row) {
+            continue;
+        }
+        const float * g = grad + i * n_blocks_row * 64 + block * 64;
+        g0 += g[lane];
+        g1 += g[32 + lane];
+    }
+    const int64_t ib = row * n_blocks_row + block;
+    opt_step_qlion_qat_apply_q2_0(weight_data, momentum_data, momentum_kind, residual_data,
+        residual_kind, pars, scale_blocks, ib, lane, g0, g1);
+}
+
+template <bool dense_update>
+static __global__ void opt_step_qlion_qat_sparse_rows_q2_0(
+        void * __restrict__ weight_data,
+        const block_q8_0 * __restrict__ grad,
+        const int32_t * __restrict__ ids,
+        const int32_t * __restrict__ count,
+        void * __restrict__ momentum_data,
+        const int momentum_kind,
+        void * __restrict__ residual_data,
+        const int residual_kind,
+        const float * __restrict__ pars,
+        int64_t scale_blocks,
+        int64_t n_blocks_row,
+        int64_t n_rows,
+        int64_t capacity) {
+
+    const int warp = threadIdx.x >> 5;
+    const int lane = threadIdx.x & 31;
+    const int64_t task = (int64_t) blockIdx.x * QLION_QAT_WARPS_PER_BLOCK + warp;
+    if (task >= (dense_update ? n_rows : (int64_t) *count) * n_blocks_row) {
+        return;
+    }
+    const int64_t index = task / n_blocks_row;
+    int64_t slot = index;
+    if (dense_update) {
+        slot = -1;
+        for (int32_t i = 0; i < *count; ++i) {
+            if (ids[i] == index) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    const int64_t block = task % n_blocks_row;
+    assert(*count <= capacity);
+    const int32_t row = dense_update ? index : ids[slot];
+    assert(row >= 0 && row < n_rows);
+    const int64_t ib = (int64_t) row * n_blocks_row + block;
+    float g0 = 0.0f;
+    float g1 = 0.0f;
+    if (slot >= 0) {
+        const block_q8_0 * q = grad + (slot * n_blocks_row + block) * 2;
+        g0 = __half2float(q[0].d) * (float) q[0].qs[lane];
+        g1 = __half2float(q[1].d) * (float) q[1].qs[lane];
+    }
+    opt_step_qlion_qat_apply_q2_0(weight_data, momentum_data, momentum_kind, residual_data,
+        residual_kind, pars, scale_blocks, ib, lane, g0, g1);
 }
 
 void ggml_cuda_opt_step_qlion_qat_tied(
@@ -1654,12 +2157,18 @@ void ggml_cuda_opt_step_qlion_qat_tied(
 
     GGML_ASSERT(
         momentum->type ==
-            GGML_TYPE_Q8_0
+            GGML_TYPE_Q8_0 ||
+        momentum->type ==
+            GGML_TYPE_IQ4_NL
     );
 
     GGML_ASSERT(
         residual->type ==
-            GGML_TYPE_Q4_0
+            GGML_TYPE_Q4_0 ||
+        residual->type ==
+            GGML_TYPE_IQ4_NL ||
+        residual->type ==
+            GGML_TYPE_Q8_0
     );
 
     GGML_ASSERT(
@@ -1915,11 +2424,9 @@ void ggml_cuda_opt_step_qlion_qat_tied(
 
                     tile_grad.ptr,
 
-                    (block_q8_0 *)
-                        momentum->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum),
 
-                    (block_q4_0 *)
-                        residual->data,
+                    residual->data, qlion_qat_residual_kind(residual),
 
                     (const float *)
                         pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
@@ -1933,8 +2440,8 @@ void ggml_cuda_opt_step_qlion_qat_tied(
         } else if (weight->type == GGML_TYPE_Q8_0) {
             opt_step_qlion_qat_tied_apply<GGML_TYPE_Q8_0>
                 <<<apply_blocks, QLION_QAT_THREADS, 0, stream>>>(
-                    weight->data, tile_grad.ptr, (block_q8_0 *) momentum->data,
-                    (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
+                    weight->data, tile_grad.ptr, momentum->data, qlion_qat_momentum_kind(momentum),
+                    residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
                     n_blocks_row, row_base, tile_rows);
         } else {
 
@@ -1947,11 +2454,9 @@ void ggml_cuda_opt_step_qlion_qat_tied(
 
                     tile_grad.ptr,
 
-                    (block_q8_0 *)
-                        momentum->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum),
 
-                    (block_q4_0 *)
-                        residual->data,
+                    residual->data, qlion_qat_residual_kind(residual),
 
                     (const float *)
                         pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
@@ -2095,13 +2600,16 @@ void ggml_cuda_opt_step_qlion_qat(ggml_backend_cuda_context & ctx, ggml_tensor *
         }
         return;
     }
-    GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
+    GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q2_0 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT((grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0) &&
-        momentum->type == GGML_TYPE_Q8_0 && (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32));
+        ((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+        (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32 || residual->type == GGML_TYPE_IQ4_NL || residual->type == GGML_TYPE_Q8_0)));
     GGML_ASSERT(pars->type == GGML_TYPE_F32 && (ggml_nelements(pars) == 5 || ggml_nelements(pars) == 8 || ggml_nelements(pars) == 9 || ggml_nelements(pars) == 9 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad));
     GGML_ASSERT(ggml_is_contiguous(momentum) && ggml_is_contiguous(residual) && ggml_is_contiguous(pars));
-    const int64_t n_blocks = ggml_nelements(weight) / 32;
+    const int64_t block_size = weight->type == GGML_TYPE_Q2_0 ? 64 : 32;
+    GGML_ASSERT(ggml_nelements(weight) % block_size == 0);
+    const int64_t n_blocks = ggml_nelements(weight) / block_size;
     const int64_t grid_blocks =
         (
             n_blocks +
@@ -2109,30 +2617,38 @@ void ggml_cuda_opt_step_qlion_qat(ggml_backend_cuda_context & ctx, ggml_tensor *
             1
         ) /
     QLION_QAT_WARPS_PER_BLOCK;
-    if (weight->type == GGML_TYPE_MXFP4 && grad->type == GGML_TYPE_Q8_0) {
+    if (weight->type == GGML_TYPE_Q2_0 && grad->type == GGML_TYPE_Q8_0) {
+        opt_step_qlion_qat_q2_0<true><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
+    } else if (weight->type == GGML_TYPE_Q2_0) {
+        opt_step_qlion_qat_q2_0<false><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
+    } else if (weight->type == GGML_TYPE_MXFP4 && grad->type == GGML_TYPE_Q8_0) {
         opt_step_qlion_qat<GGML_TYPE_MXFP4, true><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
-            weight->data, grad->data, (block_q8_0 *) momentum->data,
-            (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks, residual->type == GGML_TYPE_F32);
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
     } else if (weight->type == GGML_TYPE_MXFP4) {
         opt_step_qlion_qat<GGML_TYPE_MXFP4, false><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
-            weight->data, grad->data, (block_q8_0 *) momentum->data,
-            (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks, residual->type == GGML_TYPE_F32);
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
     } else if (weight->type == GGML_TYPE_Q8_0 && grad->type == GGML_TYPE_Q8_0) {
         opt_step_qlion_qat<GGML_TYPE_Q8_0, true><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
-            weight->data, grad->data, (block_q8_0 *) momentum->data,
-            (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks, residual->type == GGML_TYPE_F32);
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
     } else if (weight->type == GGML_TYPE_Q8_0) {
         opt_step_qlion_qat<GGML_TYPE_Q8_0, false><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
-            weight->data, grad->data, (block_q8_0 *) momentum->data,
-            (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks, residual->type == GGML_TYPE_F32);
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
     } else if (grad->type == GGML_TYPE_Q8_0) {
         opt_step_qlion_qat<GGML_TYPE_Q4_0, true><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
-            weight->data, grad->data, (block_q8_0 *) momentum->data,
-            (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks, residual->type == GGML_TYPE_F32);
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
     } else {
         opt_step_qlion_qat<GGML_TYPE_Q4_0, false><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
-            weight->data, grad->data, (block_q8_0 *) momentum->data,
-            (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks, residual->type == GGML_TYPE_F32);
+            weight->data, grad->data, momentum->data, qlion_qat_momentum_kind(momentum),
+            residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks);
     }
 }
 
@@ -2180,11 +2696,14 @@ void ggml_cuda_opt_step_qlion_qat_id(
     );
 
     GGML_ASSERT(
-        momentum->type == GGML_TYPE_Q8_0
+        momentum->type == GGML_TYPE_Q8_0 ||
+        momentum->type == GGML_TYPE_IQ4_NL
     );
 
     GGML_ASSERT(
-        residual->type == GGML_TYPE_Q4_0
+        residual->type == GGML_TYPE_Q4_0 ||
+        residual->type == GGML_TYPE_IQ4_NL ||
+        residual->type == GGML_TYPE_Q8_0
     );
 
     GGML_ASSERT(
@@ -2381,7 +2900,7 @@ void ggml_cuda_opt_step_qlion_qat_id(
                     weight->data, nullptr,
                     (const float *) activations->data, (const float *) grad->data,
                     expert_offsets.ptr, routes.ptr,
-                    (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                     (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
                     n_blocks_row, rows, (int32_t) n_act_used, (int32_t) n_used, expert_base, batch_count, 0);
             } else if (weight->type == GGML_TYPE_Q8_0) {
@@ -2389,7 +2908,7 @@ void ggml_cuda_opt_step_qlion_qat_id(
                     weight->data, nullptr,
                     (const float *) activations->data, (const float *) grad->data,
                     expert_offsets.ptr, routes.ptr,
-                    (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                     (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
                     n_blocks_row, rows, (int32_t) n_act_used, (int32_t) n_used, expert_base, batch_count, 0);
             } else {
@@ -2397,7 +2916,7 @@ void ggml_cuda_opt_step_qlion_qat_id(
                     weight->data, nullptr,
                     (const float *) activations->data, (const float *) grad->data,
                     expert_offsets.ptr, routes.ptr,
-                    (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                     (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
                     n_blocks_row, rows, (int32_t) n_act_used, (int32_t) n_used, expert_base, batch_count, 0);
             }
@@ -2586,8 +3105,8 @@ const int64_t gather_blocks =
                     expert_offsets.ptr,
                     routes.ptr,
 
-                    (block_q8_0 *) momentum->data,
-                    (block_q4_0 *) residual->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum),
+                    residual->data, qlion_qat_residual_kind(residual),
                     (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
 
                     n_blocks_row,
@@ -2605,7 +3124,7 @@ const int64_t gather_blocks =
                     weight->data, expert_grad.ptr,
                     (const float *) activations->data, (const float *) grad->data,
                     expert_offsets.ptr, routes.ptr,
-                    (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                     (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
                     n_blocks_row, rows, (int32_t) n_act_used, (int32_t) n_used,
                     expert_base, batch_count, cap);
@@ -2621,8 +3140,8 @@ const int64_t gather_blocks =
                     expert_offsets.ptr,
                     routes.ptr,
 
-                    (block_q8_0 *) momentum->data,
-                    (block_q4_0 *) residual->data,
+                    momentum->data, qlion_qat_momentum_kind(momentum),
+                    residual->data, qlion_qat_residual_kind(residual),
                     (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
 
                     n_blocks_row,
@@ -2648,12 +3167,16 @@ void ggml_cuda_opt_step_qlion_qat_rows(ggml_backend_cuda_context & ctx, ggml_ten
     ggml_tensor * momentum = dst->src[3];
     ggml_tensor * residual = dst->src[4];
     const ggml_tensor * pars = dst->src[5];
-    GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
+    GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q2_0 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(grad->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0 && pars->type == GGML_TYPE_F32);
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+        (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_IQ4_NL || residual->type == GGML_TYPE_Q8_0) &&
+        pars->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
     GGML_ASSERT(ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
-    const int64_t n_blocks_row = weight->ne[0] / 32;
+    const int64_t block_size = weight->type == GGML_TYPE_Q2_0 ? 64 : 32;
+    GGML_ASSERT(weight->ne[0] % block_size == 0);
+    const int64_t n_blocks_row = weight->ne[0] / block_size;
     const int64_t n_indices = ggml_nelements(ids);
     const int64_t n_blocks = n_indices * n_blocks_row;
     const int64_t grid_blocks =
@@ -2663,20 +3186,25 @@ void ggml_cuda_opt_step_qlion_qat_rows(ggml_backend_cuda_context & ctx, ggml_ten
             1
         ) /
         QLION_QAT_WARPS_PER_BLOCK;
-    if (weight->type == GGML_TYPE_MXFP4) {
+    if (weight->type == GGML_TYPE_Q2_0) {
+        opt_step_qlion_qat_rows_q2_0<<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
+            weight->data, (const float *) grad->data, (const int32_t *) ids->data,
+            momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
+            n_blocks_row, weight->ne[1], n_indices);
+    } else if (weight->type == GGML_TYPE_MXFP4) {
         opt_step_qlion_qat_rows<GGML_TYPE_MXFP4><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
             weight->data, (const float *) grad->data, (const int32_t *) ids->data,
-            (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
+            momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
             n_blocks_row, weight->ne[1], n_indices);
     } else if (weight->type == GGML_TYPE_Q8_0) {
         opt_step_qlion_qat_rows<GGML_TYPE_Q8_0><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
             weight->data, (const float *) grad->data, (const int32_t *) ids->data,
-            (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
+            momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
             n_blocks_row, weight->ne[1], n_indices);
     } else {
         opt_step_qlion_qat_rows<GGML_TYPE_Q4_0><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
             weight->data, (const float *) grad->data, (const int32_t *) ids->data,
-            (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data, (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
+            momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual), (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9,
             n_blocks_row, weight->ne[1], n_indices);
     }
 }
@@ -2690,7 +3218,9 @@ void ggml_cuda_opt_step_qlion_qat_sparse_rows(ggml_backend_cuda_context & ctx, g
     ggml_tensor * residual = dst->src[5];
     const ggml_tensor * pars = dst->src[6];
     const int64_t capacity = ggml_nrows(grad);
-    const int64_t n_blocks_row = weight->ne[0] / 32;
+    const int64_t block_size = weight->type == GGML_TYPE_Q2_0 ? 64 : 32;
+    GGML_ASSERT(weight->ne[0] % block_size == 0);
+    const int64_t n_blocks_row = weight->ne[0] / block_size;
     const bool dense_update = ggml_get_op_params_i32(dst, 0) == 1;
     const int64_t n_tasks = (dense_update ? weight->ne[1] : capacity) * n_blocks_row;
     if (n_tasks == 0) {
@@ -2698,20 +3228,25 @@ void ggml_cuda_opt_step_qlion_qat_sparse_rows(ggml_backend_cuda_context & ctx, g
     }
     const int64_t grid_blocks = (n_tasks + QLION_QAT_WARPS_PER_BLOCK - 1) / QLION_QAT_WARPS_PER_BLOCK;
     auto launch = [&](auto mode) {
-        if (weight->type == GGML_TYPE_MXFP4) {
+        if (weight->type == GGML_TYPE_Q2_0) {
+            opt_step_qlion_qat_sparse_rows_q2_0<decltype(mode)::value><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
+                weight->data, (const block_q8_0 *) grad->data, (const int32_t *) ids->data,
+                (const int32_t *) count->data, momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
+                (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks_row, weight->ne[1], capacity);
+        } else if (weight->type == GGML_TYPE_MXFP4) {
             opt_step_qlion_qat_sparse_rows<GGML_TYPE_MXFP4, decltype(mode)::value><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
                 weight->data, (const block_q8_0 *) grad->data, (const int32_t *) ids->data,
-                (const int32_t *) count->data, (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                (const int32_t *) count->data, momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                 (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks_row, weight->ne[1], capacity);
         } else if (weight->type == GGML_TYPE_Q8_0) {
             opt_step_qlion_qat_sparse_rows<GGML_TYPE_Q8_0, decltype(mode)::value><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
                 weight->data, (const block_q8_0 *) grad->data, (const int32_t *) ids->data,
-                (const int32_t *) count->data, (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                (const int32_t *) count->data, momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                 (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks_row, weight->ne[1], capacity);
         } else {
             opt_step_qlion_qat_sparse_rows<GGML_TYPE_Q4_0, decltype(mode)::value><<<grid_blocks, QLION_QAT_THREADS, 0, ctx.stream()>>>(
                 weight->data, (const block_q8_0 *) grad->data, (const int32_t *) ids->data,
-                (const int32_t *) count->data, (block_q8_0 *) momentum->data, (block_q4_0 *) residual->data,
+                (const int32_t *) count->data, momentum->data, qlion_qat_momentum_kind(momentum), residual->data, qlion_qat_residual_kind(residual),
                 (const float *) pars->data, ggml_nelements(pars) == 5 ? 0 : ggml_nelements(pars) <= 9 ? -1 : ggml_nelements(pars) - 9, n_blocks_row, weight->ne[1], capacity);
         }
     };
