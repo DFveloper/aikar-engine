@@ -32,6 +32,7 @@
 #include "ggml-cuda/turboquant.cuh"
 #include "ggml-cuda/fattn-back.cuh"
 #include "ggml-cuda/fp8.cuh"
+#include "ggml-cuda/volta-nvfp4.cuh"
 #include "ggml-cuda/fusion.cuh"
 #include "ggml-cuda/moe-weighted-reduction.cuh"
 #include "ggml-cuda/snake.cuh"
@@ -1066,6 +1067,7 @@ struct ggml_backend_cuda_buffer_context {
     }
 
     ~ggml_backend_cuda_buffer_context() {
+        ggml_cuda_set_device(device);
         CUDA_CHECK(cudaFree(dev_ptr));
     }
 };
@@ -1077,6 +1079,22 @@ static void ggml_backend_cuda_buffer_free_buffer(ggml_backend_buffer_t buffer) {
 
 static bool ggml_backend_buffer_is_cuda(ggml_backend_buffer_t buffer) {
     return buffer->iface.free_buffer == ggml_backend_cuda_buffer_free_buffer;
+}
+
+static const void * ggml_cuda_volta_nvfp4_weights_get(const ggml_tensor * dst, int device) {
+    if (ggml_cuda_high_precision() || !ggml_cuda_volta_nvfp4_supported(dst, ggml_cuda_info().devices[device].cc)) {
+        return nullptr;
+    }
+    const ggml_tensor * w = dst->src[0];
+    if (!w->buffer || !ggml_backend_buffer_is_cuda(w->buffer) ||
+            ggml_backend_buffer_get_usage(w->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
+        return nullptr;
+    }
+    auto * ctx = (ggml_backend_cuda_buffer_context *) w->buffer->context;
+    if (ctx->device != device) {
+        return nullptr;
+    }
+    return w->data;
 }
 
 static void * ggml_backend_cuda_buffer_get_base(ggml_backend_buffer_t buffer) {
@@ -2751,6 +2769,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         return false;
     }
 
+    if (const void * weights = ggml_cuda_volta_nvfp4_weights_get(dst, ctx.device)) {
+        ggml_cuda_mul_mat_volta_nvfp4(ctx, dst, weights);
+        return ggml_get_src_scale(dst, 0) != nullptr;
+    }
+
     // mmvq and mmq can fold the weight scale (src[2]) into their epilogue for NVFP4 per-tensor scales, few-row mmq for F8_E4M3
     const bool scale_fold = ggml_get_src_scale(dst, 0) != NULL &&
         (src0->type == GGML_TYPE_NVFP4 || src0->type == GGML_TYPE_F8_E4M3) && ggml_nelements(ggml_get_src_scale(dst, 0)) == 1;
@@ -2875,6 +2898,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
     const ggml_tensor * ids  = dst->src[2];
+
+    if (const void * weights = ggml_cuda_volta_nvfp4_weights_get(dst, ctx.device)) {
+        ggml_cuda_mul_mat_id_volta_nvfp4(ctx, dst, weights);
+        return ggml_get_src_scale(dst, 0) != nullptr;
+    }
 
     if (!ggml_cuda_high_precision() && ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) {
         GGML_ASSERT(ggml_is_quantized(src0->type));
@@ -4981,6 +5009,9 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
     static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
 
     ggml_tensor * node = cgraph->nodes[i];
+    if (ggml_cuda_volta_nvfp4_weights_get(node, cuda_ctx->device)) {
+        return 0;
+    }
     if (node->op == GGML_OP_SCALE && i + 1 < cgraph->n_nodes) {
         ggml_tensor * concat = cgraph->nodes[i + 1];
         const ggml_op ops[] = { GGML_OP_SCALE, GGML_OP_CONCAT };
@@ -7165,6 +7196,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 if (a->nb[0] != ggml_element_size(a) || b->nb[0] != ggml_element_size(b)) {
                     return false; // TODO this could in principle be implemented though currently there is no use case.
                 }
+                if ((op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) &&
+                        ggml_cuda_volta_nvfp4_supported(op, ggml_cuda_info().devices[dev_ctx->device].cc)) {
+                    return true;
+                }
                 if (b->type == GGML_TYPE_F16 && a->type != GGML_TYPE_F16 && !ggml_cuda_op_mul_mat_use_fwht(op)) {
                     return false;
                 }
@@ -7863,15 +7898,20 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
         const auto & info = ggml_cuda_info();
         bool has_fp8 = false;
         bool has_fp4 = false;
+        bool has_volta = false;
         for (int id = 0; id < info.device_count; ++id) {
+            has_volta |= info.devices[id].cc == GGML_CUDA_CC_VOLTA;
             has_fp8 |= fp8_mma_hardware_available(info.devices[id].cc);
             has_fp4 |= blackwell_mma_available(info.devices[id].cc);
-            if (has_fp8 && has_fp4) {
+            if (has_fp8 && has_fp4 && has_volta) {
                 break;
             }
         }
         if (has_fp8) {
             features.push_back({ "NATIVE_FP8", "1"});
+        }
+        if (has_volta) {
+            features.push_back({ "VOLTA_NVFP4", "1"});
         }
         if (has_fp4) {
             features.push_back({ "BLACKWELL_NATIVE_FP4", "1"});

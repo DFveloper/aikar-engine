@@ -134,6 +134,36 @@ static float dot_product_error(const ggml_type_traits_cpu * qfns_cpu, ggml_type 
     return std::max({err(result[0], ref00), err(result[1], ref10), err(result[bs], ref01), err(result[bs + 1], ref11)});
 }
 
+static int test_nvfp4_volta_embedding(bool verbose) {
+    const auto * traits = ggml_get_type_traits(GGML_TYPE_NVFP4);
+    const float levels[8] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6};
+    int failures = 0;
+    for (int code = 0; code < 256; ++code) {
+        uint8_t packed[36] = {};
+        std::fill(packed, packed + 4, uint8_t(code));
+        for (int j = 0; j < 32; ++j) {
+            packed[4 + j] = uint8_t((j % 16) | ((15 - j % 16) << 4));
+        }
+        float values[64];
+        traits->to_float(packed, values, 64);
+        const int e = (code >> 3) & 15, m = code & 7;
+        const float raw_scale = code == 127 ? 0.0f : std::ldexp(float(e ? 8 + m : m), e ? e - 10 : -9);
+        const uint16_t hs = ggml_fp32_to_fp16(raw_scale*128.0f);
+        for (int j = 0; j < 64; ++j) {
+            const uint8_t byte = packed[4 + (j/16)*8 + j % 8];
+            const int q = j % 16 < 8 ? byte & 15 : byte >> 4;
+            const float expected = (q & 8 ? -1.0f : 1.0f)*levels[q & 7]*raw_scale;
+            const uint16_t hq = uint16_t(((q & 8) << 12) | ((q & 7) << 9));
+            const float folded = ggml_fp16_to_fp32(ggml_fp32_to_fp16(ggml_fp16_to_fp32(hq)*ggml_fp16_to_fp32(hs)));
+            failures += values[j] != expected || folded*128.0f != expected;
+        }
+    }
+    if (verbose || failures) {
+        printf("NVFP4 Volta embedding (all scale bytes and E2M1 codes): %s\n", RESULT_STR[failures != 0]);
+    }
+    return failures;
+}
+
 static int test_nvfp4_rows(bool verbose) {
     const auto * traits = ggml_get_type_traits(GGML_TYPE_NVFP4);
     int failures = 0;
@@ -679,6 +709,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_f8_e4m3(verbose);
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_nvfp4_rows(verbose);
+    num_failed += test_nvfp4_volta_embedding(verbose);
     num_failed += test_fp4_kv(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
 

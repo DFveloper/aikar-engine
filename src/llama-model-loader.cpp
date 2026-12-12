@@ -1,6 +1,7 @@
 #include "llama-model-loader.h"
 
 #include "ggml-alloc.h"
+#include "ggml-impl.h"
 #include "ggml.h"
 #include "gguf.h"
 #include "llama-hparams.h"
@@ -1782,6 +1783,136 @@ const void * llama_model_loader::load_data_range(const llama_tensor_weight & w, 
     return data;
 }
 
+void llama_model_loader::prepare_gemma4_fusion(const llama_hparams & hp) {
+    const auto tn = LLM_TN(LLM_ARCH_GEMMA4);
+    int nqkv = 0, nmoe = 0;
+    for (int i = 0; i < (int) hp.n_layer(); ++i) {
+        auto find = [&](llm_tensor id, const char * suffix = "weight") {
+            return get_tensor_meta(tn(id, suffix, i).str().c_str());
+        };
+        auto add = [&](llm_tensor id, const char * suffix, std::initializer_list<ggml_tensor *> parts) {
+            const auto name = tn(id, suffix, i).str();
+            auto & f = fused_weights[name];
+            for (auto * t : parts) {
+                f.parts.push_back(require_weight(t->name));
+            }
+            f.meta = *f.parts.front().tensor;
+            ggml_set_name(&f.meta, name.c_str());
+            if (strcmp(suffix, "weight") == 0) {
+                f.meta.ne[1] = 0;
+                for (auto * t : parts) {
+                    f.meta.ne[1] += t->ne[1];
+                }
+                f.meta.nb[2] = f.meta.nb[1]*f.meta.ne[1];
+                f.meta.nb[3] = f.meta.nb[2]*f.meta.ne[2];
+            }
+            auto w = f.parts.front();
+            w.tensor = &f.meta;
+            for (auto * t : parts) {
+                weights_map.erase(t->name);
+            }
+            weights_map.emplace(name, w);
+            n_tensors -= int(parts.size()) - 1;
+        };
+        auto * q = find(LLM_TENSOR_ATTN_Q);
+        auto * k = find(LLM_TENSOR_ATTN_K);
+        auto * v = find(LLM_TENSOR_ATTN_V);
+        auto projection = [&](ggml_tensor * t, int64_t rows) {
+            return t && t->type == GGML_TYPE_Q4_0 && ggml_is_matrix(t) && t->ne[0] == hp.n_embd && t->ne[1] == rows;
+        };
+        if (!find(LLM_TENSOR_ATTN_QKV) && projection(q, int64_t(hp.n_head(i))*hp.n_embd_head_k(i)) &&
+                projection(k, hp.n_embd_k_gqa(i)) && projection(v, hp.n_embd_v_gqa(i))) {
+            add(LLM_TENSOR_ATTN_QKV, "weight", {q, k, v});
+            ++nqkv;
+        }
+        auto * gate = find(LLM_TENSOR_FFN_GATE_EXPS);
+        auto * up = find(LLM_TENSOR_FFN_UP_EXPS);
+        if (!gate || !up || gate->type != GGML_TYPE_NVFP4 || up->type != gate->type ||
+                !ggml_are_same_shape(gate, up) || gate->ne[0] != hp.n_embd || gate->ne[1] != hp.n_ff_exp() ||
+                gate->ne[2] != hp.n_expert || gate->ne[3] != 1 || find(LLM_TENSOR_FFN_GATE_UP_EXPS)) {
+            continue;
+        }
+        for (auto suffix : {"scale", "input_scale"}) {
+            auto * a = find(LLM_TENSOR_FFN_GATE_EXPS, suffix);
+            auto * b = find(LLM_TENSOR_FFN_UP_EXPS, suffix);
+            if (!a && !b && strcmp(suffix, "input_scale") == 0) {
+                continue;
+            }
+            if (!a || !b || a->type != GGML_TYPE_F32 || b->type != GGML_TYPE_F32 || !ggml_is_vector(a) ||
+                    !ggml_are_same_shape(a, b) || a->ne[0] != hp.n_expert || find(LLM_TENSOR_FFN_GATE_UP_EXPS, suffix)) {
+                throw std::runtime_error("Expected one gate and up scale per expert");
+            }
+            add(LLM_TENSOR_FFN_GATE_UP_EXPS, suffix, {a, b});
+        }
+        add(LLM_TENSOR_FFN_GATE_UP_EXPS, "weight", {gate, up});
+        ++nmoe;
+    }
+    LLAMA_LOG_INFO("%s: streaming %d QKV and %d gate/up layers\n", __func__, nqkv, nmoe);
+}
+
+void llama_model_loader::load_fused_weight(ggml_tensor * dst, const fused_weight & f) const {
+    auto read_scales = [&](const fused_weight & scales, int j) {
+        const auto & w = scales.parts.at(j);
+        std::vector<float> values(w.tensor->ne[0]);
+        const size_t bytes = ggml_nbytes(w.tensor);
+        const void * data = load_data_range(w, 0, bytes, values.data());
+        if (data != values.data()) {
+            memcpy(values.data(), data, bytes);
+        }
+        return values;
+    };
+    if (dst->type == GGML_TYPE_F32) {
+        auto a = read_scales(f, 0);
+        auto b = read_scales(f, 1);
+        for (size_t i = 0; i < a.size(); ++i) {
+            a[i] = std::max(a[i], b[i]);
+        }
+        ggml_backend_tensor_set(dst, a.data(), 0, ggml_nbytes(dst));
+        return;
+    }
+    std::vector<float> scales[2];
+    if (dst->type == GGML_TYPE_NVFP4) {
+        std::string name = dst->name;
+        name.replace(name.rfind('.'), std::string::npos, ".scale");
+        for (int j = 0; j < 2; ++j) {
+            scales[j] = read_scales(fused_weights.at(name), j);
+        }
+    }
+    std::vector<uint8_t> buf;
+    size_t offset = 0;
+    for (int64_t e = 0; e < dst->ne[2]; ++e) {
+        for (size_t j = 0; j < f.parts.size(); ++j) {
+            const auto & part = f.parts[j];
+            const size_t bytes = part.tensor->nb[2];
+            if (!use_mmap) {
+                buf.resize(bytes);
+            }
+            const void * data = load_data_range(part, e*bytes, bytes, buf.data());
+            if (dst->type == GGML_TYPE_NVFP4 && scales[j][e] < scales[1-j][e]) {
+                // Match the converter's UE4M3 rounding for the smaller projection scale.
+                const float ratio = scales[j][e]/scales[1-j][e];
+                uint8_t lut[256];
+                for (int x = 0; x < 256; ++x) {
+                    lut[x] = ggml_fp32_to_ue4m3(ggml_ue4m3_to_fp32(x)*ratio);
+                }
+                if (use_mmap) {
+                    buf.resize(bytes);
+                    memcpy(buf.data(), data, bytes);
+                }
+                const size_t block_size = ggml_type_size(GGML_TYPE_NVFP4);
+                for (size_t b = 0; b < bytes; b += block_size) {
+                    for (int s = 0; s < 4; ++s) {
+                        buf[b+s] = lut[buf[b+s]];
+                    }
+                }
+                data = buf.data();
+            }
+            ggml_backend_tensor_set(dst, data, offset, bytes);
+            offset += bytes;
+        }
+    }
+}
+
 bool llama_model_loader::load_all_data(
         struct ggml_context * ctx,
         std::vector<ggml_backend_buffer_t> & bufs,
@@ -1930,6 +2061,13 @@ bool llama_model_loader::load_all_data(
         }
 
         size_t n_size = ggml_nbytes(cur);
+
+        const auto fusion = fused_weights.find(cur->name);
+        if (fusion != fused_weights.end()) {
+            load_fused_weight(cur, fusion->second);
+            size_done += n_size;
+            continue;
+        }
 
         // Stage copied weights without faulting a second copy into the mapping.
         const bool from_mapping = lazy.has(cur) || (use_mmap && (cur->data == nullptr ||

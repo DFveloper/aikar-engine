@@ -2044,6 +2044,14 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         layers.resize(n_layer_all);
 
         // call the per-model loading function
+        const char * fuse = std::getenv("GGML_CUDA_NVFP4_VOLTA");
+        if (arch == LLM_ARCH_GEMMA4 && fuse && std::strcmp(fuse, "1") == 0 && n_gpu_layers > n_layer_all &&
+                !devices.empty() && std::all_of(devices.begin(), devices.end(), [](const auto & device) {
+                    return strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device.dev)), "CUDA") == 0;
+                }) && (split_mode == LLAMA_SPLIT_MODE_LAYER || split_mode == LLAMA_SPLIT_MODE_NONE) &&
+                !pimpl->has_tensor_overrides && !ml.qlion && !ml.files.empty() && !ml.use_direct_io) {
+            ml.prepare_gemma4_fusion(hparams);
+        }
         load_arch_tensors(ml);
 
         for (int i = 0; i < n_layer_all; ++i) {

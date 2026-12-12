@@ -497,3 +497,13 @@ endif()
     )
 
 llama_build(test-gemma4-loop.cpp LINK llama)
+
+if (GGML_CUDA AND NOT GGML_BACKEND_DL)
+    find_package(CUDAToolkit REQUIRED)
+    enable_language(CUDA)
+    llama_build(test-volta-nvfp4.cu LINK ggml ggml-cuda CUDA::cudart CUDA::cublas)
+    target_include_directories(test-volta-nvfp4 PRIVATE ../ggml/src ../ggml/src/ggml-cuda)
+    set_target_properties(test-volta-nvfp4 PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED YES)
+    llama_test(test-volta-nvfp4 LABEL cuda)
+    set_tests_properties(test-volta-nvfp4 PROPERTIES SKIP_RETURN_CODE 77)
+endif()

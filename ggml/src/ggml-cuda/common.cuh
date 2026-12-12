@@ -977,7 +977,9 @@ static __device__ __forceinline__ float ggml_cuda_e8m0_to_fp32(uint8_t x) {
 }
 
 static __device__ __forceinline__ float ggml_cuda_ue4m3_to_fp32(uint8_t x) {
-#if defined(GGML_USE_HIP) && defined(CDNA3) && defined(FP8_AVAILABLE)
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700 && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    return x == 0x7f ? 0.0f : __half2float(__ushort_as_half(uint16_t(x & 0x7f) << 7))*128.0f;
+#elif defined(GGML_USE_HIP) && defined(CDNA3) && defined(FP8_AVAILABLE)
     // ROCm does not support fp8 in software on devices with fp8 hardware,
     // but CDNA3 supports only e4m3_fnuz (no inf).
     const uint32_t bits = x * (x != 0x7F && x != 0xFF); // Convert NaN to 0.0f to match CPU implementation.

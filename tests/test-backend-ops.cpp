@@ -7816,8 +7816,13 @@ struct test_mul_mat_id : public test_case {
         }
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
+        return build_graph(ctx, nullptr);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
         // C^T = A * B^T: (k, m) * (k, n) => (m, n)
-        ggml_tensor * as = ggml_new_tensor_3d(ctx, type_a, k, m_v == 0 ? m : m_v, n_mats);
+        ggml_context * ctx_as = ctx_weights ? ctx_weights : ctx;
+        ggml_tensor * as = ggml_new_tensor_3d(ctx_as, type_a, k, m_v == 0 ? m : m_v, n_mats);
         if (m_v != 0) {
             as = ggml_view_3d(ctx, as, k, m, n_mats, as->nb[1], as->nb[2], 0);
         }
@@ -8277,8 +8282,18 @@ struct test_mul_mat_id_prec_src1_f32 : public test_mul_mat_id {
 struct test_mul_mat_id_w4a4 : public test_mul_mat_id {
     test_mul_mat_id_w4a4(ggml_type type_a = GGML_TYPE_NVFP4, ggml_type type_b = GGML_TYPE_F32,
             int n_mats = 8, int n_used = 2, bool b = false,
-            int64_t m = 32, int64_t n = 32, int64_t k = 256)
-        : test_mul_mat_id(type_a, type_b, n_mats, n_used, b, m, n, k) {}
+            int64_t m = 32, int64_t n = 32, int64_t k = 256,
+            int64_t m_v = 0, bool ids_offset = false, bool skip = false, int scale_gran = 0,
+            bool scale_view = false, float amax = 1.0f, bool b_param = false)
+        : test_mul_mat_id(type_a, type_b, n_mats, n_used, b, m, n, k, m_v, ids_offset, skip,
+            scale_gran, scale_view, amax, b_param) {}
+    bool use_weight_context() override { return true; }
+    double max_nmse_err(ggml_backend_t backend) override {
+        if (type_a == GGML_TYPE_NVFP4 && backend_has_feature(backend, "VOLTA_NVFP4")) {
+            return 2e-2;
+        }
+        return test_mul_mat_id::max_nmse_err(backend);
+    }
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
         return "MUL_MAT_ID_W4A4";
@@ -10864,6 +10879,14 @@ struct test_mul_mat_src1_q4 : public test_mul_mat {
 
     std::string vars() override {
         return test_mul_mat::vars() + ",src1_prec=q4";
+    }
+
+    double max_nmse_err(ggml_backend_t backend) override {
+        if (weights && type_a == GGML_TYPE_NVFP4 && backend_has_feature(backend, "VOLTA_NVFP4")) {
+            // W4A4 activation error; matched operands are tested separately.
+            return 2e-2;
+        }
+        return test_mul_mat::max_nmse_err(backend);
     }
 
     ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
@@ -16859,6 +16882,9 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_mul_mat_src1_q4(GGML_TYPE_NVFP4, GGML_TYPE_F32,   64, 13, 4608, {2, 3}, {1, 1}, {0, 2, 1, 3}));
     test_cases.emplace_back(new test_mul_mat        (GGML_TYPE_NVFP4, GGML_TYPE_F32, 1000, 13, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 5120));
     test_cases.emplace_back(new test_mul_mat        (GGML_TYPE_NVFP4, GGML_TYPE_F32,   64, 13, 4608, {2, 3}, {1, 1}, {0, 2, 1, 3}));
+    for (int n : {1, 7, 9, 17, 65, 129}) {
+        test_cases.emplace_back(new test_mul_mat_src1_q4(GGML_TYPE_NVFP4, GGML_TYPE_F32, 67, n, 192, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, true));
+    }
     // BF16 src1: 8-bit (NVFP4 value order) and 4-bit src1, contiguous and as a permuted view (rows 4*k values apart)
     for (int64_t n : {8, 13, 24}) {
         test_cases.emplace_back(new test_mul_mat        (GGML_TYPE_NVFP4, GGML_TYPE_BF16, 1000, n, 4608, {1, 1}, {1, 1}));

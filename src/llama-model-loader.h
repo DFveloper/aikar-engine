@@ -137,6 +137,14 @@ struct llama_model_loader {
     std::string arch_name;
     LLM_KV      llm_kv    = LLM_KV(LLM_ARCH_UNKNOWN);
 
+    struct fused_weight {
+        ggml_tensor meta;
+        std::vector<llama_tensor_weight> parts;
+    };
+    std::map<std::string, fused_weight> fused_weights;
+    void prepare_gemma4_fusion(const llama_hparams & hp);
+    void load_fused_weight(ggml_tensor * dst, const fused_weight & fusion) const;
+
     size_t size_done = 0;
     size_t size_data = 0;
     std::vector<llama_mmap::ranges> mmaps_used;
