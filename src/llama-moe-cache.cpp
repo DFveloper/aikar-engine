@@ -59,6 +59,7 @@ struct moe_cache_lru {
     // [n_layer] data of the slot maps, the experts at slot n_slots or later are not cached
     // the experts computed on the CPU read zero slots after the cached ones on the device
     std::vector<int32_t *> slot_map;
+    std::vector<uint8_t> protected_layers;
     std::vector<int32_t>   key_of;   // [n_slots] key of the expert in the slot, -1 if empty
 
     // one LRU list per class, the head is the least recently used end
@@ -85,6 +86,7 @@ struct moe_cache_lru {
         this->n_slots  = n_slots;
         this->empty    = n_slots;
         slot_map.assign(n_layer, nullptr);
+        protected_layers.assign(n_layer, 0);
         key_of.assign(n_slots, -1);
         prev.resize(n_slots);
         next.resize(n_slots);
@@ -196,7 +198,7 @@ struct moe_cache_lru {
     // the least recently used slot of list c that this plan() does not select, -1 if none
     int32_t candidate(int c, int32_t il) const {
         for (int32_t s = head[c]; s >= 0; s = next[s]) {
-            if (!is_selected(il, key_of[s])) {
+            if ((key_of[s] < 0 || !protected_layers[key_layer(key_of[s])]) && !is_selected(il, key_of[s])) {
                 return s;
             }
         }
@@ -982,6 +984,7 @@ struct llama_moe_cache::impl {
         std::vector<int32_t> cpu_experts;   // experts set in cpu_map
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
         bool training_resident = false;
+        bool core_resident = false;
         int32_t n_used = 0;                 // experts selected per token by the graph, set by build_lookup
         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
         std::vector<std::array<std::vector<float>, LLAMA_MOE_CACHE_SCALE_COUNT>> scales;
@@ -993,6 +996,7 @@ struct llama_moe_cache::impl {
         ggml_tensor * cached; // view of the bank used in place of the host experts
         llama_moe_cache_scales scales;
         ggml_tensor * training = nullptr;
+        ggml_tensor * resident = nullptr;
     };
 
     struct stats {
@@ -1044,12 +1048,16 @@ struct llama_moe_cache::impl {
     // views used by copy_experts
     ggml_context_ptr ctx_views;
     ggml_context_ptr ctx_training;
+    ggml_context_ptr ctx_resident;
     bool training_fixed = false;
+    bool prefill_core = false;
 
     impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
             n_expert_used(model.hparams.n_expert_used_max()),
             training_start(model.hparams.recurrent_loop ? model.hparams.recurrent_core_start : 0),
             training_end(model.hparams.recurrent_loop ? model.hparams.recurrent_core_end : model.layers.size()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)) {
+        const char * prefill = getenv("LLAMA_MOE_CACHE_PREFILL");
+        prefill_core = this->cpu_share == 0 && model.hparams.recurrent_loop && model.hparams.recurrent_passes > 1 && prefill && atoi(prefill) != 0;
         for (size_t i = 0; i < backends.size(); ++i) {
             const auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
             if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
@@ -1482,6 +1490,10 @@ struct llama_moe_cache::impl {
                 }
             }
         }
+        const char * resident = getenv("LLAMA_MOE_CACHE_RESIDENT_CORE");
+        if (!no_alloc && this->cpu_share == 0 && model.hparams.recurrent_loop && model.hparams.recurrent_passes > 1 && resident && atoi(resident) != 0) {
+            prepare_resident_core();
+        }
     }
 
     // the device that caches layer il
@@ -1738,8 +1750,9 @@ struct llama_moe_cache::impl {
         }
         const layer & l = layers[il];
 
-        // large batches use most experts of a layer, so they gain little from the cache and would evict the experts used in generation
-        if (training_fixed || n_tokens == 0 || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
+        // Large batches normally stream weights. Repeated core passes can reuse cached weights.
+        const bool repeated_prefill = prefill_core && il >= (int32_t) training_start && il < (int32_t) training_end;
+        if (training_fixed || l.core_resident || n_tokens == 0 || (n_tokens > max_batch && !repeated_prefill) || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
             return nullptr;
         }
         GGML_ASSERT(!cpu_part || l.slot_map_cpu != nullptr);
@@ -1857,7 +1870,44 @@ struct llama_moe_cache::impl {
         return bytes;
     }
 
-    bool make_training_resident(ggml_backend_t backend, const binding & b) {
+    void prepare_resident_core() {
+        if (bindings.empty()) return;
+        ctx_resident.reset(ggml_init({ bindings.size()*ggml_tensor_overhead(), nullptr, true }));
+        if (!ctx_resident) throw std::runtime_error("failed to create resident expert views");
+        size_t n_views = 0;
+        for (uint32_t il = training_start; il < training_end && il < layers.size(); ++il) {
+            layer & l = layers[il];
+            if (l.ig < 0 || l.experts.empty()) continue;
+            group & g = groups[l.ig];
+            const int64_t n = l.experts.front()->ne[2];
+            // Keep one complete layer available for adaptive cache fills.
+            if (g.dev.ok || g.n_slots - g.lru.n_filled < 2*n ||
+                    std::any_of(l.experts.begin(), l.experts.end(), [](const ggml_tensor * w) {
+                        return w->flags & GGML_TENSOR_FLAG_PARAM;
+                    })) continue;
+            ggml_backend_t device = devices[g.id].backend;
+            if (!make_layer_resident(device, bindings.at(l.experts.front()))) continue;
+            const int32_t * slots = g.lru.slot_map[il];
+            bool contiguous = slots && slots[0] >= 0 && slots[0] <= g.n_slots - n;
+            for (int64_t e = 1; contiguous && e < n; ++e) contiguous = slots[e] == slots[0] + e;
+            if (!contiguous) continue;
+            for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+                ggml_tensor * bank = g.banks[ip];
+                auto * view = ggml_view_3d(ctx_resident.get(), bank, bank->ne[0], bank->ne[1], n,
+                        bank->nb[1], bank->nb[2], size_t(slots[0])*bank->nb[2]);
+                ggml_format_name(view, "resident.%s", l.experts[ip]->name);
+                ggml_backend_view_init(view);
+                bindings.at(l.experts[ip]).resident = view;
+                ++n_views;
+            }
+            l.core_resident = true;
+            g.lru.protected_layers[il] = 1;
+            ggml_backend_synchronize(device);
+        }
+        LLAMA_LOG_INFO("%s: %zu expert tensors read directly from protected cache slots\n", __func__, n_views);
+    }
+
+    bool make_layer_resident(ggml_backend_t backend, const binding & b) {
         layer & l = layers[b.il];
         group & g = groups[l.ig];
         const ggml_tensor * w = l.experts[b.ip];
@@ -1880,7 +1930,7 @@ struct llama_moe_cache::impl {
             stats_large.misses += fills.size();
             stats_large.bytes += bytes;
             l.training_resident = true;
-            LLAMA_LOG_INFO("%s: frozen layer %d resident, %.2f MiB uploaded\n", __func__, b.il, bytes/1024.0/1024.0);
+            LLAMA_LOG_INFO("%s: layer %d resident, %.2f MiB uploaded\n", __func__, b.il, bytes/1024.0/1024.0);
         }
         return true;
     }
@@ -1899,7 +1949,7 @@ struct llama_moe_cache::impl {
                 })) continue;
             group & g = groups[l.ig];
             ggml_backend_t device = devices[g.id].backend;
-            if (!make_training_resident(device, bindings.at(l.experts.front()))) continue;
+            if (!make_layer_resident(device, bindings.at(l.experts.front()))) continue;
             const int32_t * slots = g.lru.slot_map[il];
             const int64_t n = l.experts.front()->ne[2];
             bool contiguous = slots && slots[0] >= 0 && slots[0] <= g.n_slots - n;
@@ -1919,9 +1969,10 @@ struct llama_moe_cache::impl {
         LLAMA_LOG_INFO("%s: %zu frozen expert tensors read directly from fixed cache slots\n", __func__, n_views);
     }
 
-    ggml_tensor * get_training_experts(const ggml_tensor * w) const {
+    ggml_tensor * get_resident_experts(const ggml_tensor * w) const {
         const auto it = bindings.find(w);
-        return it != bindings.end() && !(w->flags & GGML_TENSOR_FLAG_PARAM) ? it->second.training : nullptr;
+        if (it == bindings.end() || (w->flags & GGML_TENSOR_FLAG_PARAM)) return nullptr;
+        return it->second.training ? it->second.training : it->second.resident;
     }
 
     bool copy_full(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
@@ -1935,7 +1986,7 @@ struct llama_moe_cache::impl {
         if (backend != devices[g.id].backend || b.il < (int32_t) training_start || b.il >= (int32_t) training_end) {
             return false;
         }
-        if (!make_training_resident(backend, b)) return false;
+        if (!make_layer_resident(backend, b)) return false;
         for (int64_t e = 0; e < w->ne[2];) {
             const int64_t n = copy_experts(backend, w, dst, e, w->ne[2] - 1);
             if (n == 0) {
@@ -2066,8 +2117,8 @@ void llama_moe_cache::prepare_training() {
     pimpl->prepare_training();
 }
 
-ggml_tensor * llama_moe_cache::get_training_experts(const ggml_tensor * w) const {
-    return pimpl->get_training_experts(w);
+ggml_tensor * llama_moe_cache::get_resident_experts(const ggml_tensor * w) const {
+    return pimpl->get_resident_experts(w);
 }
 
 ggml_tensor * llama_moe_cache::get_experts(const ggml_tensor * w) const {

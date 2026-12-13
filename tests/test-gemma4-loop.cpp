@@ -122,7 +122,10 @@ int main(int argc, char ** argv) {
             return llama_decode(ctx, batch);
         };
         std::vector<float> baseline;
-        std::vector<std::string> prompts = {"2 + 2 =", "The capital of Korea is", "2 + 2 ="};
+        const char * test_prompt = std::getenv("LOOP_TEST_PROMPT");
+        std::vector<std::string> prompts = test_prompt
+            ? std::vector<std::string>{test_prompt}
+            : std::vector<std::string>{"2 + 2 =", "The capital of Korea is", "2 + 2 ="};
         if (long_context) {
             std::string first, second;
             for (int i = 0; i < 1100; ++i) {

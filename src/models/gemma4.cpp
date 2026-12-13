@@ -292,11 +292,13 @@ struct gemma4_recurrent_ops {
     }
 
     ggml_tensor * low_rank(const std::string & name, ggml_tensor * x, ggml_tensor * modulation = nullptr) const {
-        auto * value = ggml_mul_mat(ctx, tensor(name + ".down.weight"), x);
+        auto * input = x->type == GGML_TYPE_F32 ? x : ggml_cast(ctx, x, GGML_TYPE_F32);
+        auto * value = ggml_mul_mat(ctx, tensor(name + ".down.weight"), input);
         if (modulation) {
             value = ggml_mul(ctx, value, modulation);
         }
-        return ggml_mul_mat(ctx, tensor(name + ".up.weight"), value);
+        value = ggml_mul_mat(ctx, tensor(name + ".up.weight"), value);
+        return x->type == GGML_TYPE_F32 ? value : ggml_cast(ctx, value, x->type);
     }
 
     ggml_tensor * condition(const char * name, int iteration) const {
@@ -318,8 +320,9 @@ struct gemma4_recurrent_ops {
     }
 
     ggml_tensor * seed(ggml_tensor * input) const {
-        auto * expanded = ggml_repeat_4d(ctx, input, hidden * streams, input->ne[1], 1, 1);
-        return ggml_add(ctx, expanded, low_rank("seed", input));
+        auto * value = input->type == GGML_TYPE_F32 ? input : ggml_cast(ctx, input, GGML_TYPE_F32);
+        auto * expanded = ggml_repeat_4d(ctx, value, hidden * streams, value->ne[1], 1, 1);
+        return ggml_add(ctx, expanded, low_rank("seed", value));
     }
 
     ggml_tensor * group(ggml_tensor * x) const {
@@ -353,7 +356,9 @@ struct gemma4_recurrent_ops {
     }
 
     ggml_tensor * write(ggml_tensor * workspace, ggml_tensor * input, ggml_tensor * output) const {
-        auto * update = ggml_reshape_3d(ctx, ggml_sub(ctx, output, input), hidden, 1, input->ne[1]);
+        auto * input_f32 = input->type == GGML_TYPE_F32 ? input : ggml_cast(ctx, input, GGML_TYPE_F32);
+        auto * output_f32 = output->type == GGML_TYPE_F32 ? output : ggml_cast(ctx, output, GGML_TYPE_F32);
+        auto * update = ggml_reshape_3d(ctx, ggml_sub(ctx, output_f32, input_f32), hidden, 1, input->ne[1]);
         update = ggml_repeat_4d(ctx, update, hidden, streams, input->ne[1], 1);
         return ggml_add(ctx, workspace, flat(ggml_mul(ctx, update, floats("write_gain"))));
     }

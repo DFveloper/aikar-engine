@@ -54,7 +54,8 @@ public:
 
     // Pin complete frozen layers before graph construction; later lookups cannot evict them.
     void prepare_training();
-    ggml_tensor * get_training_experts(const ggml_tensor * w) const;
+    // Complete layers in original expert order, for inference or frozen training.
+    ggml_tensor * get_resident_experts(const ggml_tensor * w) const;
 
     // the experts of w in the cache, nullptr if w is not cached
     ggml_tensor * get_experts(const ggml_tensor * w) const;

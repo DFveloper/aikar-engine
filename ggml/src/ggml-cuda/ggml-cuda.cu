@@ -26,6 +26,7 @@
 #include "ggml-cuda/conv2d-transpose.cuh"
 #include "ggml-cuda/conv3d.cuh"
 #include "ggml-cuda/convert.cuh"
+#include "ggml-cuda/convert-f64.cuh"
 #include "ggml-cuda/count-equal.cuh"
 #include "ggml-cuda/cpy.cuh"
 #include "ggml-cuda/cross-entropy-loss.cuh"
@@ -2410,18 +2411,22 @@ static bool ggml_cuda_mul_mat_f64(ggml_backend_cuda_context & ctx, const ggml_te
     ggml_cuda_pool_alloc<double> weight(ctx.pool(), k*chunk);
     ggml_cuda_pool_alloc<double> output(ctx.pool(), chunk*n);
     ggml_cuda_pool_alloc<float> decoded(ctx.pool());
-    if (a->type != GGML_TYPE_F32) { decoded.alloc(k*chunk); }
+    if (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_Q4_0) { decoded.alloc(k*chunk); }
     copy_f32_f64<<<(k*n + 255)/256, 256, 0, stream>>>((const float *) b->data, input.get(), k*n);
     const double alpha = 1, beta = 0;
     for (int64_t row = 0; row < m; row += chunk) {
         const int64_t count = std::min(chunk, m - row);
         const char * source = (const char *) a->data + row*a->nb[1];
-        const float * values = (const float *) source;
-        if (a->type != GGML_TYPE_F32) {
-            convert(source, decoded.get(), k*count, stream);
-            values = decoded.get();
+        if (a->type == GGML_TYPE_Q4_0) {
+            ggml_cuda_q4_0_to_fp64(source, weight.get(), k*count, stream);
+        } else {
+            const float * values = (const float *) source;
+            if (a->type != GGML_TYPE_F32) {
+                convert(source, decoded.get(), k*count, stream);
+                values = decoded.get();
+            }
+            copy_f32_f64<<<(k*count + 255)/256, 256, 0, stream>>>(values, weight.get(), k*count);
         }
-        copy_f32_f64<<<(k*count + 255)/256, 256, 0, stream>>>(values, weight.get(), k*count);
         CUBLAS_CHECK(cublasDgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, count, n, k,
             &alpha, weight.get(), k, input.get(), k, &beta, output.get(), count));
         store_f64_f32<<<(count*n + 255)/256, 256, 0, stream>>>(output.get(), (float *) dst->data + row, count, n, m);
@@ -2822,10 +2827,21 @@ static bool ggml_cuda_can_use_volta_q4_g16(const ggml_backend_cuda_context & ctx
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
+    const bool log_dispatch = getenv("GGML_CUDA_LOG_MULMAT") != nullptr &&
+        (strstr(dst->name, "Qcur-0") != nullptr || strstr(dst->name, "wq") != nullptr);
+    const auto log_path = [&](const char * path) {
+        if (log_dispatch) {
+            GGML_LOG_INFO("cuda mul_mat %s: %s x %s -> %s, ne=%lldx%lld\n", dst->name,
+                path, ggml_type_name(src0->type), ggml_type_name(src1->type), ggml_type_name(dst->type),
+                (long long) src1->ne[0], (long long) src1->ne[1]);
+        }
+    };
+
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
         return false;
     }
     if (ggml_cuda_high_precision() && !dst->src[5]) {
+        log_path("cublas-high-precision");
         if (ggml_cuda_precision_level() >= 2 && ggml_cuda_mul_mat_f64(ctx, src0, src1, dst)) { return false; }
         ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
         return false;
@@ -2898,15 +2914,18 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         return false;
     }
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
+        log_path("mmvq-q8_1");
         const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, fold ? &fusion : nullptr);
         return fold;
     }
     if (use_mmq_few) {
+        log_path("mmq-few-q8_1");
         ggml_cuda_mul_mat_q_few(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
+        log_path("mmq-q8_1");
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
@@ -2918,6 +2937,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         }
     }
     ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
+    log_path("cublas");
     return false;
 }
 
@@ -3087,27 +3107,43 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
     CUDA_CHECK(cudaStreamSynchronize(stream));
 
     const int32_t expert_offset = std::max(0, ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1);
-    for (int64_t i02 = 0; i02 < ne02; ++i02) { // expert matrices
-        for (int64_t i12 = 0; i12 < ne12; ++i12) { // tokens
-            for (int64_t iex = 0; iex < n_expert_used; ++iex) {
-                const int32_t expert_global = *(const int32_t *)(ids_host.data() + i12*ids->nb[1] + iex*ids->nb[0]);
-                const int32_t expert_to_use = expert_global - expert_offset;
-                if (ggml_cuda_high_precision() && (expert_to_use < 0 || expert_to_use >= ne02)) continue;
-                assert(expert_to_use >= -1 && expert_to_use < ne02);
-                if (expert_to_use == i02) {
-                    ids_from_sorted_host[i12*n_expert_used + iex] = ids_to_sorted_host.size();
-                    ids_to_sorted_host.push_back(i12*ne11 + iex % ne11);
-                    tokens_per_expert[i02]++;
-                    // TODO: removing the break here was done to make duplicate IDs work but this caused a ~10% performance regression, better solution needed.
-                    // break;
-                }
+    // Count rows per expert, then scatter in token/slot order within each expert.
+    const auto expert_at = [&](int64_t token, int64_t slot) {
+        int32_t expert;
+        memcpy(&expert, ids_host.data() + token*ids->nb[1] + slot*ids->nb[0], sizeof(expert));
+        const int64_t local = int64_t(expert) - expert_offset;
+        if (!ggml_cuda_high_precision()) {
+            assert(local >= -1 && local < ne02);
+        }
+        return local;
+    };
+    for (int64_t token = 0; token < ne12; ++token) {
+        for (int64_t slot = 0; slot < n_expert_used; ++slot) {
+            const int64_t expert = expert_at(token, slot);
+            if (expert >= 0 && expert < ne02) {
+                ++tokens_per_expert[expert];
             }
         }
     }
-    // the skipped slots have no sorted row, they take the zero row after the sorted rows
-    const int64_t ne_sorted = ids_to_sorted_host.size();
-    GGML_ASSERT(ne_sorted <= ne_get_rows);
+
+    std::vector<int64_t> next_row(ne02);
+    int64_t ne_sorted = 0;
+    for (int64_t expert = 0; expert < ne02; ++expert) {
+        next_row[expert] = ne_sorted;
+        ne_sorted += tokens_per_expert[expert];
+    }
     ids_to_sorted_host.resize(ne_get_rows);
+    for (int64_t token = 0; token < ne12; ++token) {
+        for (int64_t slot = 0; slot < n_expert_used; ++slot) {
+            const int64_t expert = expert_at(token, slot);
+            if (expert >= 0 && expert < ne02) {
+                const int64_t row = next_row[expert]++;
+                ids_from_sorted_host[token*n_expert_used + slot] = row;
+                ids_to_sorted_host[row] = token*ne11 + slot % ne11;
+            }
+        }
+    }
+    GGML_ASSERT(ne_sorted <= ne_get_rows);
     for (int32_t & id : ids_from_sorted_host) {
         if (id < 0) {
             id = ne_sorted;

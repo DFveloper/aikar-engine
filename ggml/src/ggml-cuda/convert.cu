@@ -1,4 +1,5 @@
 #include "convert.cuh"
+#include "convert-f64.cuh"
 #include "dequantize.cuh"
 
 #include <cstdint>
@@ -92,6 +93,21 @@ static __global__ void dequantize_block_q8_0_f16(const void * __restrict__ vx, h
 
 template<typename dst_t>
 static __global__ void dequantize_block_q4_0(const void * __restrict__ vx, dst_t * __restrict__ yy, int nb32) {
+    if constexpr (std::is_same<dst_t, double>::value) {
+        const int64_t index = int64_t(blockIdx.x)*blockDim.x + threadIdx.x;
+        const int64_t block = index/16;
+        if (block >= nb32) {
+            return;
+        }
+        const auto & x = static_cast<const block_q4_0 *>(vx)[block];
+        const int lane = index%16;
+        const float d = __half2float(x.d);
+        const float dm = -8*d;
+        const uint8_t q = x.qs[lane];
+        yy[block*32 + lane] = ggml_cuda_cast<dst_t>(d*(q & 0xF) + dm);
+        yy[block*32 + lane + 16] = ggml_cuda_cast<dst_t>(d*(q >> 4) + dm);
+        return;
+    }
 
     const int64_t i = blockIdx.x;
 
@@ -320,8 +336,14 @@ static void dequantize_row_q3_K_cuda(const void * vx, dst_t * y, const int64_t k
 template<typename dst_t>
 static void dequantize_row_q4_0_cuda(const void * vx, dst_t * y, const int64_t k, cudaStream_t stream) {
     const int nb32 = k / 32;
-    const int nb = (k + 255) / 256;
-    dequantize_block_q4_0<<<nb, 32, 0, stream>>>(vx, y, nb32);
+    constexpr bool fp64 = std::is_same<dst_t, double>::value;
+    constexpr int blocks = fp64 ? 16 : 8;
+    const int nb = (nb32 + blocks - 1) / blocks;
+    dequantize_block_q4_0<<<nb, fp64 ? 256 : 32, 0, stream>>>(vx, y, nb32);
+}
+
+void ggml_cuda_q4_0_to_fp64(const void * source, double * target, int64_t count, cudaStream_t stream) {
+    dequantize_row_q4_0_cuda(source, target, count, stream);
 }
 
 template<typename dst_t>

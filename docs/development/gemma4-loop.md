@@ -35,7 +35,11 @@ CUDA_VISIBLE_DEVICES='' build/bin/llama-server \
 
 The standalone format follows the version 1 `export_adapter()` serializer: `general.architecture=gemma4`, `adapter.type=recurrent`, the recurrent core/settings/lineage metadata, and tensor names without the `recurrent_adapter.` prefix. F32 and F16 standalone tensors are accepted; embedded tensors must be F32. If the standalone exporter omits `default_passes`, the external adapter defaults to 3. An explicit CLI override still takes precedence.
 
-A base with lineage metadata must match the adapter lineage. A plain base without that metadata produces a warning that lineage cannot be verified, while every adapter tensor shape and setting is still checked. Loading the release's Loop adapter on an ordinary base does not reproduce the release's merged QLoRA weights. The release GGUF already contains both the merged base and embedded Loop and needs no external adapter.
+A base with lineage metadata must match the adapter lineage. A plain base without that metadata produces a warning that lineage cannot be verified, while adapter tensor shapes and settings are still checked. Loading the release's Loop adapter on an ordinary base does not reproduce the release's merged QLoRA weights. The release GGUF already contains both the merged base and embedded Loop and needs no external adapter.
+
+The December 4 training run used the packed base `gemma-4-26b-a4b-no-claude-Q4_0-Q8_0-BF16.gguf`, with 265 Q4_0, one Q8_0, 30 BF16, and 362 F32 tensors. The currently supplied `gemma-4-26b-a4b-heretic-mixed-qat-ud-q4-k-xl.gguf` has no lineage key and contains 265 Q4_0, one Q6_K, and 392 F32 tensors. These weight representation differences remain numerical differences even when the architecture and tensor values are otherwise equivalent.
+
+For this adapter, the equivalent external-adapter launch uses `/mnt/openwebui/AIKAR/gemma4-qlora-loop-20261204/qlora-loop-replay.gguf` as `-m`. Restart any existing server after replacing the binary so the lineage check is active.
 
 ## Model and runtime provenance
 
@@ -216,3 +220,65 @@ Representative long-input harness times for mode 2 were 52.63 seconds at ubatch 
 Final component regressions passed against the CPU reference: eight fused per-expert/per-channel scale cases in each of modes 0 and 2, the FP64 matrix multiplication case crossing the 64 MiB weight-chunk boundary, and four F16 attention cases covering 256/512-dimensional heads. Repeated meta-backend lifetimes, reshape dependency views, mirrored RHS slices, and terminal partial reductions passed in both modes with NVLink peer/direct communication enabled. Installer fixture tests passed NVLink detection, PCIe fallback, explicit overrides, opt-out, library links, and arguments/paths containing spaces. Final logs and commands are in `build/loop-fix/final-components.json` and its neighboring logs.
 
 The packaged harness with routing observers matched the ordinary build's complete logits bitwise. Its audit recorded 15 decode API calls, 18 microbatches, 1,188 routing nodes, and 1,080 physical KV writes. Each of the 60 physical K/V caches was written exactly once per microbatch. All 324 core layer/microbatch groups had three route selections; expert sets changed in 228 groups from pass 0 to 1 and in 129 groups from pass 1 to 2. The audit summary is `build/loop-fix/routing-final-summary.json`.
+
+
+## Loop precision=2 CUDA optimization (2026-12-13)
+
+Two changes reduce work in the validated `GGML_CUDA_HIGH_PRECISION=2` path. Q4_0 weights are decoded into the temporary FP64 GEMM operand with the existing Q4_0 decoder template. The decoder still evaluates its scale/code expression in FP32 before conversion to FP64. The FP64 specialization assigns 16 threads to each Q4_0 block in a 256-thread CTA, with two contiguous output planes per group. This combines the previous FP32 dequantization and FP32-to-FP64 copy and removes the Q4_0-only FP32 scratch allocation, up to 32 MiB for the existing 64 MiB FP64 weight chunk. FP64 accumulation, chunk dimensions, source weights, and activation precision are preserved.
+
+The host MoE fallback counts selected rows per expert, calculates prefix offsets, and scatters them in token/slot order. Its grouping work is O(experts + selected rows), replacing a complete token/slot scan for every expert. The sorted row order, duplicate IDs, skipped slots, expert offset, ID strides, and inverse output map are preserved. Routing and activation conversion still use the existing stream and pool. This path still performs its existing host/device synchronization.
+
+The earlier candidate that shared workspace read weights between recurrent passes passed bitwise checks but had no established throughput gain. That candidate was removed.
+
+### Single V100 full-model throughput
+
+Measurements use the release `Lumen-4-Pulsar-step003000-Loop3-Q4_0-Q8_0-BF16.gguf`, its GGUF default three passes and core [6,24), GPU UUID `GPU-273978e4-75bc-9522-1b04-2f7314704d05`, full single-device offload, `-sm none -ngl 99 -b 2048 -ub 1024 -fa on -r 5`, and precision level 2. Each benchmark has five timed samples. CUDA Graph execution retains precision level 2's existing disabled policy. The pre-change shared libraries were copied before editing and used with the same benchmark executable for the baseline. Model runs were serial. Sampled SM clocks reached 997 MHz under the same 150 W policy and were not locked.
+
+Cells show median / mean +/- sample standard deviation, in tok/s.
+
+| Case | Before | Optimized | Mean change |
+| --- | ---: | ---: | ---: |
+| PP64 | 36.337 / 36.984 +/- 1.276502 | 61.696 / 62.553 +/- 1.802839 | +69.13% |
+| PP512 | 124.174 / 123.718 +/- 2.227129 | 172.762 / 172.273 +/- 2.663065 | +39.25% |
+| PP1024 | 154.828 / 154.633 +/- 0.947764 | 202.897 / 202.669 +/- 0.943248 | +31.06% |
+| TG32 | 2.650 / 2.650 +/- 0.000192 | 4.806 / 4.806 +/- 0.000420 | +81.35% |
+
+Both versions completed without OOM. Peak device memory sampled every 100 ms was 15848 MiB before and 15836 MiB after the change. These sampled maxima can miss short peaks. The model's logged CUDA weight buffer is 13905.29 MiB. PP2048, PP6000, and TG128 were not measured in this optimization run.
+
+The smaller-batch comparison used `-b 128 -ub 32 -fa on -p 32 -n 8 -r 5` on the same model and GPU. Mean PP32 was 22.797 +/- 0.491 tok/s before and 39.791 +/- 0.956 after. Mean TG8 was 2.637630 +/- 0.000153 before and 4.817149 +/- 0.001545 after. These values are separate from the production-batch table.
+
+### Correctness and reproduction
+
+`test-cuda-q4-f64` checks all 63488 finite FP16 scales and every INT4 code, totaling 2031616 decoded values. Every FP64 output matches the previous FP32 GPU decoder followed by FP64 conversion bitwise and the CPU decoded value numerically. Cases with 1/7/8/9/15/16/17 blocks test grid tails. CUDA Graph capture and repeated replay pass. Compute Sanitizer reports zero errors for this conversion test. The direct FP64 decoder uses 16 registers/thread, zero stack/local allocation, and no shared memory; the previous FP32 decoder uses 22 registers.
+
+The 1/3/4-pass full-model harnesses each match all 7864320 captured FP32 logits bitwise against the pre-change runtime, including the repeated request after KV reset. The total is 23592960 matching values across the three pass counts. All ten CUDA CTest configurations pass, including the existing G16 and NVFP4 regressions. The CPU-reference backend suite passes 24 Q4_0 expert cases with repeated IDs, skipped IDs including all-skipped cases, and strided ID tensors. Those cases run with precision level 2 to exercise the host fallback.
+
+Build with `cmake --build build --target llama-bench test-gemma4-loop test-cuda-q4-f64 -j 8`. Run the conversion check with `CUDA_VISIBLE_DEVICES=<V100 UUID> build/bin/test-cuda-q4-f64`. The model benchmark command is `GGML_CUDA_HIGH_PRECISION=2 CUDA_VISIBLE_DEVICES=<V100 UUID> build/bin/llama-bench -m MODEL -dev CUDA0 -sm none -ngl 99 -b 2048 -ub 1024 -fa on -p 64,512,1024 -n 32 -r 5 -o jsonl`.
+
+Temporary artifacts are `/tmp/loop-prod-{base,optimized}.jsonl`, `/tmp/loop-prod-*-memory.csv`, `/tmp/loop-{base,coalesced}-p{1,3,4}.f32`, `/tmp/loop-convert-test.log`, `/tmp/loop-convert-memcheck.log`, `/tmp/loop-mmid-regression.log`, and `/tmp/loop-final-ctest.log`.
+
+The matched GPU trace uses `-b 128 -ub 32 -fa on -p 32 -n 8 -r 1` for the original and optimized runtimes. It includes warmup and timed execution. GPU time sums are as follows.
+
+| Bucket | Before | Optimized |
+| --- | ---: | ---: |
+| Q4_0 decoding | 2264.164 ms / 27895 calls | 1070.144 ms / 27895 calls |
+| FP32-to-FP64 copying | 1704.802 ms / 64678 calls | 210.000 ms / 36783 calls |
+| All GPU kernels | 6019.056 ms | 3335.300 ms |
+
+The optimized trace removes 27895 weight-copy launches. Q4_0 decode plus FP64 copy time falls by 67.7%, and total GPU kernel time by 44.6%. FP64 GEMM/GEMV, remaining Q4_0 decoding, and the host routing synchronization remain the main work. Traces are `/tmp/loop-mode2.sqlite` and `/tmp/loop-coalesced-profile.sqlite`. These GPU time sums are separate from the production-batch throughput table.
+
+
+## Normal CUDA throughput baseline (2026-12-13)
+
+The production-speed baseline uses `GGML_CUDA_HIGH_PRECISION=0`, the same Loop3 release, one V100, and `-dev CUDA0 -sm none -ngl 99 -b 2048 -ub 1024 -fa on -p 64,512,1024 -n 32 -r 5`. The FP64 optimization above applies to the reproducibility mode. The numbers below measure the existing normal execution path.
+
+| Case | Median tok/s | Mean tok/s | Sample standard deviation |
+| --- | ---: | ---: | ---: |
+| PP64 | 505.703 | 501.321 | 13.850350 |
+| PP512 | 1106.880 | 1101.087 | 13.082232 |
+| PP1024 | 1274.330 | 1274.823 | 3.451170 |
+| TG32 | 40.767 | 40.709 | 0.128078 |
+
+PP512 and PP1024 exceed 1000 tok/s in normal execution. The earlier 202.669 tok/s PP1024 result belongs to precision=2 and is not the normal throughput baseline.
+
+A separate comparison scores the same 2044 next-token positions from four WikiText contexts of length 1024, token hash 15786215935971385826, using raw FP32 logits without clipping. Precision=2 has NLL 5.354123324 and PPL 211.478496980. Normal execution has NLL 5.308419383 and PPL 202.030642830, with KLD(reference || normal) 0.183524094 and KLD standard error 0.017473921. PPL is lower in the normal run, while the KLD shows a changed output distribution. The bitwise reproducibility checks above apply to precision=2. These measurements do not establish output equivalence between precision modes. Quality logs are `/tmp/loop-precision-{ref,normal}.log`; normal speed samples are `/tmp/loop-normal.jsonl`.

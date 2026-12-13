@@ -2229,8 +2229,8 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
     ggml_tensor * weight = replace_weight ? replace_weight(ctx0, w) : w;
-    if (full_sequence && moe_cache && !replace_weight) {
-        if (auto * fixed = moe_cache->get_training_experts(w)) weight = fixed;
+    if (moe_cache && !replace_weight) {
+        if (auto * fixed = moe_cache->get_resident_experts(w)) weight = fixed;
     }
     // the experts in the MoE cache are selected by their slots
     ggml_tensor * x_s = get_input_scale(w);
