@@ -134,6 +134,12 @@ if (CUDAToolkit_FOUND)
                             )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
+    set(GGML_CUDA_VOLTA_CUTLASS "" CACHE PATH "CUTLASS 3.5.1 root for SM70 FP8 GEMM")
+    if (GGML_CUDA_VOLTA_CUTLASS)
+        add_subdirectory(volta-fp8)
+        target_sources(ggml-cuda PRIVATE $<TARGET_OBJECTS:volta-fp8>)
+        set_property(SOURCE fp8.cu ggml-cuda.cu APPEND PROPERTY COMPILE_DEFINITIONS GGML_CUDA_VOLTA_FP8)
+    endif()
 
     if (GGML_CUDA_GRAPHS)
         add_compile_definitions(GGML_CUDA_USE_GRAPHS)

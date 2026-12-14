@@ -1,0 +1,102 @@
+--- a/cutlass/gemm/threadblock/mma_pipelined.h
++++ b/cutlass/gemm/threadblock/mma_pipelined.h
+@@ -331,0 +332,7 @@
++        if (warp_mma_k == (sizeof(typename IteratorA::Element) == 2 ? 5 : 4)) {
++          this->smem_iterator_A_.store(transform_A_(tb_frag_A));
++        }
++        if (warp_mma_k == 6) {
++          this->smem_iterator_B_.store(transform_B_(tb_frag_B));
++        }
++
+@@ -333,7 +340 @@
+-
+-          // Write fragments to shared memory
+-          this->smem_iterator_A_.store(transform_A_(tb_frag_A));
+-
+-          this->smem_iterator_B_.store(transform_B_(tb_frag_B));
+-
+-          // Wait until we have at least one completed global fetch stage
++          warp_mma(accum, warp_frag_A[warp_mma_k % 2], warp_frag_B[warp_mma_k % 2], accum);
+@@ -355,3 +356 @@
+-        if (warp_mma_k == 0) {
+-
+-          // Load fragment from global A
++        if (warp_mma_k == 1) {
+@@ -361,2 +360,2 @@
+-
+-          // Load fragment from global B
++          iterator_A.clear_mask(gemm_k_iterations <= 2);
++
+@@ -366,3 +364,0 @@
+-
+-          // Avoid reading out of bounds if this was the last loop iteration
+-          iterator_A.clear_mask(gemm_k_iterations <= 2);
+@@ -372,5 +368,3 @@
+-        warp_mma(
+-          accum,
+-          warp_frag_A[warp_mma_k % 2],
+-          warp_frag_B[warp_mma_k % 2],
+-          accum);
++        if (warp_mma_k != Base::kWarpGemmIterations - 1) {
++          warp_mma(accum, warp_frag_A[warp_mma_k % 2], warp_frag_B[warp_mma_k % 2], accum);
++        }
+--- a/cutlass/transform/threadblock/predicated_tile_access_iterator.h
++++ b/cutlass/transform/threadblock/predicated_tile_access_iterator.h
+@@ -372,0 +373,10 @@
++    int64_t offset2_ = 0;
++    int64_t offset3_ = 0;
++
++    CUTLASS_HOST_DEVICE
++    void init_offsets() {
++      offset2_ = int64_t(this->inc_strided_) * 2;
++      offset3_ = int64_t(this->inc_strided_) * 3;
++    }
++
++
+@@ -381 +391,3 @@
+-        ) { }
++        ) {
++      init_offsets();
++    }
+@@ -385 +397 @@
+-      Base(base) { }
++      Base(base) { init_offsets(); }
+@@ -565 +577,20 @@
+-  AccessType *get() const {
++    void get_four(void const** ptr,
++                  LongIndex byte_offset) const {
++
++      static_assert(!Gather && !Permute);
++      static_assert(
++          ThreadMap::Iterations::kContiguous == 1);
++      static_assert(
++          ThreadMap::Iterations::kStrided == 4);
++      static_assert(kAccessesPerVector == 1);
++
++      char const* base = pointer_ + byte_offset;
++
++      ptr[0] = base;
++      ptr[1] = base + params_.inc_strided_;
++      ptr[2] = base + params_.offset2_;
++      ptr[3] = base + params_.offset3_;
++    }
++
++    CUTLASS_HOST_DEVICE
++    AccessType *get() const {
+--- a/cutlass/transform/threadblock/predicated_tile_iterator.h
++++ b/cutlass/transform/threadblock/predicated_tile_iterator.h
+@@ -0,0 +1 @@
++#include "r2p_load4.cuh"
+@@ -326,0 +328,12 @@
++    if constexpr (sizeof(AccessType) == 8 && ThreadMap::Iterations::kContiguous == 1 &&
++                  ThreadMap::Iterations::kStrided == 4 && kAccessesPerVector == 1 && !Gather &&
++                  platform::is_same<PermuteLayout, layout::NoPermute>::value) {
++      Mask mask;
++      address_iterator_.get_mask(mask);
++      void const* ptr[4];
++      address_iterator_.get_four(ptr, byte_offset);
++      address_iterator_.set_iteration_index(0);
++      ::r2p_load4(reinterpret_cast<uint2*>(&frag), ptr, mask[0]);
++      return;
++    }
++

@@ -39,6 +39,7 @@ static __global__ void fp8_amax_partials(fp8_abs_src<src_t> src, int64_t ne, flo
     }
 }
 
+template<bool as_scale = false>
 static __global__ void fp8_amax_final(const float * partials, int n, float * amax) {
     float value = 0.0f;
     for (int i = threadIdx.x; i < n; i += blockDim.x) {
@@ -48,7 +49,7 @@ static __global__ void fp8_amax_final(const float * partials, int n, float * ama
     __shared__ float shared[WARP_SIZE];
     value = block_reduce<block_reduce_method::MAX, 256>(value, shared);
     if (threadIdx.x == 0) {
-        *amax = value;
+        *amax = as_scale ? (value > 0.f ? __fdiv_rn(value, 448.f) : 1.f) : value;
     }
 }
 
@@ -84,7 +85,7 @@ static void fp8_quantize_src1(
     const int reduce_blocks = std::min<int64_t>((ne + 255)/256, 1024);
     ggml_cuda_pool_alloc<float> reduce_tmp(ctx.pool(), reduce_blocks);
     fp8_amax_partials<<<reduce_blocks, 256, 0, stream>>>(abs_src, ne, reduce_tmp.ptr);
-    fp8_amax_final<<<1, 256, 0, stream>>>(reduce_tmp.ptr, reduce_blocks, amax);
+    fp8_amax_final<><<<1, 256, 0, stream>>>(reduce_tmp.ptr, reduce_blocks, amax);
 
     quantize_fp8_e4m3<<<(ne + 255)/256, 256, 0, stream>>>(x, y, amax, scale, ne0, ne1, ne2, ne, s1, s2, s3);
 }
@@ -220,4 +221,198 @@ bool ggml_cuda_mul_mat_fp8(
     return false;
 }
 
+#endif
+
+#ifdef GGML_CUDA_VOLTA_FP8
+#include "volta-fp8/kernel.cuh"
+
+// Only magnitude 0x7f carries into the high bit of its byte.
+static __device__ __forceinline__ unsigned volta_nan_bits(unsigned v) {
+    return ((v & 0x7f7f7f7fu) + 0x01010101u) & 0x80808080u;
+}
+
+static __global__ void volta_check_fp8(const uint2 * w, const uint2 * x, int nw, int nx, unsigned * has_nan) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < nw + nx) {
+        const uint2 v = i < nw ? w[i] : x[i - nw];
+        if (volta_nan_bits(v.x) | volta_nan_bits(v.y)) {
+            atomicExch(has_nan, 1u);
+        }
+    }
+}
+
+static __device__ __forceinline__ uint8_t volta_e4m3(float x) {
+    const unsigned bits = __float_as_uint(x);
+    const unsigned mag = bits & 0x7fffffffu;
+    // Keep three mantissa bits and round ties to even before rebiasing the exponent.
+    unsigned code = ((mag + 0x7ffffu + ((mag >> 20) & 1)) >> 20) - (120u << 3);
+    code = min(code, 126u);
+    if (mag < 0x3c800000u) {
+        code = __float2uint_rn(fabsf(x)*512.f);
+    }
+    return mag > 0x7f800000u ? 0x7f : ((bits >> 24) & 0x80) | code;
+}
+
+template<typename T>
+static __global__ void volta_pack(const T * x, uint8_t * y, const float * scale, int count, unsigned * has_nan) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const uint8_t code = volta_e4m3(__fdiv_rn(ggml_cuda_cast<float>(x[i]), *scale));
+        y[i] = code;
+        if (code == 0x7f) {
+            atomicExch(has_nan, 1u);
+        }
+    }
+}
+
+static __global__ void volta_pack4(const float4 * x, unsigned * y, const float * scale, int count, unsigned * has_nan) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float4 v = x[i];
+        const float d = *scale;
+        const unsigned codes = unsigned(volta_e4m3(__fdiv_rn(v.x, d))) |
+                              (unsigned(volta_e4m3(__fdiv_rn(v.y, d))) << 8) |
+                              (unsigned(volta_e4m3(__fdiv_rn(v.z, d))) << 16) |
+                              (unsigned(volta_e4m3(__fdiv_rn(v.w, d))) << 24);
+        y[i] = codes;
+        if (volta_nan_bits(codes)) {
+            atomicExch(has_nan, 1u);
+        }
+    }
+}
+
+template<typename T>
+static __global__ void volta_amax(const T * x, float * partials, int count) {
+    float value = 0.f;
+    for (int64_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x) {
+        const float v = fabsf(ggml_cuda_cast<float>(x[i]));
+        value = fmaxf(value, isfinite(v) ? v : 448.f);
+    }
+    __shared__ float shared[WARP_SIZE];
+    value = block_reduce<block_reduce_method::MAX, 256>(value, shared);
+    if (threadIdx.x == 0) {
+        partials[blockIdx.x] = value;
+    }
+}
+
+enum class volta_mode { off, automatic, w8a8, w8a16 };
+
+static volta_mode volta_fp8_mode() {
+    static const volta_mode mode = [] {
+        const char * value = getenv("GGML_CUDA_VOLTA_FP8");
+        if (!value || !strcmp(value, "auto")) {
+            return volta_mode::automatic;
+        }
+        if (!strcmp(value, "w8a8")) {
+            return volta_mode::w8a8;
+        }
+        if (!strcmp(value, "w8a16")) {
+            return volta_mode::w8a16;
+        }
+        return volta_mode::off;
+    }();
+    return mode;
+}
+
+static bool volta_use_a8(const ggml_tensor * dst, bool raw) {
+    return raw || volta_fp8_mode() == volta_mode::w8a8 ||
+        (volta_fp8_mode() == volta_mode::automatic && ggml_prec_get_src(dst, 1) == GGML_PREC_Q8);
+}
+
+bool ggml_cuda_volta_fp8_shape(const ggml_tensor * dst, int64_t m, int64_t n, int64_t k, bool raw) {
+    const volta_mode mode = volta_fp8_mode();
+    const ggml_prec prec = ggml_prec_get_src(dst, 1);
+    if (mode == volta_mode::off || m < 32 || k % 8 || n % 4 ||
+            (prec != GGML_PREC_UNDEFINED && prec != GGML_PREC_F16 && prec != GGML_PREC_Q8) ||
+            ggml_prec_get_acc(dst) == GGML_PREC_F32 || ggml_prec_get_acc(dst) == GGML_PREC_BF16 ||
+            (prec == GGML_PREC_F16 && volta_use_a8(dst, raw)) || (raw && mode == volta_mode::w8a16)) {
+        return false;
+    }
+    if (mode != volta_mode::automatic) {
+        return true;
+    }
+    if (k < 4096 || n < 2048) {
+        return false;
+    }
+    if (n < 4096) {
+        return m >= 512;
+    }
+    if (volta_use_a8(dst, raw)) {
+        return m >= (k > 4096 ? 512 : 256);
+    }
+    return m >= (k > 4096 ? 128 : 64);
+}
+
+bool ggml_cuda_volta_fp8(ggml_backend_cuda_context & ctx, const ggml_tensor * w, const ggml_tensor * x,
+                         ggml_tensor * dst, const ggml_tensor * ws, const ggml_tensor * xs) {
+    if (ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_VOLTA || w->type != GGML_TYPE_F8_E4M3 ||
+            dst->type != GGML_TYPE_F32 || !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_matrix(dst) ||
+            !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(dst) ||
+            !ggml_cuda_is_aligned(w, 8) || !ggml_cuda_is_aligned(dst, 16) ||
+            w->ne[1] > 65535*128 ||
+            ggml_nelements(w) > INT_MAX || ggml_nelements(x) > INT_MAX || ggml_nelements(dst) > INT_MAX ||
+            (ws && (ws->type != GGML_TYPE_F32 || !ggml_is_contiguous(ws) ||
+                (!ggml_is_scalar(ws) && (ggml_nelements(ws) != w->ne[1] || !ggml_cuda_is_aligned(ws, 16))))) ||
+            (xs && (xs->type != GGML_TYPE_F32 || !ggml_is_scalar(xs)))) {
+        return false;
+    }
+    const bool raw = x->type == GGML_TYPE_F8_E4M3;
+    const int m = x->ne[1], n = w->ne[1], k = w->ne[0];
+    if (!ggml_cuda_volta_fp8_shape(dst, m, n, k, raw)) {
+        return false;
+    }
+    const bool a8 = volta_use_a8(dst, raw);
+    if ((raw && !ggml_cuda_is_aligned(x, 8)) ||
+            (x->type == GGML_TYPE_F16 && (a8 || !ggml_cuda_is_aligned(x, 16))) ||
+            (!raw && x->type != GGML_TYPE_F16 && x->type != GGML_TYPE_BF16 && x->type != GGML_TYPE_F32)) {
+        return false;
+    }
+
+    const int count = m*k;
+    cudaStream_t stream = ctx.stream();
+    // Recheck on each replay. Views and expert slices can reuse an address with different contents.
+    ggml_cuda_pool_alloc<unsigned> has_nan(ctx.pool(), 1);
+    CUDA_CHECK(cudaMemsetAsync(has_nan.ptr, 0, sizeof(unsigned), stream));
+    const int nw = ggml_nelements(w)/8;
+    const int nx = raw ? count/8 : 0;
+    volta_check_fp8<<<(nw + nx + 255)/256, 256, 0, stream>>>(
+        (const uint2 *) w->data, (const uint2 *) x->data, nw, nx, has_nan.ptr);
+
+    ggml_cuda_pool_alloc<uint8_t> packed(ctx.pool());
+    ggml_cuda_pool_alloc<float> tmp(ctx.pool());
+    const void * input = x->data;
+    const float * scale = a8 && xs ? (const float *) xs->data : nullptr;
+    if (a8 && !raw) {
+        packed.alloc(count);
+        const int blocks = (count - 1)/256 + 1;
+        const auto quantize = [&](auto data) {
+            if (!scale) {
+                const int groups = std::min(blocks, 1024);
+                tmp.alloc(groups + 1);
+                volta_amax<<<groups, 256, 0, stream>>>(data, tmp.ptr, count);
+                fp8_amax_final<true><<<1, 256, 0, stream>>>(tmp.ptr, groups, tmp.ptr + groups);
+                scale = tmp.ptr + groups;
+            }
+            if (x->type == GGML_TYPE_F32 && ggml_cuda_is_aligned(x, 16)) {
+                volta_pack4<<<(count/4 + 255)/256, 256, 0, stream>>>(
+                    (const float4 *) input, (unsigned *) packed.ptr, scale, count/4, has_nan.ptr);
+            } else {
+                volta_pack<<<blocks, 256, 0, stream>>>(data, packed.ptr, scale, count, has_nan.ptr);
+            }
+        };
+        if (x->type == GGML_TYPE_F32) {
+            quantize((const float *) input);
+        } else {
+            quantize((const nv_bfloat16 *) input);
+        }
+        input = packed.ptr;
+    } else if (!a8 && x->type != GGML_TYPE_F16) {
+        packed.alloc(size_t(count)*sizeof(half));
+        ggml_get_to_fp16_cuda(x->type)(input, (half *) packed.ptr, count, stream);
+        input = packed.ptr;
+    }
+    CUDA_CHECK(cudaGetLastError());
+    return volta_fp8_gemm(stream, a8, m, n, k, input, w->data, (float *) dst->data,
+                          ws ? (const float *) ws->data : nullptr, scale, ws && !ggml_is_scalar(ws), has_nan.ptr);
+}
 #endif

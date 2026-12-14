@@ -1,0 +1,21 @@
+find_program(VOLTA_PATCH patch REQUIRED)
+set(overlay "${CMAKE_CURRENT_BINARY_DIR}/overlay")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS pipeline.patch)
+foreach(header gemm/threadblock/mma_pipelined.h
+               transform/threadblock/predicated_tile_access_iterator.h
+               transform/threadblock/predicated_tile_iterator.h)
+    configure_file("${GGML_CUDA_VOLTA_CUTLASS}/include/cutlass/${header}" "${overlay}/cutlass/${header}" COPYONLY)
+endforeach()
+execute_process(COMMAND "${VOLTA_PATCH}" --batch -p1 -i "${CMAKE_CURRENT_SOURCE_DIR}/pipeline.patch"
+                WORKING_DIRECTORY "${overlay}" RESULT_VARIABLE status)
+if(status)
+    message(FATAL_ERROR "Volta FP8 requires CUTLASS 3.5.1")
+endif()
+if (CUDAToolkit_VERSION VERSION_LESS 11.8 OR CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13)
+    message(FATAL_ERROR "Volta FP8 needs CUDA 11.8 or 12.x with SM70 support")
+endif()
+add_library(volta-fp8 OBJECT kernel.cu)
+set_target_properties(volta-fp8 PROPERTIES CUDA_ARCHITECTURES 70 CUDA_STANDARD 17 POSITION_INDEPENDENT_CODE ON)
+target_include_directories(volta-fp8 PRIVATE . "${overlay}" "${GGML_CUDA_VOLTA_CUTLASS}/include")
+target_compile_definitions(volta-fp8 PRIVATE R2P_MODE=1)
+target_compile_options(volta-fp8 PRIVATE --expt-relaxed-constexpr -Xptxas=-v)

@@ -2827,21 +2827,11 @@ static bool ggml_cuda_can_use_volta_q4_g16(const ggml_backend_cuda_context & ctx
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
-    const bool log_dispatch = getenv("GGML_CUDA_LOG_MULMAT") != nullptr &&
-        (strstr(dst->name, "Qcur-0") != nullptr || strstr(dst->name, "wq") != nullptr);
-    const auto log_path = [&](const char * path) {
-        if (log_dispatch) {
-            GGML_LOG_INFO("cuda mul_mat %s: %s x %s -> %s, ne=%lldx%lld\n", dst->name,
-                path, ggml_type_name(src0->type), ggml_type_name(src1->type), ggml_type_name(dst->type),
-                (long long) src1->ne[0], (long long) src1->ne[1]);
-        }
-    };
 
     if (ggml_cuda_op_mul_mat_use_fwht(dst) && ggml_cuda_op_fwht(ctx, src1, dst)) {
         return false;
     }
     if (ggml_cuda_high_precision() && !dst->src[5]) {
-        log_path("cublas-high-precision");
         if (ggml_cuda_precision_level() >= 2 && ggml_cuda_mul_mat_f64(ctx, src0, src1, dst)) { return false; }
         ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
         return false;
@@ -2856,6 +2846,13 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_mul_mat_volta_q4_g16(ctx, dst);
         return false;
     }
+
+#ifdef GGML_CUDA_VOLTA_FP8
+    if (src0->type == GGML_TYPE_F8_E4M3 && ggml_cuda_volta_fp8(ctx, src0, src1, dst,
+            ggml_get_src_scale(dst, 0), ggml_get_src_scale(dst, 1))) {
+        return true;
+    }
+#endif
 
     // mmvq and mmq can fold the weight scale (src[2]) into their epilogue for NVFP4 per-tensor scales, few-row mmq for F8_E4M3
     const bool scale_fold = ggml_get_src_scale(dst, 0) != NULL &&
@@ -2914,18 +2911,15 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         return false;
     }
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
-        log_path("mmvq-q8_1");
         const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, fold ? &fusion : nullptr);
         return fold;
     }
     if (use_mmq_few) {
-        log_path("mmq-few-q8_1");
         ggml_cuda_mul_mat_q_few(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
-        log_path("mmq-q8_1");
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
@@ -2937,7 +2931,6 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         }
     }
     ggml_cuda_mul_mat_cublas(ctx, src0, src1, dst);
-    log_path("cublas");
     return false;
 }
 
@@ -2980,7 +2973,9 @@ static bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, const int c
     return true;
 }
 
-// returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue fold)
+static void ggml_cuda_op_mul_mat_scale(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+
+// returns true if a scaled matmul applied its weight scale in-kernel
 static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
@@ -3170,6 +3165,21 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         CUDA_CHECK(cudaGetLastError());
     }
 
+#ifdef GGML_CUDA_VOLTA_FP8
+    const ggml_tensor * ws = ggml_get_src_scale(dst, 0);
+    const ggml_tensor * xs = ggml_get_src_scale(dst, 1);
+    bool fold_volta = cc == GGML_CUDA_CC_VOLTA && !ggml_cuda_high_precision() &&
+        src0->type == GGML_TYPE_F8_E4M3 && ws && ggml_is_contiguous(ws) && (!xs || ggml_is_contiguous(xs));
+    if (fold_volta) {
+        for (int count : tokens_per_expert) {
+            if (count && !ggml_cuda_volta_fp8_shape(dst, count, ne0, ne10, false)) {
+                fold_volta = false;
+                break;
+            }
+        }
+    }
+#endif
+
     char * src1_data_cur = (char *) src1_sorted.ptr;
     char *  dst_data_cur = (char *)  dst_sorted.ptr;
     for (int64_t i02 = 0; i02 < ne02; ++i02) {
@@ -3214,7 +3224,32 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         dst_slice.nb[3]  = dst_slice.ne[2] * dst_slice.nb[2];
         dst_slice.data   = dst_data_cur;
 
+#ifdef GGML_CUDA_VOLTA_FP8
+        ggml_tensor weight, activation;
+        if (fold_volta) {
+            weight = *ws;
+            const bool channels = ws->ne[1] == ne02 && ws->ne[0] == ne0;
+            weight.ne[0] = channels ? ne0 : 1;
+            weight.ne[1] = 1;
+            if (!ggml_is_scalar(ws)) {
+                weight.data = (char *) ws->data + i02*ws->nb[channels ? 1 : 0];
+            }
+            dst_slice.src[2] = &weight;
+        }
+        if (xs && cc == GGML_CUDA_CC_VOLTA && src0->type == GGML_TYPE_F8_E4M3) {
+            activation = *xs;
+            activation.ne[0] = 1;
+            if (!ggml_is_scalar(xs)) {
+                activation.data = (char *) xs->data + i02*xs->nb[0];
+            }
+            dst_slice.src[3] = &activation;
+        }
+        if (!ggml_cuda_mul_mat(ctx, &src0_slice, &src1_slice, &dst_slice) && fold_volta) {
+            ggml_cuda_op_mul_mat_scale(ctx, &dst_slice);
+        }
+#else
         ggml_cuda_mul_mat(ctx, &src0_slice, &src1_slice, &dst_slice);
+#endif
         CUDA_CHECK(cudaGetLastError());
 
         src1_data_cur += src1_slice.nb[2];
@@ -3225,7 +3260,11 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
         ne0, ne0*ts_dst_sorted, ne_get_rows*ne0*ts_dst_sorted, ne_get_rows*ne0*ts_dst_sorted,
         ne_get_rows, 1, 1, sizeof(int32_t), ne_get_rows*sizeof(int32_t), ne_get_rows*sizeof(int32_t),
         nb1, nb2, nb3, stream);
+#ifdef GGML_CUDA_VOLTA_FP8
+    return fold_volta;
+#else
     return false;
+#endif
 }
 
 // epilogue for a scaled MUL_MAT/MUL_MAT_ID (weight scale in src[2] dense / src[3] id)
@@ -5117,6 +5156,36 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
     static const bool fuse_moe_reduction = ggml_cuda_env_flag("GGML_CUDA_FUSE_MOE_REDUCTION");
 
     ggml_tensor * node = cgraph->nodes[i];
+#ifdef GGML_CUDA_VOLTA_FP8
+    // GGML represents prequantized activations as a cast and an optional scalar multiply.
+    if (!disable_volta_fusion && node->op == GGML_OP_CPY && node->src[1] == node && node->type == GGML_TYPE_F32 &&
+            (node->src[0]->type == GGML_TYPE_F8_E4M3 || node->src[0]->type == GGML_TYPE_F16) && i + 1 < cgraph->n_nodes) {
+        const ggml_tensor * x = node->src[0];
+        const ggml_tensor * next = cgraph->nodes[i + 1];
+        const bool scaled = x->type == GGML_TYPE_F8_E4M3 && next->op == GGML_OP_MUL && next->src[0] == node &&
+            ggml_is_scalar(next->src[1]) && !next->view_src;
+        const int last = i + 1 + int(scaled);
+        if (last < cgraph->n_nodes && cgraph->nodes[last]->op == GGML_OP_MUL_MAT) {
+            ggml_tensor * mm = cgraph->nodes[last];
+            // ggml_cast also counts its own destination as a use.
+            if (mm->src[1] == (scaled ? next : node) && mm->src[0]->type == GGML_TYPE_F8_E4M3 &&
+                    !ggml_get_src_scale(mm, 1) && !ggml_cuda_internal_async_reads(*cuda_ctx, mm) &&
+                    (!scaled || !ggml_cuda_internal_async_reads(*cuda_ctx, next)) &&
+                    ggml_node_has_n_uses(cgraph, i, 2) && (!scaled || ggml_node_has_n_uses(cgraph, i+1, 1)) &&
+                    (mm->flags & GGML_TENSOR_FLAG_COMPUTE) && (next->flags & GGML_TENSOR_FLAG_COMPUTE) &&
+                    ggml_cuda_check_fusion_memory_ranges(cgraph, i, last-i+1, &last, 1) &&
+                    ggml_cuda_volta_fp8(*cuda_ctx, mm->src[0], x, mm, ggml_get_src_scale(mm, 0), scaled ? next->src[1] : nullptr)) {
+                return last-i;
+            }
+        }
+    }
+#endif
+    // The generic fusion path distinguishes FP8 weight scales from expert IDs.
+    if ((node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) &&
+            node->src[0]->type == GGML_TYPE_F8_E4M3 && ggml_get_src_scale(node, 0) &&
+            ggml_cuda_info().devices[cuda_ctx->device].cc == GGML_CUDA_CC_VOLTA) {
+        return ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+    }
     if (ggml_cuda_can_use_volta_q4_g16(*cuda_ctx, node)) {
         if (allow_q4_g16_pair && !node->src[3] && i + 1 < cgraph->n_nodes) {
             ggml_tensor * next = cgraph->nodes[i + 1];
