@@ -1,6 +1,7 @@
 #include "ggml-cuda/volta-nvfp4.cuh"
 #include "ggml-cuda.h"
 #include "ggml-backend.h"
+#include "gguf.h"
 
 #undef NDEBUG
 #include <cassert>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <vector>
 
 static const float levels[8] = {0, 0.5f, 1, 1.5f, 2, 3, 4, 6};
@@ -321,7 +323,7 @@ static void check_repack(const std::vector<uint8_t> & w, const std::vector<uint8
 }
 
 static double check_result(const std::vector<float> & c, const std::vector<float> & a, const std::vector<float> & w,
-                           int m, int n, int k, float global) {
+                           int m, int n, int k, float global, bool matched = true) {
     double err2 = 0.0, ref2 = 0.0;
     for (int row = 0; row < m; ++row) {
         for (int col = 0; col < n; ++col) {
@@ -337,7 +339,9 @@ static double check_result(const std::vector<float> & c, const std::vector<float
         }
     }
     const double rel = std::sqrt(err2/std::fmax(ref2, 1e-30));
-    assert(rel < 1e-5);
+    if (matched) {
+        assert(rel < 1e-5);
+    }
     return rel;
 }
 
@@ -615,6 +619,37 @@ static void check_gemm(int m, int n, int k, cudaStream_t stream, bool bench) {
     }
 }
 
+static void check_repeat(ggml_backend_t backend, ggml_cgraph * graph, ggml_tensor * out, const std::vector<float> & first) {
+    std::vector<float> second(first.size());
+    assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
+    ggml_backend_synchronize(backend);
+    ggml_backend_tensor_get(out, second.data(), 0, ggml_nbytes(out));
+    assert(std::memcmp(first.data(), second.data(), ggml_nbytes(out)) == 0);
+}
+
+static int wide_bits() {
+    const char * mode = std::getenv("GGML_CUDA_NVFP4_ACTIVATION");
+    return mode && !std::strcmp(mode, "f16") ? 16 : mode && !std::strcmp(mode, "e4m3") ? 8 : 0;
+}
+
+static std::vector<float> wide_ref(const std::vector<float> & x, int k) {
+    std::vector<float> result(x.size());
+    for (size_t row = 0; row < x.size(); row += k) {
+        float mx = 0;
+        for (int j = 0; j < k; ++j) {
+            mx = std::fmax(mx, std::fabs(x[row + j]));
+        }
+        const float scale = mx > 0 ? mx/448.f : 1.f;
+        const bool half_input = wide_bits() == 16;
+        for (int j = 0; j < k; ++j) {
+            const float value = x[row + j];
+            result[row + j] = half_input ? ggml_fp16_to_fp32(ggml_fp32_to_fp16(value)) :
+                scale*ggml_f8_e4m3_to_fp32(ggml_fp32_to_f8_e4m3(value/scale));
+        }
+    }
+    return result;
+}
+
 static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false, bool f16 = false, bool canonical = true, bool gemv = false) {
     ggml_backend_t backend = ggml_backend_cuda_init(0);
     assert(backend);
@@ -627,7 +662,7 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
     ggml_tensor * input = ggml_new_tensor_2d(ctx, f16 ? GGML_TYPE_F16 : GGML_TYPE_F32, k, m);
     ggml_set_name(weights, "volta_test_weights");
     ggml_tensor * out = ggml_mul_mat_ext(ctx, weights, input, global, gemv ? nullptr : calibration);
-    if (!gemv) {
+    if (!gemv && !wide_bits()) {
         ggml_prec_set_src(out, GGML_PREC_Q4, 1);
     }
     ggml_cgraph * graph = ggml_new_graph(ctx);
@@ -679,7 +714,7 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
         }
         assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
         ggml_backend_synchronize(backend);
-        if (!bench && !gemv && run == 1) {
+        if (!bench && !gemv && !wide_bits() && run == 1) {
             device_array<uint8_t> aq(size_t(m)*(k/16)*9);
             device_array<float> gain(m), maxima(ggml_cuda_volta_nvfp4_quant_workspace(input->type, m, k)), direct(c.size());
             ggml_cuda_volta_nvfp4_quantize(input->data, input->type, aq.data, gain.data, maxima.data, m, k, cudaStreamPerThread);
@@ -716,6 +751,15 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
             break;
         }
         ggml_backend_tensor_get(out, c.data(), 0, c.size()*sizeof(float));
+        if (run == 1 && m == 129 && n == 256 && k == 64) {
+            printf("Dense M=%d N=%d K=%d FP32 relative L2=%.9g\n", m, n, k, check_result(c, x, w, m, n, k, scale, false));
+        }
+        if (wide_bits()) {
+            check_repeat(backend, graph, out, c);
+            const double error = check_result(c, wide_ref(x, k), w, m, n, k, scale);
+            printf("A%d M=%d N=%d K=%d matched L2=%.9g\n", wide_bits(), m, n, k, error);
+            continue;
+        }
         if (gemv) {
             if (run == 3) {
                 std::vector<uint8_t> readback(raw.size());
@@ -789,7 +833,7 @@ static double relative_l2(const std::vector<float> & actual, const std::vector<f
     return std::sqrt(err2/std::fmax(ref2, 1e-30));
 }
 
-static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
+static double run_mmid_case(const mmid_case & tc, bool custom, bool bench, const char * model = nullptr, const char * projection = nullptr) {
     const int rows = tc.used*tc.tokens;
     ggml_backend_t backend = ggml_backend_cuda_init(0);
     assert(backend);
@@ -803,7 +847,7 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
     ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, tc.used, tc.tokens);
     ggml_tensor * input_scale = tc.calibrated ? ggml_new_tensor_1d(cw, GGML_TYPE_F32, tc.experts) : nullptr;
     ggml_tensor * out = ggml_mul_mat_id_ext(ctx, weights, input, ids, scale, input_scale);
-    if (custom) {
+    if (custom && !wide_bits()) {
         ggml_prec_set_src(out, GGML_PREC_Q4, 1);
     }
     ggml_cgraph * graph = ggml_new_graph(ctx);
@@ -836,10 +880,39 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
     if (bench) {
         ggml_backend_tensor_memset(weights, 0, 0, ggml_nbytes(weights));
     } else {
-        const auto expert_weights = make_weights(tc.n, tc.k, custom);
-        raw.reserve(size_t(tc.experts)*expert_weights.size());
-        for (int e = 0; e < tc.experts; ++e) {
-            raw.insert(raw.end(), expert_weights.begin(), expert_weights.end());
+        if (model) {
+            ggml_context * metadata = nullptr;
+            auto * file = std::fopen(model, "rb");
+            assert(file);
+            auto * gguf = gguf_init_from_file_ptr(file, {true, &metadata});
+            assert(gguf && metadata);
+            const std::string prefix = std::string("blk.0.ffn_") + projection + "_exps.";
+            auto read = [&](const char * suffix, const ggml_tensor * target, void * data) {
+                const auto name = prefix + suffix;
+                const auto id = gguf_find_tensor(gguf, name.c_str());
+                const auto * tensor = ggml_get_tensor(metadata, name.c_str());
+                assert(id >= 0 && tensor && tensor->type == target->type && ggml_are_same_shape(tensor, target));
+                const auto offset = gguf_get_data_offset(gguf) + gguf_get_tensor_offset(gguf, id);
+                assert(!std::fseek(file, offset, SEEK_SET));
+                assert(std::fread(data, 1, ggml_nbytes(target), file) == ggml_nbytes(target));
+            };
+            raw.resize(ggml_nbytes(weights));
+            read("weight", weights, raw.data());
+            read("scale", scale, scales.data());
+            read("input_scale", input_scale, input_scales.data());
+            ggml_backend_tensor_set(input_scale, input_scales.data(), 0, ggml_nbytes(input_scale));
+            gguf_free(gguf);
+            ggml_free(metadata);
+            std::fclose(file);
+            for (size_t i = 0; i < x.size(); ++i) {
+                x[i] = 0.1f*std::sin(float(i)*0.013f);
+            }
+        } else {
+            const auto expert_weights = make_weights(tc.n, tc.k, custom);
+            raw.reserve(size_t(tc.experts)*expert_weights.size());
+            for (int e = 0; e < tc.experts; ++e) {
+                raw.insert(raw.end(), expert_weights.begin(), expert_weights.end());
+            }
         }
         w.resize(size_t(tc.experts)*tc.n*tc.k);
         ggml_get_type_traits(GGML_TYPE_NVFP4)->to_float(raw.data(), w.data(), int64_t(w.size()));
@@ -869,7 +942,14 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
     if (!bench) {
         std::vector<float> actual(size_t(rows)*tc.n);
         ggml_backend_tensor_get(out, actual.data(), 0, actual.size()*sizeof(float));
-        const auto aref = quant_ref(x, input_rows, tc.k);
+        if (wide_bits()) {
+            check_repeat(backend, graph, out, actual);
+        }
+        auto aref = quant_ref(x, input_rows, tc.k);
+        if (wide_bits()) {
+            aref.values = wide_ref(x, tc.k);
+        }
+        std::vector<float> fp32(model ? actual.size() : 0);
         std::vector<float> expected(actual.size(), 0.0f);
         for (int t = 0; t < tc.tokens; ++t) {
             for (int s = 0; s < tc.used; ++s) {
@@ -880,24 +960,33 @@ static double run_mmid_case(const mmid_case & tc, bool custom, bool bench) {
                 const int arow = tc.broadcast ? t : s + tc.used*t;
                 const float * av = (custom ? aref.values.data() : x.data()) + size_t(arow)*tc.k;
                 quant_reference reference;
-                if (input_scale) {
+                if (input_scale && !wide_bits()) {
                     auto start = x.begin() + size_t(arow)*tc.k;
                     reference = quant_ref(std::vector<float>(start, start + tc.k), 1, tc.k, input_scales[expert]);
                     av = reference.values.data();
                 }
                 const float * ew = w.data() + size_t(expert)*tc.n*tc.k;
                 for (int col = 0; col < tc.n; ++col) {
-                    double sum = 0.0;
+                    double sum = 0, original = 0;
                     for (int j = 0; j < tc.k; ++j) {
                         sum += double(av[j])*ew[size_t(col)*tc.k + j];
+                        if (model) {
+                            original += double(x[size_t(arow)*tc.k + j])*ew[size_t(col)*tc.k + j];
+                        }
+                    }
+                    if (model) {
+                        fp32[size_t(col) + size_t(tc.n)*(s + tc.used*t)] = float(original*scales[expert]);
                     }
                     expected[size_t(col) + size_t(tc.n)*(s + tc.used*t)] = float(sum*scales[expert]);
                 }
             }
         }
         const double rel = relative_l2(actual, expected);
+        if (model) {
+            printf("%s FP32 relative L2=%.9g matched L2=%.9g\n", projection, relative_l2(actual, fp32), rel);
+        }
         const double tolerance = custom ? 1e-5 : 0.02;
-        if (rel >= tolerance) {
+        if (!(rel < tolerance)) {
             fprintf(stderr, "MMID mismatch tokens=%d experts=%d used=%d N=%d K=%d bcast=%d skew=%d skip=%d rel=%.9g tile=%d\n",
                    tc.tokens, tc.experts, tc.used, tc.n, tc.k, tc.broadcast, tc.skew, tc.skip, rel,
                    ggml_cuda_volta_nvfp4_mmid_tile(rows, tc.experts));
@@ -953,7 +1042,9 @@ static void check_mmid() {
     for (const mmid_case & tc : cases) {
         run_mmid_case(tc, true, false);
     }
-    check_mmid_fallback();
+    if (!wide_bits()) {
+        check_mmid_fallback();
+    }
     printf("MUL_MAT_ID direct-load routing, scales, skew, skipped slots and tile dispatch PASS\n");
 }
 
@@ -985,6 +1076,27 @@ int main(int argc, char ** argv) {
         const bool gemv = std::strcmp(argv[1], "--bench-gemv") == 0;
         assert(!gemv || m == 1);
         check_backend(m, n, k, true, false, true, gemv);
+        CUDA_CHECK(cudaStreamDestroy(stream));
+        return 0;
+    }
+    if (argc == 3 && !std::strcmp(argv[1], "--check-gemma-experts")) {
+        for (const char * projection : {"down", "gate", "up"}) {
+            const bool down = !std::strcmp(projection, "down");
+            run_mmid_case({128, 8, 128, down ? 2816 : 704, down ? 704 : 2816, !down, false, false, true},
+                          true, false, argv[2], projection);
+        }
+        CUDA_CHECK(cudaStreamDestroy(stream));
+        return 0;
+    }
+    if (argc == 2 && !std::strcmp(argv[1], "--check-wide")) {
+        assert(wide_bits() && std::getenv("GGML_CUDA_NVFP4_VOLTA") && !std::strcmp(std::getenv("GGML_CUDA_NVFP4_VOLTA"), "1"));
+        check_backend(1, 128, 192, false, false, true, true);
+        check_backend(7, 67, 192);
+        check_backend(37, 132, 192);
+        check_backend(129, 256, 64);
+        check_backend(129, 256, 192);
+        check_backend(257, 132, 192, false, true);
+        check_mmid();
         CUDA_CHECK(cudaStreamDestroy(stream));
         return 0;
     }

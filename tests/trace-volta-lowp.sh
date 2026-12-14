@@ -6,7 +6,7 @@ build=${BUILD:-build-volta-fp8}
 out=$(mktemp -d "$build/volta-trace.XXXXXX")
 echo "$out"
 # A fixed weight layout must survive changes in prompt length.
-unset GGML_CUDA_VOLTA_FP4
+unset GGML_CUDA_VOLTA_FP4 GGML_CUDA_NVFP4_ACTIVATION
 for n in 4096 4100; do
     GGML_CUDA_NVFP4_VOLTA=1 nvprof --print-gpu-trace --csv --log-file "$out/once-$n.csv" \
         "$build/bin/test-volta-nvfp4" --bench-backend 2049 "$n" 4096

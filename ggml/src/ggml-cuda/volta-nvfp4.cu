@@ -15,6 +15,7 @@
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 #include "volta-fp4/native.cuh"
+#include "volta-fp8/e4m3.cuh"
 
 namespace {
 
@@ -481,59 +482,6 @@ __global__ void quantize_activation_fused(const T * __restrict__ src, uint32_t *
 }
 
 template<typename T>
-__global__ void row_abs_max_gather_kernel(const T * __restrict__ src, const int32_t * __restrict__ row_map,
-                                          float * __restrict__ partial, int k, int chunk, int chunks) {
-    constexpr int vec = activation_vec_width<T>();
-    const int row = blockIdx.x;
-    const int source_row = row_map[row];
-    const int c = blockIdx.y;
-    const int begin = c*chunk;
-    const int end = min(k, begin + chunk);
-    float mx = 0.0f;
-    bool finite = true;
-    if (source_row >= 0 && begin < end) {
-        const int64_t base = int64_t(source_row)*k + begin;
-        const int nvec = (end - begin)/vec;
-        for (int j = threadIdx.x; j < nvec; j += blockDim.x) {
-            accumulate_max_vec<T>(src + base + int64_t(j)*vec, mx, finite);
-        }
-        for (int j = nvec*vec + threadIdx.x; j < end - begin; j += blockDim.x) {
-            const float v = load_activation(src, size_t(base) + j);
-            finite = finite && isfinite(v);
-            mx = fmaxf(mx, fabsf(v));
-        }
-    }
-    #pragma unroll
-    for (int d = 16; d; d >>= 1) {
-        mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, d));
-    }
-    unsigned fn = finite ? 1u : 0u;
-    #pragma unroll
-    for (int d = 16; d; d >>= 1) {
-        fn &= __shfl_xor_sync(0xffffffffu, fn, d);
-    }
-    __shared__ float warp_max[quant_row_max_threads/32];
-    __shared__ unsigned warp_finite[quant_row_max_threads/32];
-    const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
-    if (lane == 0) {
-        warp_max[warp] = mx;
-        warp_finite[warp] = fn;
-    }
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        const int nwarps = blockDim.x >> 5;
-        float r = warp_max[0];
-        unsigned rf = warp_finite[0];
-        for (int i = 1; i < nwarps; ++i) {
-            r = fmaxf(r, warp_max[i]);
-            rf &= warp_finite[i];
-        }
-        partial[int64_t(row)*chunks + c] = rf ? r : __int_as_float(0x7fc00000);
-    }
-}
-
-template<typename T>
 __global__ void quantize_activation_fused_gather(const T * __restrict__ src, const int32_t * __restrict__ row_map,
                                                  uint32_t * __restrict__ packed, uint8_t * __restrict__ scales,
                                                  float * __restrict__ row_scale, int m, int k, activation_scales input_scales) {
@@ -643,7 +591,7 @@ __global__ void quantize_activation_gather(const T * __restrict__ src, const int
         const int row = row0 + warp;
         float mx = 0.0f;
         if (row < m && row_map[row] >= 0) {
-            const float * pm = partial + int64_t(row)*chunks;
+            const float * pm = partial + int64_t(row_map[row])*chunks;
             for (int c = lane; c < chunks; c += 32) {
                 const float v = pm[c];
                 mx = fmaxf(mx, isfinite(v) ? v : __int_as_float(0x7f800000));
@@ -742,7 +690,77 @@ __global__ void scatter_activation_tokens(const uint32_t * __restrict__ src_word
     }
 }
 
-template<bool SPLIT, bool Native = false>
+template<int Bits>
+struct activation_operand {
+    using fragment = std::conditional_t<Bits == 16, uint4, uint2>;
+
+    static __device__ __forceinline__ fragment load(const uint32_t * a, int row, int k, int col) {
+        return reinterpret_cast<const fragment *>(a)[size_t(row)*(k/8) + col];
+    }
+
+    static __device__ __forceinline__ uint4 transform(fragment v) {
+        if constexpr (Bits == 16) {
+            return v;
+        } else {
+            uint4 out;
+            embed4<false>(v.x, out.x, out.y);
+            embed4<false>(v.y, out.z, out.w);
+            return out;
+        }
+    }
+};
+
+template<int Bits, typename T>
+__global__ void convert_activation_rows(const T * src, const int32_t * map, void * dst, float * gain, int k) {
+    const int row = blockIdx.x;
+    const int source = map ? map[row] : row;
+    float scale = 1.f;
+    if constexpr (Bits == 8) {
+        float mx = 0.f;
+        if (source >= 0) {
+            for (int j = threadIdx.x; j < k; j += blockDim.x) {
+                mx = fmaxf(mx, fabsf(float(src[size_t(source)*k + j])));
+            }
+        }
+        __shared__ float maxima[8];
+        for (int d = 16; d; d >>= 1) {
+            mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, d));
+        }
+        if ((threadIdx.x & 31) == 0) {
+            maxima[threadIdx.x/32] = mx;
+        }
+        __syncthreads();
+        mx = maxima[threadIdx.x & 7];
+        for (int d = 4; d; d >>= 1) {
+            mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, d));
+        }
+        // embed4 maps each E4M3 value to half at 1/256 of its value.
+        scale = mx > 0.f ? fmaxf(__fdiv_rn(mx, 448.f), FLT_MIN) : 1.f;
+        if (threadIdx.x == 0) {
+            gain[row] = scale*256.f;
+        }
+    }
+    for (int j = threadIdx.x; j < k; j += blockDim.x) {
+        const float x = source < 0 ? 0.f : float(src[size_t(source)*k + j]);
+        if constexpr (Bits == 8) {
+            static_cast<uint8_t *>(dst)[size_t(row)*k + j] = ggml_cuda_fp32_to_f8_e4m3(__fdiv_rn(x, scale));
+        } else {
+            static_cast<half *>(dst)[size_t(row)*k + j] = __float2half_rn(x);
+        }
+    }
+}
+
+template<int Bits>
+static void convert_rows(const ggml_tensor * a, const int32_t * map, void * dst, float * gain, int rows, int k, cudaStream_t stream) {
+    if (a->type == GGML_TYPE_F32) {
+        convert_activation_rows<Bits><<<rows, 256, 0, stream>>>((const float *) a->data, map, dst, gain, k);
+    } else {
+        convert_activation_rows<Bits><<<rows, 256, 0, stream>>>((const half *) a->data, map, dst, gain, k);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
+template<bool SPLIT, bool Native = false, int Bits = 4>
 __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                                  const uint8_t * __restrict__ sa, const uint8_t * __restrict__ sb,
                                  float * __restrict__ c, const float * __restrict__ row_scale,
@@ -769,12 +787,13 @@ __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t
     const bool vb = nr < n;
     float acc[8] = {};
     for (int kb = first; kb < last; ++kb) {
-        const uint32_t fa = va ? fold_scale(sa[kb*m + mr]) : 0;
+        const uint32_t fa = Bits == 4 && va ? fold_scale(sa[kb*m + mr]) : 0;
         const weight_fragment raw_bw = vb ? (Native ? load_native(b, nr, kb, n, k) : load_weight(b, nr, kb, k)) : weight_fragment{};
         const uint32_t fb = Native ? raw_bw.scale*0x00800080u : fold_scale(raw_bw.scale);
         #pragma unroll
         for (int w = 0; w < 2; ++w) {
-            const uint4 av = va ? decode_fold(a[(2*kb + w)*m + mr], fa) : make_uint4(0, 0, 0, 0);
+            const uint4 av = !va ? uint4{} : Bits == 4 ? decode_fold(a[(2*kb + w)*m + mr], fa) :
+                activation_operand<Bits>::transform(activation_operand<Bits>::load(a, mr, k, 2*kb + w));
             const uint4 bv = Native ? decode_fold(raw_bw.words[w], fb) : w == 0 ? decode_weight_fold<0>(raw_bw, fb) : decode_weight_fold<1>(raw_bw, fb);
             mma884(acc, av.x, av.y, bv.x, bv.y);
             mma884(acc, av.z, av.w, bv.z, bv.w);
@@ -788,7 +807,7 @@ __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t
         #pragma unroll
         for (int j = 0; j < 2; ++j) {
             const int row = m0 + base + 2*j;
-            gain[j] = row < m ? row_scale[row] : 0.0f;
+            gain[j] = Bits == 16 ? 1.f : row < m ? row_scale[row] : 0.0f;
         }
     }
     #pragma unroll
@@ -813,16 +832,17 @@ __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t
     }
 }
 
-template<bool SPLIT, bool Native = false>
+template<bool SPLIT, bool Native = false, int Bits = 4>
 static void launch_gemm_8x32_direct(const void * a, const void * b, float * out, const float * row_scale,
                                     const float * weight_scale, int m, int n, int k, int splits, cudaStream_t stream) {
     const auto * sa = (const uint8_t *) a + size_t(m)*(k/2);
     const uint8_t * sb = nullptr;
     const dim3 grid((n + 31)/32, (m + 7)/8, splits);
-    gemm_8x32_direct<SPLIT, Native><<<grid, 32, 0, stream>>>(
+    gemm_8x32_direct<SPLIT, Native, Bits><<<grid, 32, 0, stream>>>(
         (const uint32_t *) a, (const uint32_t *) b, sa, sb, out, row_scale, weight_scale, m, n, k);
 }
 
+template<int Bits = 4>
 static __device__ __forceinline__ void gemm_8x32_id_body(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                                                          float * __restrict__ c, const float * __restrict__ row_scale,
                                                          const float * __restrict__ weight_scale, int rows, int n, int k,
@@ -847,12 +867,13 @@ static __device__ __forceinline__ void gemm_8x32_id_body(const uint32_t * __rest
         #pragma unroll
         for (int q = 0; q < 4; ++q) {
             const int kb = kb0 + q;
-            const uint32_t fa = va ? fold_scale(sa[kb*rows + mr]) : 0;
+            const uint32_t fa = Bits == 4 && va ? fold_scale(sa[kb*rows + mr]) : 0;
             const weight_fragment raw_bw = raw[q];
             const uint32_t fb = fold_scale(raw_bw.scale);
             #pragma unroll
             for (int w = 0; w < 2; ++w) {
-                const uint4 av = va ? decode_fold(a[(2*kb + w)*rows + mr], fa) : make_uint4(0, 0, 0, 0);
+                const uint4 av = !va ? uint4{} : Bits == 4 ? decode_fold(a[(2*kb + w)*rows + mr], fa) :
+                    activation_operand<Bits>::transform(activation_operand<Bits>::load(a, mr, k, 2*kb + w));
                 const uint4 bv = w == 0 ? decode_weight_fold<0>(raw_bw, fb) : decode_weight_fold<1>(raw_bw, fb);
                 mma884(acc, av.x, av.y, bv.x, bv.y);
                 mma884(acc, av.z, av.w, bv.z, bv.w);
@@ -866,7 +887,7 @@ static __device__ __forceinline__ void gemm_8x32_id_body(const uint32_t * __rest
     #pragma unroll
     for (int j = 0; j < 2; ++j) {
         const int row = m0 + base + 2*j;
-        gain[j] = row < spec.col_high ? row_scale[row] : 0.0f;
+        gain[j] = Bits == 16 ? 1.f : row < spec.col_high ? row_scale[row] : 0.0f;
     }
     #pragma unroll
     for (int j = 0; j < 8; j += 2) {
@@ -904,7 +925,7 @@ __global__ void gemm_8x32_id_direct(const uint32_t * __restrict__ a, const uint3
     gemm_8x32_id_body(a, b, c, row_scale, weight_scale, rows, n, k, spec, ids_dst, threadIdx.x, int(blockIdx.x)*32);
 }
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false, int Bits = 4>
 struct gemm_tile {
     static constexpr int threads = (BM/(WM*8))*(BN/(WN*32))*32;
 
@@ -978,6 +999,38 @@ struct gemm_tile {
         }
     }
 
+    using operand = activation_operand<Bits>;
+    static constexpr int accesses = (BM*(BK/8) + threads - 1)/threads;
+    using activation_tile = std::conditional_t<Bits == 4, prefetch<BM>, typename operand::fragment[accesses]>;
+
+    static __device__ __forceinline__ void load_a(const uint32_t * a, const uint8_t * sa, activation_tile & pa,
+                                                 int m0, int k0, int rows, int k) {
+        if constexpr (Bits == 4) {
+            load<BM>(a, sa, pa, m0, k0, rows, k);
+        } else if (threadIdx.x < threads) {
+            static_assert(BM*(BK/8) % threads == 0);
+            #pragma unroll
+            for (int i = 0; i < accesses; ++i) {
+                const int idx = threadIdx.x + i*threads;
+                const int row = m0 + idx/(BK/8);
+                const int col = k0/8 + idx%(BK/8);
+                pa[i] = row < rows && col < k/8 ? operand::load(a, row, k, col) : typename operand::fragment{};
+            }
+        }
+    }
+
+    static __device__ __forceinline__ void store_a(const activation_tile & pa, uint4 tile[BK/8][BM]) {
+        if constexpr (Bits == 4) {
+            commit<BM>(pa, tile);
+        } else if (threadIdx.x < threads) {
+            #pragma unroll
+            for (int i = 0; i < accesses; ++i) {
+                const int idx = threadIdx.x + i*threads;
+                tile[idx%(BK/8)][idx/(BK/8)] = operand::transform(pa[i]);
+            }
+        }
+    }
+
     template<bool ID>
     static __device__ __forceinline__ void run_shared(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                                const uint8_t * __restrict__ sa, const uint8_t * __restrict__ sb,
@@ -1014,16 +1067,16 @@ struct gemm_tile {
             k_end = min(k, k_limit);
             c += size_t(blockIdx.z)*m*n;
         }
-        prefetch<BM> pa;
+        activation_tile pa;
         prefetch<BN> pb;
-        load<BM>(a, sa, pa, m0, k_begin, rows, k);
+        load_a(a, sa, pa, m0, k_begin, rows, k);
         load<BN, true>(b, sb, pb, n0, k_begin, n, k);
-        commit<BM>(pa, as);
+        store_a(pa, as);
         commit<BN, true, true>(pb, bs);
         if constexpr (!SPLIT) {
             for (int r = threadIdx.x; r < BM; r += blockDim.x) {
                 const int row = m0 + r;
-                row_scale_sh[r] = row < m_hi ? row_scale[row] : 0.0f;
+                row_scale_sh[r] = Bits == 16 ? 1.f : row < m_hi ? row_scale[row] : 0.0f;
                 if constexpr (ID) {
                     row_dst_sh[r] = row < m_hi ? ids_dst[row] : 0;
                 }
@@ -1033,7 +1086,7 @@ struct gemm_tile {
         for (int k0 = k_begin; k0 < k_end; k0 += BK) {
             const bool has_next = k0 + BK < k_end;
             if (has_next) {
-                load<BM>(a, sa, pa, m0, k0 + BK, rows, k);
+                load_a(a, sa, pa, m0, k0 + BK, rows, k);
                 load<BN, true>(b, sb, pb, n0, k0 + BK, n, k);
             }
             if (active) {
@@ -1108,7 +1161,7 @@ struct gemm_tile {
             }
             if (has_next) {
                 __syncthreads();
-                commit<BM>(pa, as);
+                store_a(pa, as);
                 commit<BN, true, true>(pb, bs);
                 __syncthreads();
             }
@@ -1184,12 +1237,12 @@ struct gemm_tile {
     }
 };
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false, int Bits = 4>
 __global__ void gemm(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                      const uint8_t * __restrict__ sa, const uint8_t * __restrict__ sb,
                      float * __restrict__ c, const float * __restrict__ row_scale,
                      const float * __restrict__ weight_scale, int m, int n, int k) {
-    gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native>::template run<false>(
+    gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native, Bits>::template run<false>(
         a, b, sa, sb, c, row_scale, weight_scale, m, m, n, k, nullptr, nullptr);
 }
 
@@ -1199,7 +1252,7 @@ static constexpr size_t gemm_id_shared_bytes() {
     return size_t((BK/8)*(MAX_BM + 64))*sizeof(uint4) + size_t(MAX_BM)*(sizeof(float) + sizeof(int));
 }
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int Bits>
 static __device__ __forceinline__ void gemm_id_shared(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                                                       float * __restrict__ c, const float * __restrict__ row_scale,
                                                       const float * __restrict__ weight_scale, int rows, int n, int k,
@@ -1210,13 +1263,13 @@ static __device__ __forceinline__ void gemm_id_shared(const uint32_t * __restric
     uint4 * bs = as + as_count;
     float * row_scale_sh = reinterpret_cast<float *>(bs + (BK/8)*BN);
     int * row_dst_sh = reinterpret_cast<int *>(row_scale_sh + BM);
-    gemm_tile<BM, BN, BK, WM, WN, UNROLL, 1, false>::template run_shared<true>(
+    gemm_tile<BM, BN, BK, WM, WN, UNROLL, 1, false, false, Bits>::template run_shared<true>(
         a, b, reinterpret_cast<const uint8_t *>(a) + size_t(rows)*(k/2), nullptr,
         c, row_scale, weight_scale, rows, rows, n, k, tile_spec, ids_dst,
         as, bs, row_scale_sh, row_dst_sh);
 }
 
-template<int MAX_BM, int MAX_THREADS>
+template<int MAX_BM, int MAX_THREADS, int Bits = 4>
 __global__ void gemm_id_dynamic(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                                 float * __restrict__ c, const float * __restrict__ row_scale,
                                 const float * __restrict__ weight_scale, int rows, int n, int k,
@@ -1235,32 +1288,32 @@ __global__ void gemm_id_dynamic(const uint32_t * __restrict__ a, const uint32_t 
         if (threadIdx.x < 64) {
             const int n0 = int(blockIdx.x)*64 + int(threadIdx.x >> 5)*32;
             if (n0 < n) {
-                gemm_8x32_id_body(a, b, c, row_scale, weight_scale, rows, n, k, spec, ids_dst,
+                gemm_8x32_id_body<Bits>(a, b, c, row_scale, weight_scale, rows, n, k, spec, ids_dst,
                                   threadIdx.x & 31, n0);
             }
         }
         return;
     }
     if (tile_rows <= 16) {
-        gemm_id_shared<16, 64, 32, 2, 2, 4>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
+        gemm_id_shared<16, 64, 32, 2, 2, 4, Bits>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
         return;
     }
     if (tile_rows <= 32) {
-        gemm_id_shared<32, 64, 32, 2, 2, 4>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
+        gemm_id_shared<32, 64, 32, 2, 2, 4, Bits>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
         return;
     }
     if (tile_rows <= 64) {
-        gemm_id_shared<64, 64, 32, 2, 2, 4>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
+        gemm_id_shared<64, 64, 32, 2, 2, 4, Bits>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
         return;
     }
     if constexpr (MAX_BM >= 128) {
         if (tile_rows <= 128) {
-            gemm_id_shared<128, 64, 64, 2, 2, 1>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
+            gemm_id_shared<128, 64, 64, 2, 2, 1, Bits>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
             return;
         }
     }
     if constexpr (MAX_BM >= 192) {
-        gemm_id_shared<192, 64, 64, 2, 2, 1>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
+        gemm_id_shared<192, 64, 64, 2, 2, 1, Bits>(a, b, c, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst, smem);
     }
 }
 
@@ -1279,7 +1332,7 @@ __global__ void reduce_output_rows(const float * __restrict__ partial, float * _
         sum += partial[size_t(z)*count + i];
     }
     // A_fold = A_quant/G, B_fold = B/128. The graph scale is already a multiplier.
-    dst[i] = ((sum*128.0f)*row_scale[row])*(weight_scale ? *weight_scale : 1.0f);
+    dst[i] = ((sum*128.0f)*(row_scale ? row_scale[row] : 1.f))*(weight_scale ? *weight_scale : 1.0f);
 }
 
 __global__ void reduce_output_flat(const float * __restrict__ partial, float * __restrict__ dst,
@@ -1296,13 +1349,13 @@ __global__ void reduce_output_flat(const float * __restrict__ partial, float * _
     dst[i] = ((sum*128.0f)*row_scale[i/n])*(weight_scale ? *weight_scale : 1.0f);
 }
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false, int Bits = 4>
 static void launch_gemm_group(const void * a, const void * b, float * partial, const float * row_scale,
                               const float * weight_scale, int m, int n, int k, int splits, cudaStream_t stream) {
     const auto * sa = (const uint8_t *) a + size_t(m)*(k/2);
     const uint8_t * sb = nullptr;
     const dim3 grid(GROUP_M*((n + BN - 1)/BN), ((m + BM - 1)/BM + GROUP_M - 1)/GROUP_M, splits);
-    gemm<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native><<<grid, gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native>::threads, 0, stream>>>(
+    gemm<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native, Bits><<<grid, gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native, Bits>::threads, 0, stream>>>(
         (const uint32_t *) a, (const uint32_t *) b, sa, sb, partial, row_scale, weight_scale, m, n, k);
 }
 
@@ -1324,6 +1377,31 @@ void launch_gemm(const void * a, const void * b, float * partial, const float * 
 }
 
 } // namespace
+
+struct activation_policy {
+    int bits;
+    bool single_token;
+};
+
+static activation_policy volta_activation() {
+    static const activation_policy policy = []() -> activation_policy {
+        const char * value = std::getenv("GGML_CUDA_NVFP4_ACTIVATION");
+        if (value && !std::strcmp(value, "f16")) {
+            return {16, true};
+        }
+        if (value && !std::strcmp(value, "e4m3")) {
+            return {8, true};
+        }
+        if (value && !std::strcmp(value, "f16-prefill")) {
+            return {16, false};
+        }
+        if (value && !std::strcmp(value, "e4m3-prefill")) {
+            return {8, false};
+        }
+        return {4, value && !std::strcmp(value, "nvfp4")};
+    }();
+    return policy;
+}
 
 bool ggml_cuda_volta_nvfp4_opt_in() {
     static const bool opt_in = [] {
@@ -1351,7 +1429,7 @@ bool ggml_cuda_volta_nvfp4_supported(const ggml_tensor * dst, int cc) {
     const ggml_tensor * w = dst->src[0];
     const ggml_tensor * a = dst->src[1];
     const ggml_tensor * ids = mul_mat_id ? dst->src[2] : nullptr;
-    if (prec == GGML_PREC_UNDEFINED && (mul_mat ? a->ne[1] == 1 : ids && ids->ne[1] == 1)) {
+    if (prec == GGML_PREC_UNDEFINED && !volta_activation().single_token && (mul_mat ? a->ne[1] == 1 : ids && ids->ne[1] == 1)) {
         return false;
     }
     if (w->type != GGML_TYPE_NVFP4 || (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_F16) ||
@@ -1503,7 +1581,7 @@ static void launch_quantize_activation_gather(const void * src, const int32_t * 
 }
 
 static void quantize_activation_gather_cuda(const void * src, ggml_type type, const int32_t * row_map,
-                                            void * packed, float * row_scale, float * row_max, int m, int k,
+                                            void * packed, float * row_scale, float * row_max, int m, int source_rows, int k,
                                             activation_scales input_scales, cudaStream_t stream) {
     if (m <= 8 && k <= 16384) {
         auto * scales = (uint8_t *) packed + size_t(m)*(k/2);
@@ -1520,13 +1598,13 @@ static void quantize_activation_gather_cuda(const void * src, ggml_type type, co
     }
     const int vec = type == GGML_TYPE_F32 ? 4 : 8;
     const quant_row_plan plan = quant_row_plan_for(m, k, vec);
+    // Broadcast experts share the source row maximum but can have different calibration scales.
     if (type == GGML_TYPE_F32) {
-        row_abs_max_gather_kernel<float><<<dim3(m, plan.chunks), quant_row_max_threads, 0, stream>>>(
-            (const float *) src, row_map, row_max, k, plan.chunk, plan.chunks);
+        row_abs_max_kernel<float><<<dim3(source_rows, plan.chunks), quant_row_max_threads, 0, stream>>>(
+            (const float *) src, row_max, k, plan.chunk, plan.chunks);
     } else {
-        GGML_ASSERT(type == GGML_TYPE_F16);
-        row_abs_max_gather_kernel<half><<<dim3(m, plan.chunks), quant_row_max_threads, 0, stream>>>(
-            (const half *) src, row_map, row_max, k, plan.chunk, plan.chunks);
+        row_abs_max_kernel<half><<<dim3(source_rows, plan.chunks), quant_row_max_threads, 0, stream>>>(
+            (const half *) src, row_max, k, plan.chunk, plan.chunks);
     }
     if (type == GGML_TYPE_F32) {
         if (m <= 1) {
@@ -1631,23 +1709,24 @@ void ggml_cuda_volta_nvfp4_gemm_kernel(const void * a, const void * b, float * o
     launch_dense<false>(a,b,out,row_scale,weight_scale,m,n,k,splits,stream);
 }
 
+template<int Bits = 4>
 static void ggml_cuda_volta_nvfp4_gemm_id_kernel(const void * a, const void * b, float * out,
                                                  const float * row_scale, const float * weight_scale,
                                                  int rows, int n, int k, int tile_m, int ntj,
                                                  const ggml_cuda_mm_id_tile_spec * tile_spec,
                                                  const int32_t * ids_dst, cudaStream_t stream) {
-    if (tile_m <= 8) {
+    if (Bits == 4 && tile_m <= 8) {
         const dim3 grid((n + 31)/32, ntj, 1);
         gemm_8x32_id_direct<<<grid, 32, 0, stream>>>(
             (const uint32_t *) a, (const uint32_t *) b, out, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst);
     } else if (tile_m <= 64) {
-        gemm_id_dynamic<64, 128><<<dim3((n + 63)/64, ntj, 1), 128, gemm_id_shared_bytes<64>(), stream>>>(
+        gemm_id_dynamic<64, 128, Bits><<<dim3((n + 63)/64, ntj, 1), 128, gemm_id_shared_bytes<64>(), stream>>>(
             (const uint32_t *) a, (const uint32_t *) b, out, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst);
     } else if (tile_m <= 128) {
-        gemm_id_dynamic<128, 256><<<dim3((n + 63)/64, ntj, 1), 256, gemm_id_shared_bytes<128>(), stream>>>(
+        gemm_id_dynamic<128, 256, Bits><<<dim3((n + 63)/64, ntj, 1), 256, gemm_id_shared_bytes<128>(), stream>>>(
             (const uint32_t *) a, (const uint32_t *) b, out, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst);
     } else {
-        gemm_id_dynamic<192, 384><<<dim3((n + 63)/64, ntj, 1), 384, gemm_id_shared_bytes<192>(), stream>>>(
+        gemm_id_dynamic<192, 384, Bits><<<dim3((n + 63)/64, ntj, 1), 384, gemm_id_shared_bytes<192>(), stream>>>(
             (const uint32_t *) a, (const uint32_t *) b, out, row_scale, weight_scale, rows, n, k, tile_spec, ids_dst);
     }
     CUDA_CHECK(cudaGetLastError());
@@ -1771,10 +1850,64 @@ static bool mul_prefold(ggml_backend_cuda_context & ctx, const ggml_tensor * dst
 }
 #endif
 
+template<int Bits>
+static void mul_wide(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights, int m, int n, int k) {
+    const auto * a = dst->src[1];
+    const auto * scale = ggml_get_src_scale(dst, 0);
+    const float * ws = scale ? (const float *) scale->data : nullptr;
+    auto * out = (float *) dst->data;
+    const auto stream = ctx.stream();
+    ggml_cuda_pool_alloc<float> gain(ctx.pool());
+    ggml_cuda_pool_alloc<uint8_t> converted(ctx.pool());
+    if constexpr (Bits == 8) {
+        gain.alloc(m);
+    }
+    const void * data = a->data;
+    if (Bits != 16 || a->type != GGML_TYPE_F16 || uintptr_t(data)%16) {
+        converted.alloc(size_t(m)*k*(Bits/8));
+        convert_rows<Bits>(a, nullptr, converted.get(), gain.get(), m, k, stream);
+        data = converted.get();
+    }
+    bool native = false;
+#ifdef GGML_CUDA_VOLTA_FP4
+    const bool warp = n%128 == 0;
+    native = ggml_cuda_volta_fp4_cached(dst->src[0], warp) != nullptr;
+    if (native && m >= 128 && m <= 65535*8 - 127 && n <= 65535*128 && uintptr_t(out)%16 == 0) {
+        CUDA_CHECK(volta_fp4_launch(warp ? fp4_layout::warp8 : fp4_layout::padded,
+                                    data, weights, out, gain.get(), ws, m, n, k, stream, Bits));
+        return;
+    }
+#endif
+    const int splits = ggml_cuda_volta_nvfp4_splits(m, n, k, ggml_cuda_info().devices[ctx.device].nsm);
+    ggml_cuda_pool_alloc<float> partial(ctx.pool());
+    if (splits > 1) {
+        partial.alloc(size_t(m)*n*splits);
+        if (m <= 8) {
+            auto launch = native ? launch_gemm_8x32_direct<true, true, Bits> : launch_gemm_8x32_direct<true, false, Bits>;
+            launch(data, weights, partial.get(), gain.get(), ws, m, n, k, splits, stream);
+        } else {
+            auto launch = native ? launch_gemm_group<32, 64, 32, 2, 2, 4, 1, true, true, Bits> :
+                                   launch_gemm_group<32, 64, 32, 2, 2, 4, 1, true, false, Bits>;
+            launch(data, weights, partial.get(), gain.get(), ws, m, n, k, splits, stream);
+        }
+        ggml_cuda_volta_nvfp4_reduce(partial.get(), out, gain.get(), ws, m, n, splits, stream);
+    } else {
+        auto launch = native ? launch_gemm_group<64, 64, 32, 2, 2, 4, 2, false, true, Bits> :
+                               launch_gemm_group<64, 64, 32, 2, 2, 4, 2, false, false, Bits>;
+        launch(data, weights, out, gain.get(), ws, m, n, k, 1, stream);
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights) {
     const auto * w = dst->src[0];
     const auto * a = dst->src[1];
     const int m = a->ne[1], n = w->ne[1], k = w->ne[0];
+    if (ggml_prec_get_src(dst, 1) == GGML_PREC_UNDEFINED && volta_activation().bits != 4) {
+        auto launch = volta_activation().bits == 8 ? mul_wide<8> : mul_wide<16>;
+        launch(ctx, dst, weights, m, n, k);
+        return;
+    }
 #ifdef GGML_CUDA_VOLTA_FP4
     const auto mode = ggml_cuda_volta_fp4_mode();
     // Small direct GEMMs can use split K, which changes the reduction order.
@@ -1844,6 +1977,22 @@ void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggm
         static_cast<float *>(dst->data), n, dst->nb[1]/sizeof(float), dst->nb[2]/sizeof(float), stream);
     CUDA_CHECK(cudaGetLastError());
 
+    if (ggml_prec_get_src(dst, 1) == GGML_PREC_UNDEFINED && volta_activation().bits != 4) {
+        const int bits = volta_activation().bits;
+        ggml_cuda_pool_alloc<uint8_t> data(ctx.pool(), size_t(rows)*k*(bits/8));
+        ggml_cuda_pool_alloc<float> gain(ctx.pool());
+        if (bits == 8) {
+            gain.alloc(rows);
+        }
+        const auto * scale = ggml_get_src_scale(dst, 0);
+        auto convert = bits == 8 ? convert_rows<8> : convert_rows<16>;
+        convert(a, ids_src1.get(), data.get(), gain.get(), rows, k, stream);
+        auto launch = bits == 8 ? ggml_cuda_volta_nvfp4_gemm_id_kernel<8> : ggml_cuda_volta_nvfp4_gemm_id_kernel<16>;
+        launch(data.get(), weights, (float *) dst->data, gain.get(), scale ? (const float *) scale->data : nullptr,
+               rows, n, k, tile_m, ntj, tile_spec.get(), ids_dst.get(), stream);
+        return;
+    }
+
     const size_t packed_bytes = size_t(rows)*(k/16)*9;
     ggml_cuda_pool_alloc<uint8_t> aq(ctx.pool(), packed_bytes);
     ggml_cuda_pool_alloc<float> scales(ctx.pool(), rows);
@@ -1863,7 +2012,7 @@ void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggm
         scatter_activation_tokens_cuda(token_q.get(), token_q_scales, token_scales.get(), ids_src1.get(), aq.get(), scales.get(),
                                       rows, tokens, k, stream);
     } else {
-        quantize_activation_gather_cuda(a->data, a->type, ids_src1.get(), aq.get(), scales.get(), row_max.get(), rows, k, input_scales, stream);
+        quantize_activation_gather_cuda(a->data, a->type, ids_src1.get(), aq.get(), scales.get(), row_max.get(), rows, tokens*int(a->ne[1]), k, input_scales, stream);
     }
 
     const ggml_tensor * scale = ggml_get_src_scale(dst, 0);
