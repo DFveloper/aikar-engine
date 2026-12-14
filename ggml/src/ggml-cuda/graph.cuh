@@ -60,6 +60,7 @@ struct ggml_cuda_graph {
     bool disable_due_to_gpu_arch = false;
     bool warmup_complete = false;
     uint64_t uid = 0;
+    uint64_t fp4_generation = 0;
     int64_t last_used_time = 0;
     int volta_q8_fwht_n_nodes = -1;
     std::unordered_map<const ggml_tensor *, ggml_tensor *> volta_q8_fwht_set_rows;

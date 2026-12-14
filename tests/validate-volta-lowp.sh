@@ -26,6 +26,14 @@ for mode in 0 default auto cache r2p; do
     echo "FP4 mode $mode"
     "$bin/test-volta-nvfp4" >"$out/$mode.log"
     tail -1 "$out/$mode.log"
+    if [[ $mode == 0 || $mode == default ]]; then
+        "$bin/test-volta-nvfp4" --bench-gemv 1 12288 1536
+        "$bin/test-volta-nvfp4" --bench-gemv 1 1536 6144
+        "$bin/test-volta-nvfp4" --bench-gemv 1 4096 4096
+        for m in 1 7 32 64 128; do
+            "$bin/test-volta-nvfp4" --bench-backend "$m" 4096 4096
+        done
+    fi
     for shape in '2048 4096 4096' '2049 4096 4096' '2049 4100 4096'; do
         read -r m n k <<<"$shape"
         "$bin/test-volta-nvfp4" --bench-backend "$m" "$n" "$k"

@@ -14,6 +14,8 @@
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
+#include "volta-fp4/native.cuh"
+
 namespace {
 
 __device__ __forceinline__ uint32_t pack_code(unsigned q, int lane) {
@@ -57,10 +59,11 @@ __device__ __forceinline__ void mma884(float (&c)[8], uint32_t a0, uint32_t a1, 
 #endif
 }
 
-struct weight_fragment {
-    uint32_t words[2];
-    uint8_t scale;
-};
+using weight_fragment = volta_fp4::fragment;
+
+__device__ __forceinline__ weight_fragment load_native(const uint32_t * src, int row, int kb, int n, int k) {
+    return n % 128 ? volta_fp4::load<false>(src,row,kb,n,k) : volta_fp4::load<true>(src,row,kb,n,k);
+}
 
 __device__ __forceinline__ weight_fragment load_weight(const uint32_t * src, int row, int kb, int k) {
     const auto & block = reinterpret_cast<const block_nvfp4 *>(src)[size_t(row)*(k/64) + kb/4];
@@ -98,13 +101,10 @@ __device__ __forceinline__ uint8_t prefold_scale(unsigned code) {
     return code < 8 ? uint8_t(0x7e7c7a7874706800ULL >> (code*8)) : code + 120;
 }
 
-template<bool Warp8>
-__device__ __forceinline__ size_t plane_index(int plane, int row, int rows, int planes) {
-    return Warp8 ? (size_t(row/8)*planes + plane)*8 + row%8 : size_t(plane)*rows + row;
-}
+using volta_fp4::plane_index;
 
 template<bool Fold = false, bool Warp8 = false>
-__global__ void repack_weights(const block_nvfp4 * src, uint32_t * packed, uint8_t * scales, int n, int k, int stride) {
+__global__ void repack_weights(const block_nvfp4 * src, uint32_t * packed, uint8_t * scales, int n, int k, int stride, unsigned * invalid = nullptr) {
     const size_t i = size_t(blockIdx.x)*blockDim.x + threadIdx.x;
     if (i >= size_t(stride)*(k/16)) {
         return;
@@ -118,6 +118,9 @@ __global__ void repack_weights(const block_nvfp4 * src, uint32_t * packed, uint8
     }
     const block_nvfp4 & block = src[size_t(row)*(k/64) + kb/4];
     const int sub = kb % 4;
+    if (invalid && block.d[sub] >= 127) {
+        atomicExch(invalid, 1u);
+    }
     // Match the SM70 reference's unsigned-scale policy, including 0x7f as zero.
     const uint8_t scale = block.d[sub] == 0x7f ? 0 : block.d[sub] & 127;
     scales[plane_index<Warp8>(kb,row,stride,k/16)] = Fold ? prefold_scale(scale) : scale;
@@ -739,7 +742,7 @@ __global__ void scatter_activation_tokens(const uint32_t * __restrict__ src_word
     }
 }
 
-template<bool SPLIT>
+template<bool SPLIT, bool Native = false>
 __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                                  const uint8_t * __restrict__ sa, const uint8_t * __restrict__ sb,
                                  float * __restrict__ c, const float * __restrict__ row_scale,
@@ -767,12 +770,12 @@ __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t
     float acc[8] = {};
     for (int kb = first; kb < last; ++kb) {
         const uint32_t fa = va ? fold_scale(sa[kb*m + mr]) : 0;
-        const weight_fragment raw_bw = vb ? load_weight(b, nr, kb, k) : weight_fragment{};
-        const uint32_t fb = fold_scale(raw_bw.scale);
+        const weight_fragment raw_bw = vb ? (Native ? load_native(b, nr, kb, n, k) : load_weight(b, nr, kb, k)) : weight_fragment{};
+        const uint32_t fb = Native ? raw_bw.scale*0x00800080u : fold_scale(raw_bw.scale);
         #pragma unroll
         for (int w = 0; w < 2; ++w) {
             const uint4 av = va ? decode_fold(a[(2*kb + w)*m + mr], fa) : make_uint4(0, 0, 0, 0);
-            const uint4 bv = w == 0 ? decode_weight_fold<0>(raw_bw, fb) : decode_weight_fold<1>(raw_bw, fb);
+            const uint4 bv = Native ? decode_fold(raw_bw.words[w], fb) : w == 0 ? decode_weight_fold<0>(raw_bw, fb) : decode_weight_fold<1>(raw_bw, fb);
             mma884(acc, av.x, av.y, bv.x, bv.y);
             mma884(acc, av.z, av.w, bv.z, bv.w);
         }
@@ -810,13 +813,13 @@ __global__ void gemm_8x32_direct(const uint32_t * __restrict__ a, const uint32_t
     }
 }
 
-template<bool SPLIT>
+template<bool SPLIT, bool Native = false>
 static void launch_gemm_8x32_direct(const void * a, const void * b, float * out, const float * row_scale,
                                     const float * weight_scale, int m, int n, int k, int splits, cudaStream_t stream) {
     const auto * sa = (const uint8_t *) a + size_t(m)*(k/2);
     const uint8_t * sb = nullptr;
     const dim3 grid((n + 31)/32, (m + 7)/8, splits);
-    gemm_8x32_direct<SPLIT><<<grid, 32, 0, stream>>>(
+    gemm_8x32_direct<SPLIT, Native><<<grid, 32, 0, stream>>>(
         (const uint32_t *) a, (const uint32_t *) b, sa, sb, out, row_scale, weight_scale, m, n, k);
 }
 
@@ -901,7 +904,7 @@ __global__ void gemm_8x32_id_direct(const uint32_t * __restrict__ a, const uint3
     gemm_8x32_id_body(a, b, c, row_scale, weight_scale, rows, n, k, spec, ids_dst, threadIdx.x, int(blockIdx.x)*32);
 }
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false>
 struct gemm_tile {
     static constexpr int threads = (BM/(WM*8))*(BN/(WN*32))*32;
 
@@ -923,8 +926,8 @@ struct gemm_tile {
         #pragma unroll
         for (int slot = 0; slot < prefetch<ROWS>::slots; ++slot) {
             const int i = threadIdx.x + slot*threads;
-            const int row_offset = WEIGHT ? i/k_tile : i%ROWS;
-            const int kb_offset = WEIGHT ? i%k_tile : i/ROWS;
+            const int row_offset = WEIGHT && !Native ? i/k_tile : i%ROWS;
+            const int kb_offset = WEIGHT && !Native ? i%k_tile : i/ROWS;
             const int row = row0 + row_offset;
             const int kb = k0/16 + kb_offset;
             pf.scales[slot] = 0;
@@ -932,7 +935,7 @@ struct gemm_tile {
             pf.words[slot][1] = 0;
             if (i < prefetch<ROWS>::count && row < rows && kb < k/16) {
                 if constexpr (WEIGHT) {
-                    const weight_fragment bw = load_weight(packed, row, kb, k);
+                    const weight_fragment bw = Native ? load_native(packed, row, kb, rows, k) : load_weight(packed, row, kb, k);
                     pf.scales[slot] = bw.scale;
                     pf.words[slot][0] = bw.words[0];
                     pf.words[slot][1] = bw.words[1];
@@ -959,12 +962,12 @@ struct gemm_tile {
         for (int slot = 0; slot < prefetch<ROWS>::slots; ++slot) {
             const int i = threadIdx.x + slot*threads;
             if (i < prefetch<ROWS>::count) {
-                const int row_offset = WEIGHT ? i/k_tile : i%ROWS;
-                const int kb_offset = WEIGHT ? i%k_tile : i/ROWS;
+                const int row_offset = WEIGHT && !Native ? i/k_tile : i%ROWS;
+                const int kb_offset = WEIGHT && !Native ? i%k_tile : i/ROWS;
                 const int row = SWIZZLE ? bank_row(row_offset) : row_offset;
-                const uint32_t s = fold_scale(pf.scales[slot]);
+                const uint32_t s = WEIGHT && Native ? pf.scales[slot]*0x00800080u : fold_scale(pf.scales[slot]);
                 weight_fragment words = weight_fragment{{pf.words[slot][0], pf.words[slot][1]}, pf.scales[slot]};
-                if constexpr (WEIGHT) {
+                if constexpr (WEIGHT && !Native) {
                     tile[2*kb_offset][row] = decode_weight_fold<0>(words, s);
                     tile[2*kb_offset + 1][row] = decode_weight_fold<1>(words, s);
                 } else {
@@ -1181,12 +1184,12 @@ struct gemm_tile {
     }
 };
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false>
 __global__ void gemm(const uint32_t * __restrict__ a, const uint32_t * __restrict__ b,
                      const uint8_t * __restrict__ sa, const uint8_t * __restrict__ sb,
                      float * __restrict__ c, const float * __restrict__ row_scale,
                      const float * __restrict__ weight_scale, int m, int n, int k) {
-    gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT>::template run<false>(
+    gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native>::template run<false>(
         a, b, sa, sb, c, row_scale, weight_scale, m, m, n, k, nullptr, nullptr);
 }
 
@@ -1293,30 +1296,30 @@ __global__ void reduce_output_flat(const float * __restrict__ partial, float * _
     dst[i] = ((sum*128.0f)*row_scale[i/n])*(weight_scale ? *weight_scale : 1.0f);
 }
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, int GROUP_M, bool SPLIT, bool Native = false>
 static void launch_gemm_group(const void * a, const void * b, float * partial, const float * row_scale,
                               const float * weight_scale, int m, int n, int k, int splits, cudaStream_t stream) {
     const auto * sa = (const uint8_t *) a + size_t(m)*(k/2);
     const uint8_t * sb = nullptr;
     const dim3 grid(GROUP_M*((n + BN - 1)/BN), ((m + BM - 1)/BM + GROUP_M - 1)/GROUP_M, splits);
-    gemm<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT><<<grid, gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT>::threads, 0, stream>>>(
+    gemm<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native><<<grid, gemm_tile<BM, BN, BK, WM, WN, UNROLL, GROUP_M, SPLIT, Native>::threads, 0, stream>>>(
         (const uint32_t *) a, (const uint32_t *) b, sa, sb, partial, row_scale, weight_scale, m, n, k);
 }
 
-template<int BM, int BN, int BK, int WM, int WN, int UNROLL>
+template<int BM, int BN, int BK, int WM, int WN, int UNROLL, bool Native>
 void launch_gemm(const void * a, const void * b, float * partial, const float * row_scale, const float * weight_scale,
                  int m, int n, int k, int splits, cudaStream_t stream) {
     const bool grouped = (m + BM - 1)/BM > 1;
     if (splits > 1) {
         if (grouped) {
-            launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 2, true>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
+            launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 2, true, Native>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
         } else {
-            launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 1, true>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
+            launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 1, true, Native>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
         }
     } else if (grouped) {
-        launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 2, false>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 2, false, Native>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
     } else {
-        launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 1, false>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm_group<BM, BN, BK, WM, WN, UNROLL, 1, false, Native>(a, b, partial, row_scale, weight_scale, m, n, k, splits, stream);
     }
 }
 
@@ -1598,28 +1601,34 @@ int ggml_cuda_volta_nvfp4_splits(int m, int n, int k, int nsm) {
     return std::max(1, std::min(splits, k/32));
 }
 
-void ggml_cuda_volta_nvfp4_gemm_kernel(const void * a, const void * b, float * out, const float * row_scale,
+template<bool Native>
+static void launch_dense(const void * a, const void * b, float * out, const float * row_scale,
                                        const float * weight_scale, int m, int n, int k, int splits, cudaStream_t stream) {
     if (m <= 8) {
         if (splits > 1) {
-            launch_gemm_8x32_direct<true>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+            launch_gemm_8x32_direct<true, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
         } else {
-            launch_gemm_8x32_direct<false>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+            launch_gemm_8x32_direct<false, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
         }
     } else if (m <= 16) {
-        launch_gemm<16, 64, 32, 2, 2, 4>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm<16, 64, 32, 2, 2, 4, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
     } else if (m <= 32) {
-        launch_gemm<32, 64, 32, 2, 2, 4>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm<32, 64, 32, 2, 2, 4, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
     } else if (m <= 128) {
-        launch_gemm<64, 64, 32, 2, 2, 4>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm<64, 64, 32, 2, 2, 4, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
     } else if (m <= 1024) {
         GGML_ASSERT(splits == 1);
-        launch_gemm<128, 64, 64, 2, 2, 1>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm<128, 64, 64, 2, 2, 1, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
     } else {
         GGML_ASSERT(splits == 1);
-        launch_gemm<192, 64, 64, 2, 2, 1>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
+        launch_gemm<192, 64, 64, 2, 2, 1, Native>(a, b, out, row_scale, weight_scale, m, n, k, splits, stream);
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+void ggml_cuda_volta_nvfp4_gemm_kernel(const void * a, const void * b, float * out, const float * row_scale,
+                                       const float * weight_scale, int m, int n, int k, int splits, cudaStream_t stream) {
+    launch_dense<false>(a,b,out,row_scale,weight_scale,m,n,k,splits,stream);
 }
 
 static void ggml_cuda_volta_nvfp4_gemm_id_kernel(const void * a, const void * b, float * out,
@@ -1681,8 +1690,51 @@ void ggml_cuda_volta_fp4_prepare(const void * raw, void * dst, int n, int k, int
     const size_t blocks = size_t(stride)*(k/16);
     auto repack = warp ? repack_weights<true,true> : repack_weights<true,false>;
     repack<<<(blocks+255)/256,256,0,stream>>>((const block_nvfp4 *) raw, (uint32_t *) dst,
-        (uint8_t *) dst + blocks*8, n, k, stride);
+        (uint8_t *) dst + blocks*8, n, k, stride, nullptr);
     CUDA_CHECK(cudaGetLastError());
+}
+
+static __global__ void restore_weights(const uint32_t * src, block_nvfp4 * dst, int n, int k) {
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= n*(k/16)) {
+        return;
+    }
+    const auto f = load_native(src, i/(k/16), i%(k/16), n, k);
+    dst[i/4].d[i%4] = volta_fp4::unfold(f.scale);
+    auto * q = (uint32_t *) (dst[i/4].qs + 8*(i%4));
+    q[0] = volta_fp4::unpack4(f.words[0]) | (volta_fp4::unpack4(f.words[1]) << 4);
+    q[1] = volta_fp4::unpack4(__brev(f.words[0])) | (volta_fp4::unpack4(__brev(f.words[1])) << 4);
+}
+
+bool ggml_cuda_volta_fp4_convert(void * data, int n, int k, bool reverse, cudaStream_t stream) {
+    const int stride = reverse ? n : volta_fp4_stride(n);
+    const size_t blocks = size_t(stride)*(k/16);
+    uint8_t * scratch = nullptr;
+    auto status = cudaMalloc(&scratch, blocks*9 + sizeof(unsigned));
+    if (!reverse && status == cudaErrorMemoryAllocation) {
+        cudaGetLastError();
+        return false;
+    }
+    CUDA_CHECK(status);
+    unsigned invalid = 0;
+    if (reverse) {
+        restore_weights<<<(blocks+255)/256,256,0,stream>>>((const uint32_t *) data,(block_nvfp4 *) scratch,n,k);
+    } else {
+        auto * flag = (unsigned *) (scratch + blocks*9);
+        CUDA_CHECK(cudaMemsetAsync(flag,0,sizeof(unsigned),stream));
+        auto pack = stride == n ? repack_weights<true,true> : repack_weights<true,false>;
+        pack<<<(blocks+255)/256,256,0,stream>>>((const block_nvfp4 *) data,(uint32_t *) scratch,
+            scratch + blocks*8,n,k,stride,flag);
+        CUDA_CHECK(cudaMemcpyAsync(&invalid,flag,sizeof(unsigned),cudaMemcpyDeviceToHost,stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+    CUDA_CHECK(cudaGetLastError());
+    if (!invalid) {
+        CUDA_CHECK(cudaMemcpyAsync(data,scratch,blocks*9,cudaMemcpyDeviceToDevice,stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+    }
+    CUDA_CHECK(cudaFree(scratch));
+    return !invalid;
 }
 
 static bool mul_prefold(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights,
@@ -1750,6 +1802,17 @@ void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_t
     quantize_activation_cuda(a->data, a->type, aq.get(), scales.get(), row_max.get(), m, k,
         {input_scale ? static_cast<const float *>(input_scale->data) : nullptr}, ctx.stream());
     const ggml_tensor * scale = ggml_get_src_scale(dst, 0);
+#ifdef GGML_CUDA_VOLTA_FP4
+    if (ggml_cuda_volta_fp4_cached(w, n % 128 == 0)) {
+        auto * out = (float *) dst->data;
+        const auto * gain = scale ? (const float *) scale->data : nullptr;
+        launch_dense<true>(aq.get(), weights, splits > 1 ? partial.get() : out, scales.get(), gain, m,n,k,splits,ctx.stream());
+        if (splits > 1) {
+            ggml_cuda_volta_nvfp4_reduce(partial.get(),out,scales.get(),gain,m,n,splits,ctx.stream());
+        }
+        return;
+    }
+#endif
     ggml_cuda_volta_nvfp4_gemm(aq.get(), weights, scales.get(), scale ? (const float *) scale->data : nullptr,
                              (float *) dst->data, partial.get(), m, n, k, splits, ctx.stream());
 }

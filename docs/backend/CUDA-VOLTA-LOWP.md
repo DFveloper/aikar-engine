@@ -4,14 +4,14 @@
 
 Build with CUDA 11.8 or 12.x and an unmodified CUTLASS 3.5.1 checkout. Set `GGML_CUDA_VOLTA_CUTLASS` to the checkout root. Each SM70 object target patches its own build-directory headers. FP4 loads A/B at K0/K2 and stores to shared memory at K4/K6. FP8 keeps the cooperative pipeline and the existing W8A8 and W8A16 selection via `GGML_CUDA_VOLTA_FP8`. The unconfigured build omits both targets.
 
-The [direct-weight eligibility rules](CUDA-VOLTA-NVFP4.md) still apply. Request Q4 on source 1 or use `GGML_CUDA_NVFP4_VOLTA=1` for unspecified precision. For model inference with Volta Q4 enabled, leave `GGML_CUDA_VOLTA_FP4` unset. The default caches a single packed copy per eligible weight on upload. The selector changes the implementation within Q4 and preserves the existing activation precision policy. In a separate Lumen check, switching from unspecified precision without Q4 opt-in to Q4 changed 51 of 511 prefill top-1 tokens. These precision choices are not interchangeable.
+The [direct-weight eligibility rules](CUDA-VOLTA-NVFP4.md) still apply. Request Q4 on source 1 or use `GGML_CUDA_NVFP4_VOLTA=1` for unspecified precision. For model inference with Volta Q4 enabled, leave `GGML_CUDA_VOLTA_FP4` unset. The default converts eligible weights to Native Prefold in their GGML allocations on upload. The selector changes the implementation within Q4 and preserves the existing activation precision policy. In a separate Lumen check, switching from unspecified precision without Q4 opt-in to Q4 changed 51 of 511 prefill top-1 tokens. These precision choices are not interchangeable.
 
 | Value | Dense behavior |
 |---|---|
-| unset | M >= 512 uses upload-time packing when `GGML_CUDA_NVFP4_VOLTA=1`. With explicit per-op Q4 alone the backend packs on demand because the precision is unknown at upload. |
+| unset | Native GEMV and small GEMM, CUTLASS at M >= 512 when `GGML_CUDA_NVFP4_VOLTA=1`. With explicit per-op Q4 alone the backend packs on demand because the precision is unknown at upload. |
 | 0 | Original direct-weight kernels |
 | auto | Warp8 for M and N multiples of 128, padded K-major otherwise |
-| cache | Force upload-time packing, including explicit per-op Q4, for M >= 128 |
+| cache | Force native storage including explicit per-op Q4, CUTLASS at M >= 128 |
 | r2p | Compact K-major with independent template masks for A and B. Only A needs masking for aligned N |
 
 The CUTLASS route requires M and N at least 128, K divisible by 64, N divisible by 4, a 16-byte aligned output and valid launch bounds. Smaller matrices, odd N and expert routing retain the existing small, Split-K and grouped kernels. Expert data stays in GGML format. R2P can be selected explicitly to avoid padding. No new grouped CUTLASS kernel is enabled.
@@ -22,7 +22,11 @@ GGML stores four unsigned E4M3 bytes and 32 packed E2M1 bytes per 64 values. Eac
 
 K-major planes span physical rows. Warp8 groups eight rows before advancing through planes. At upload, aligned N selects Warp8 and other eligible N selects padded K-major. M tails use zero-padded activations in the same layout as the weights. Lookup verifies the dimensions and layout before reuse. Activation packing combines quantization, bit embedding, scale folding, layout writes and zero extension after the row maximum reduction. The padded weight packer writes zero words and scales outside N. The output iterator predicates logical M and N directly. No global FP16 expansion or crop pass is used.
 
-For physical sizes MP and NP the two packed operands consume `9*(MP+NP)*K/16` bytes. Padding costs `9*(MP-M+NP-N)*K/16` bytes, including 292608 bytes at 2049 x 4096 x 4096. Each representation costs 4.5 bits/value before padding. Caching retains both original and packed weights, totaling 9 bits/value before padding for mirrored matrices. Decode, small GEMMs and GGML readback still use the original bytes. Buffer destruction frees mirrors. Backend uploads, copies and memset refresh existing mirrors. Use auto or 0 for tight memory budgets or when writing storage outside the backend APIs. Cache allocation is additional to the GGML allocation plan. The default skips a mirror if its allocation would leave less than 1 GiB free at upload time. This headroom is a heuristic for later allocations. Forced cache mode bypasses the headroom check. A missing mirror or a failed mirror allocation selects the direct kernel for that weight. Neither cached path repacks weights during GEMM.
+For physical sizes MP and NP the two packed operands consume `9*(MP+NP)*K/16` bytes. Padding costs `9*(MP-M+NP-N)*K/16` bytes, including 292608 bytes at 2049 x 4096 x 4096. Each representation costs 4.5 bits/value before padding. The CUDA allocation includes any extra rows. A full upload uses a temporary conversion allocation for one matrix and an invalid-scale flag. The backend frees it before returning. Only dimensions and addresses remain in the buffer metadata. Noncanonical scale bytes (127 through 255) would lose information during folding, so the backend leaves the whole tensor in GGML format. The same fallback applies if conversion scratch is unavailable at upload.
+
+Single-token MMVQ uses the original Q8_1 activation quantizer. Eight adjacent Warp8 rows share a 32-byte sector. BREV exposes the second four codes and PRMT selects signed E2M1 bytes in half units from register constants. DP4A accumulates integer products per 16 values. The scale is the embedded half times 2^-8 to compensate for the fold and doubled E2M1 values. The kernel preserves the four SM70 partial sums, warp reduction order, scalar gains, bias and GLU. Explicit Q4 uses the original split count and MMA order with native word loads, packed HMUL2 and FP32 accumulation.
+
+Raw readback, partial modification and unsupported graph consumers restore GGML bytes in the same allocation using temporary device scratch. The tensor stays in GGML layout until a subsequent complete upload. Backend copies involving native storage use the generic tensor transfer path. Layout changes invalidate captured graph properties before reuse. Use backend APIs for access, or select mode 0 for direct access to raw device storage. Grouped MoE weights retain their original format.
 
 ## Reproduction
 
@@ -42,7 +46,37 @@ The trace script uses nvprof on CUDA 12.4. Replay uses the newest local experime
 
 Measured on SM70 with CUDA 12.4.131 and driver 580.196.07 at the existing 150 W limit. Clocks were unlocked. These are single-device measurements.
 
-### Upload-time default verification
+### Native Prefold GEMV and small GEMM
+
+The comparison used the library at 8a200d2be with its persistent mirror and the native implementation. Both used `GGML_CUDA_NVFP4_VOLTA=1` with the implementation selector unset. Run `llama-bench -m "$MODEL" -ngl 99 -p 64,512,1024 -n 64 -r 5 -o jsonl` on the mixed Lumen fixture below. Throughput includes inference dispatch and quantization. It excludes loading.
+
+| Workload | Mirror tokens/s | Native tokens/s |
+|---|---:|---:|
+| pp64 | 3974 +/- 658 | 4212 +/- 813 |
+| pp512 | 11607 +/- 552 | 12020 +/- 577 |
+| pp1024 | 12155 +/- 524 | 12205 +/- 510 |
+| tg64 | 119.69 +/- 0.56 | 123.90 +/- 0.37 |
+
+The tg64 gain was 3.5%. Prefill differences were within run variation. Device-wide memory during decode settled at 2860 and 1682 MiB respectively. Sampled maxima over the benchmark were 3388 and 2210 MiB. The 150 ms sampling interval can miss short allocations.
+
+The median of three GGML graph benchmarks follows in microseconds per call, with six warmups and 30 timed iterations per run. Use `test-volta-nvfp4 --bench-gemv 1 N K` for Q8_1 activations or `--bench-backend M N K` for Q4. The isolated long, narrow GEMV regressed even after specializing K and increasing the CTA to 512 threads. The model aggregate includes gated and ungated calls.
+
+| Activation | M | N | K | Mirror us | Native us |
+|---|---:|---:|---:|---:|---:|
+| Q8_1 | 1 | 12288 | 1536 | 43.7 | 36.2 |
+| Q8_1 | 1 | 1536 | 6144 | 20.5 | 23.6 |
+| Q8_1 | 1 | 4096 | 4096 | 32.0 | 31.8 |
+| Q4 | 1 | 4096 | 4096 | 61.1 | 46.5 |
+| Q4 | 7 | 4096 | 4096 | 64.1 | 50.1 |
+| Q4 | 32 | 4096 | 4096 | 85.2 | 63.4 |
+| Q4 | 64 | 4096 | 4096 | 101.6 | 89.9 |
+| Q4 | 128 | 4096 | 4096 | 194.1 | 168.7 |
+
+Nsight Systems CUDA tracing of tg16 with one repetition recorded 240 NVFP4 GEMV launches in each trace, totaling 4.272 ms and 3.309 ms. Maximum registers per thread across these kernels fell from 105 to 56. Both traces had 315 upload repacks. Repack kernel time rose from 14.603 to 15.729 ms, excluding allocation, copies and synchronization. The native trace had no reverse conversions. The ungated Warp8 short-row SASS has 16 BREV, 160 PRMT, 32 IDP.4A and no LDL or STL instructions. NCU returned ERR_NVGPUCTRPERM. No hardware counter estimates are inferred from these timings.
+
+The 511 scored Lumen positions in each of prefill and decode matched the saved baseline with zero maximum logit difference, KLD 0, cosine 1, zero top-1 flips and zero changed vectors. The five FP4 modes passed the backend suite. Native memcheck reported zero errors. The GEMV readback test covers K of 64, 192, 1536, 4096 and 6144 at N of 128 and 132. It compares the graph output to the same graph after restoration and checks the original weight bytes. The trace script verifies one upload and 36 native GEMV calls for each storage layout.
+
+### Upload-time mirror verification at 8a200d2be
 
 With `GGML_CUDA_NVFP4_VOLTA=1` and the kernel selector unset, nvprof recorded one repack and 36 CUTLASS launches per graph benchmark at M=2049, K=4096 and N=4096 or 4100. Simulating 512 MiB free through a process-local cudaMemGetInfo test double at N=4096 yielded zero repacks and 36 direct launches. The backend suite and Compute Sanitizer memcheck passed on the default. Comparing the saved Lumen raw logits against the direct Q4 reference with `cmp` gave identical bytes for both prefill and decode.
 

@@ -615,7 +615,7 @@ static void check_gemm(int m, int n, int k, cudaStream_t stream, bool bench) {
     }
 }
 
-static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false, bool f16 = false) {
+static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false, bool f16 = false, bool canonical = true, bool gemv = false) {
     ggml_backend_t backend = ggml_backend_cuda_init(0);
     assert(backend);
     ggml_init_params params = {4*1024*1024, nullptr, true};
@@ -626,8 +626,10 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
     ggml_tensor * calibration = ggml_new_tensor_1d(cw, GGML_TYPE_F32, 1);
     ggml_tensor * input = ggml_new_tensor_2d(ctx, f16 ? GGML_TYPE_F16 : GGML_TYPE_F32, k, m);
     ggml_set_name(weights, "volta_test_weights");
-    ggml_tensor * out = ggml_mul_mat_ext(ctx, weights, input, global, calibration);
-    ggml_prec_set_src(out, GGML_PREC_Q4, 1);
+    ggml_tensor * out = ggml_mul_mat_ext(ctx, weights, input, global, gemv ? nullptr : calibration);
+    if (!gemv) {
+        ggml_prec_set_src(out, GGML_PREC_Q4, 1);
+    }
     ggml_cgraph * graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, out);
     ggml_backend_buffer_t wb = ggml_backend_alloc_ctx_tensors(cw, backend);
@@ -637,6 +639,13 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
     size_t free0, free1, total;
     CUDA_CHECK(cudaMemGetInfo(&free0, &total));
     std::vector<uint8_t> raw = make_weights(n, k, !bench);
+    if (canonical) {
+        for (size_t i = 0; i < raw.size(); ++i) {
+            if (i%36 < 4) {
+                raw[i] %= 127;
+            }
+        }
+    }
     const auto start = std::chrono::steady_clock::now();
     ggml_backend_tensor_set(weights, raw.data(), 0, raw.size());
     const auto uploaded = std::chrono::steady_clock::now();
@@ -670,12 +679,20 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
         }
         assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
         ggml_backend_synchronize(backend);
-        if (!bench && run == 1 && m > 128) {
+        if (!bench && !gemv && run == 1) {
             device_array<uint8_t> aq(size_t(m)*(k/16)*9);
             device_array<float> gain(m), maxima(ggml_cuda_volta_nvfp4_quant_workspace(input->type, m, k)), direct(c.size());
             ggml_cuda_volta_nvfp4_quantize(input->data, input->type, aq.data, gain.data, maxima.data, m, k, cudaStreamPerThread);
-            ggml_cuda_volta_nvfp4_gemm(aq.data, weights->data, gain.data, (const float *) global->data,
-                                       direct.data, nullptr, m, n, k, 1, cudaStreamPerThread);
+            device_array<uint8_t> original(raw.size());
+            CUDA_CHECK(cudaMemcpy(original.data, raw.data(), raw.size(), cudaMemcpyHostToDevice));
+            cudaDeviceProp prop;
+            CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
+            const char * mode = std::getenv("GGML_CUDA_VOLTA_FP4");
+            const bool cutlass = m == 128 && mode && (std::strcmp(mode, "cache") == 0 || std::strcmp(mode, "auto") == 0 || std::strcmp(mode, "r2p") == 0);
+            const int splits = cutlass ? 1 : ggml_cuda_volta_nvfp4_splits(m, n, k, prop.multiProcessorCount);
+            device_array<float> partial(c.size()*splits);
+            ggml_cuda_volta_nvfp4_gemm(aq.data, original.data, gain.data, (const float *) global->data,
+                                       direct.data, partial.data, m, n, k, splits, cudaStreamPerThread);
             std::vector<float> expected(c.size());
             CUDA_CHECK(cudaMemcpyAsync(expected.data(), direct.data, ggml_nbytes(out), cudaMemcpyDeviceToHost, cudaStreamPerThread));
             CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
@@ -699,8 +716,25 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
             break;
         }
         ggml_backend_tensor_get(out, c.data(), 0, c.size()*sizeof(float));
+        if (gemv) {
+            if (run == 3) {
+                std::vector<uint8_t> readback(raw.size());
+                ggml_backend_tensor_get(weights, readback.data(), 0, raw.size());
+                assert(readback == raw);
+                assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
+                ggml_backend_synchronize(backend);
+                std::vector<float> expected(c.size());
+                ggml_backend_tensor_get(out, expected.data(), 0, ggml_nbytes(out));
+                assert(std::memcmp(expected.data(), c.data(), ggml_nbytes(out)) == 0);
+                break;
+            }
+            continue;
+        }
         const auto ref = quant_ref(x, m, k, input_scale);
         check_result(c, ref.values, w, m, n, k, scale);
+        if (run < 4) {
+            continue;
+        }
         std::vector<uint8_t> readback(raw.size());
         ggml_backend_tensor_get(weights, readback.data(), 0, raw.size());
         assert(readback == raw);
@@ -945,10 +979,12 @@ int main(int argc, char ** argv) {
     printf("%s SM%d%d SMs=%d cache=%s timing=%s\n", prop.name, prop.major, prop.minor, prop.multiProcessorCount,
            std::getenv("COLD_CACHE") ? std::getenv("COLD_CACHE") : "0",
            std::getenv("VOLTA_BENCH_GRAPH") ? std::getenv("VOLTA_BENCH_GRAPH") : "0");
-    if (argc == 5 && std::strcmp(argv[1], "--bench-backend") == 0) {
+    if (argc == 5 && (std::strcmp(argv[1], "--bench-backend") == 0 || std::strcmp(argv[1], "--bench-gemv") == 0)) {
         const int m = std::atoi(argv[2]), n = std::atoi(argv[3]), k = std::atoi(argv[4]);
         assert(m > 0 && m <= 4096 && n > 0 && n <= 16384 && k > 0 && k <= 16384 && k % 64 == 0);
-        check_backend(m, n, k, true);
+        const bool gemv = std::strcmp(argv[1], "--bench-gemv") == 0;
+        assert(!gemv || m == 1);
+        check_backend(m, n, k, true, false, true, gemv);
         CUDA_CHECK(cudaStreamDestroy(stream));
         return 0;
     }
@@ -972,6 +1008,15 @@ int main(int argc, char ** argv) {
         check_quant_shapes(stream);
         check_extreme_scales(stream);
         check_backend();
+        for (int k : {64, 192, 1536, 4096, 6144}) {
+            check_backend(1, 128, k, false, false, true, true);
+            check_backend(1, 132, k, false, false, true, true);
+        }
+        check_backend(256, 256, 192, false, false, false);
+        for (int m : {1, 7, 16, 32, 64, 128}) {
+            check_backend(m, 128, 512);
+            check_backend(m, 132, 192);
+        }
         check_backend(256, 256, 192);
         check_backend(512, 128, 1536);
         check_backend(513, 132, 512, false, true);

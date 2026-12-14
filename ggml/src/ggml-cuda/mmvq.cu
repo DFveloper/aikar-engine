@@ -1,3 +1,6 @@
+#ifdef GGML_CUDA_VOLTA_FP4
+#include "volta-nvfp4.cuh"
+#endif
 #include "mmvq.cuh"
 #include "graph.cuh"
 #include "quantize.cuh"
@@ -1873,6 +1876,17 @@ void ggml_cuda_mul_mat_vec_q(
 
     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
 
+#ifdef GGML_CUDA_VOLTA_FP4
+    if (!ids && src0->type == GGML_TYPE_NVFP4 && ne11 == 1 && ne12 == 1 && ne13 == 1) {
+        const bool warp = ne01 % 128 == 0;
+        const bool x = ggml_cuda_volta_fp4_cached(src0, warp);
+        const bool gate = fusion_local.gate && ggml_cuda_volta_fp4_cached(fusion->gate, warp);
+        if (x || gate) {
+            ggml_cuda_volta_fp4_gemv(src0->data, src1_q8_1_data, dst_d, ne01, ne00, fusion_local, x, gate, stream);
+            return;
+        }
+    }
+#endif
     mul_mat_vec_q_switch_type(
         src0->data, src0->type, src1_q8_1_data, ids_d, fusion_local, dst_d, ne00,
         ne01,              ncols_dst,     s01, stride_col_y,     stride_col_dst,
