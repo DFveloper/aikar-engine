@@ -119,6 +119,8 @@ int main(int argc, char ** argv) {
         std::vector<float> base(n_vocab);
         size_t count = 0;
         double sum_nll = 0.0, sum_nll2 = 0.0, sum_base_nll = 0.0, sum_kl = 0.0, sum_kl2 = 0.0;
+        size_t flips = 0, changed = 0;
+        double cosine = 0.0;
         double max_difference = 0.0;
 
         const auto score = [&](const float * logits, llama_token target) {
@@ -135,6 +137,9 @@ int main(int argc, char ** argv) {
             const double base_z = log_normalizer(base.data(), n_vocab);
             const double nll = z - logits[target];
             const double base_nll = base_z - base[target];
+            flips += std::max_element(base.begin(), base.end()) - base.begin() != std::max_element(logits, logits + n_vocab) - logits;
+            double dot = 0, norm_a = 0, norm_b = 0;
+            bool different = false;
             double kl = 0.0;
             for (int j = 0; j < n_vocab; ++j) {
                 const double log_p = double(base[j]) - base_z;
@@ -142,11 +147,19 @@ int main(int argc, char ** argv) {
                 if (p > 0.0) {
                     kl += p*(log_p - (double(logits[j]) - z));
                 }
+                if (std::isfinite(base[j]) && std::isfinite(logits[j])) {
+                    dot += double(base[j])*logits[j];
+                    norm_a += double(base[j])*base[j];
+                    norm_b += double(logits[j])*logits[j];
+                }
                 if (logits[j] != base[j]) {
+                    different = true;
                     max_difference = std::max(max_difference, std::fabs(double(logits[j]) - base[j]));
                 }
             }
             require(std::isfinite(nll) && std::isfinite(kl), "non-finite quality statistic");
+            cosine += dot/std::sqrt(norm_a*norm_b);
+            changed += different;
             ++count;
             sum_nll += nll;
             sum_nll2 += nll*nll;
@@ -189,6 +202,7 @@ int main(int argc, char ** argv) {
         std::printf("RAW_RESULT execution=%s record=%d chunks=%d scored_tokens=%zu token_hash=%llu NLL=%.9f NLL_SE=%.9f BASE_NLL=%.9f PPL=%.9f KLD=%.9f KLD_SE=%.9f max_logit_diff=%.9g\n",
             teacher ? "decode" : "prefill", int(record), chunks, count, static_cast<unsigned long long>(hash),
             nll, nll_se, sum_base_nll/count, std::exp(nll), kl, kl_se, max_difference);
+        std::printf("cosine=%.12g top1_flips=%zu changed_vectors=%zu\n", cosine/count, flips, changed);
         llama_batch_ext_free(batch);
         llama_free(ctx);
         llama_model_free(model);

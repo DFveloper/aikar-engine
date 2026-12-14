@@ -1,6 +1,9 @@
 #include "volta-nvfp4.cuh"
 
 #include "mmid.cuh"
+#ifdef GGML_CUDA_VOLTA_FP4
+#include "volta-fp4/kernel.cuh"
+#endif
 
 #include <algorithm>
 #include <cfloat>
@@ -90,26 +93,42 @@ __device__ __forceinline__ uint4 decode_weight_fold(const weight_fragment & raw,
                       mul_half2(__byte_perm(b, 0u, 0x3424), scale));
 }
 
-__global__ void repack_weights(const block_nvfp4 * src, uint32_t * packed, uint8_t * scales, int n, int k) {
+__device__ __forceinline__ uint8_t prefold_scale(unsigned code) {
+    // Encode half(E4M3 * 128) >> 7, including subnormal E4M3 codes.
+    return code < 8 ? uint8_t(0x7e7c7a7874706800ULL >> (code*8)) : code + 120;
+}
+
+template<bool Warp8>
+__device__ __forceinline__ size_t plane_index(int plane, int row, int rows, int planes) {
+    return Warp8 ? (size_t(row/8)*planes + plane)*8 + row%8 : size_t(plane)*rows + row;
+}
+
+template<bool Fold = false, bool Warp8 = false>
+__global__ void repack_weights(const block_nvfp4 * src, uint32_t * packed, uint8_t * scales, int n, int k, int stride) {
     const size_t i = size_t(blockIdx.x)*blockDim.x + threadIdx.x;
-    if (i >= size_t(n)*(k/16)) {
+    if (i >= size_t(stride)*(k/16)) {
         return;
     }
-    const int row = i % n;
-    const int kb = i / n;
+    const int row = i % stride;
+    const int kb = i / stride;
+    if (row >= n) {
+        scales[i] = 0;
+        packed[2*kb*stride + row] = packed[(2*kb + 1)*stride + row] = 0;
+        return;
+    }
     const block_nvfp4 & block = src[size_t(row)*(k/64) + kb/4];
     const int sub = kb % 4;
     // Match the SM70 reference's unsigned-scale policy, including 0x7f as zero.
     const uint8_t scale = block.d[sub] == 0x7f ? 0 : block.d[sub] & 127;
-    scales[i] = scale;
+    scales[plane_index<Warp8>(kb,row,stride,k/16)] = Fold ? prefold_scale(scale) : scale;
     uint32_t lo = 0, hi = 0;
     for (int j = 0; j < 8; ++j) {
         const uint8_t q = block.qs[sub*8 + j];
         lo |= pack_code(q & 15, j);
         hi |= pack_code(q >> 4, j);
     }
-    packed[size_t(2*kb)*n + row] = lo;
-    packed[size_t(2*kb + 1)*n + row] = hi;
+    packed[plane_index<Warp8>(2*kb,row,stride,k/8)] = lo;
+    packed[plane_index<Warp8>(2*kb+1,row,stride,k/8)] = hi;
 }
 
 template<typename T>
@@ -272,10 +291,10 @@ struct activation_scales {
 
 // Groups stay together for the 8-lane block reduction. Stage the transposed result
 // so global stores cover full rows instead of one word per row.
-template<typename T, int TILE_M, int TILE_KB>
+template<typename T, int TILE_M, int TILE_KB, bool Fold = false, bool Warp8 = false>
 __global__ void quantize_activation(const T * __restrict__ src, const float * __restrict__ partial, int chunks,
                                     uint32_t * __restrict__ packed, uint8_t * __restrict__ scales,
-                                    float * __restrict__ row_scale, int m, int k, activation_scales input_scales) {
+                                    float * __restrict__ row_scale, int m, int k, activation_scales input_scales, int stride) {
     static_assert(TILE_M*TILE_KB*8 == 256);
     __shared__ float gain_sh[TILE_M];
     __shared__ uint32_t words_sh[2*TILE_KB][TILE_M];
@@ -350,7 +369,7 @@ __global__ void quantize_activation(const T * __restrict__ src, const float * __
     if (lane8 == 0) {
         words_sh[2*local_kb][local_row] = p0;
         words_sh[2*local_kb + 1][local_row] = p1;
-        scales_sh[local_kb][local_row] = uint8_t(code);
+        scales_sh[local_kb][local_row] = Fold ? prefold_scale(code) : uint8_t(code);
     }
     __syncthreads();
 
@@ -359,16 +378,16 @@ __global__ void quantize_activation(const T * __restrict__ src, const float * __
         const int q = i/TILE_M;
         const int r = row0 + i%TILE_M;
         const int wkb = kb0 + q/2;
-        if (r < m && wkb < kblocks) {
-            packed[(2*wkb + (q & 1))*m + r] = words_sh[q][i%TILE_M];
+        if (r < stride && wkb < kblocks) {
+            packed[plane_index<Warp8>(2*wkb + (q & 1),r,stride,k/8)] = words_sh[q][i%TILE_M];
         }
     }
     constexpr int scale_count = TILE_KB*TILE_M;
     for (int i = tid; i < scale_count; i += blockDim.x) {
         const int srow = row0 + i%TILE_M;
         const int skb = kb0 + i/TILE_M;
-        if (srow < m && skb < kblocks) {
-            scales[skb*m + srow] = scales_sh[i/TILE_M][i%TILE_M];
+        if (srow < stride && skb < kblocks) {
+            scales[plane_index<Warp8>(skb,srow,stride,k/16)] = scales_sh[i/TILE_M][i%TILE_M];
         }
     }
 }
@@ -1371,7 +1390,7 @@ bool ggml_cuda_volta_nvfp4_supported(const ggml_tensor * dst, int cc) {
 void ggml_cuda_volta_nvfp4_repack(const void * src, void * packed, int n, int k, cudaStream_t stream) {
     const size_t count = size_t(n)*(k/16);
     auto * scales = (uint8_t *) packed + size_t(n)*(k/2);
-    repack_weights<<<(count + 255)/256, 256, 0, stream>>>((const block_nvfp4 *) src, (uint32_t *) packed, scales, n, k);
+    repack_weights<><<<(count + 255)/256, 256, 0, stream>>>((const block_nvfp4 *) src, (uint32_t *) packed, scales, n, k, n);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -1405,7 +1424,7 @@ static void launch_quantize_activation(const void * src, const float * row_max, 
     const int kblocks = k/16;
     const dim3 grid((kblocks + TILE_KB - 1)/TILE_KB, (m + TILE_M - 1)/TILE_M);
     quantize_activation<T, TILE_M, TILE_KB><<<grid, 256, 0, stream>>>(
-        (const T *) src, row_max, chunks, (uint32_t *) packed, scales, row_scale, m, k, input_scales);
+        (const T *) src, row_max, chunks, (uint32_t *) packed, scales, row_scale, m, k, input_scales, m);
 }
 
 static void pack_activation(const void * src, ggml_type type, const float * row_max, int chunks,
@@ -1642,10 +1661,75 @@ void ggml_cuda_volta_nvfp4_gemm(const void * a, const void * b, const float * ro
     }
 }
 
+#ifdef GGML_CUDA_VOLTA_FP4
+template<typename T, bool Warp8>
+static void pack_prefold(const ggml_tensor * a, uint8_t * aq, float * gain, float * maxima, int m, int mp, int k,
+                         activation_scales input, cudaStream_t stream) {
+    ggml_cuda_volta_nvfp4_row_max(a->data, a->type, maxima, m, k, stream);
+    const int chunks = ggml_cuda_volta_nvfp4_quant_chunks(a->type, m, k);
+    quantize_activation<T,8,4,true,Warp8><<<dim3(k/64,(mp+7)/8),256,0,stream>>>(
+        (const T *) a->data, maxima, chunks, (uint32_t *) aq, aq + size_t(mp)*(k/2), gain, m, k, input, mp);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void ggml_cuda_volta_fp4_prepare(const void * raw, void * dst, int n, int k, bool warp, cudaStream_t stream) {
+    const size_t blocks = size_t(n)*(k/16);
+    auto repack = warp ? repack_weights<true,true> : repack_weights<true,false>;
+    repack<<<(blocks+255)/256,256,0,stream>>>((const block_nvfp4 *) raw, (uint32_t *) dst,
+        (uint8_t *) dst + blocks*8, n, k, n);
+    CUDA_CHECK(cudaGetLastError());
+}
+
+static void mul_prefold(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights,
+                        int m, int n, int k, fp4_layout layout) {
+    const bool warp = layout == fp4_layout::warp8;
+    const int mp = layout == fp4_layout::padded ? (m+127)/128*128 : m;
+    const int np = layout == fp4_layout::padded ? (n+127)/128*128 : n;
+    const auto * a = dst->src[1];
+    const auto * input = ggml_get_src_scale(dst, 1);
+    const auto * weight = ggml_get_src_scale(dst, 0);
+    const size_t blocks = size_t(np)*(k/16);
+    const void * packed = warp ? ggml_cuda_volta_fp4_cached(dst->src[0]) : nullptr;
+    ggml_cuda_pool_alloc<uint8_t> b(ctx.pool());
+    if (!packed) {
+        b.alloc(blocks*9);
+        packed = b.get();
+        if (np == n) {
+            ggml_cuda_volta_fp4_prepare(weights,b.get(),n,k,warp,ctx.stream());
+        } else {
+            repack_weights<true,false><<<(blocks+255)/256,256,0,ctx.stream()>>>((const block_nvfp4 *) weights,
+                (uint32_t *) b.get(), b.get() + blocks*8, n, k, np);
+            CUDA_CHECK(cudaGetLastError());
+        }
+    }
+    ggml_cuda_pool_alloc<uint8_t> aq(ctx.pool(), size_t(mp)*(k/16)*9);
+    ggml_cuda_pool_alloc<float> gain(ctx.pool(), m);
+    ggml_cuda_pool_alloc<float> maxima(ctx.pool(), ggml_cuda_volta_nvfp4_quant_workspace(a->type,m,k));
+    auto pack = a->type == GGML_TYPE_F32 ? (warp ? pack_prefold<float,true> : pack_prefold<float,false>)
+                                         : (warp ? pack_prefold<half,true> : pack_prefold<half,false>);
+    pack(a,aq.get(),gain.get(),maxima.get(),m,mp,k,{input ? (const float *) input->data : nullptr},ctx.stream());
+    CUDA_CHECK(volta_fp4_launch(layout,aq.get(),packed,(float *) dst->data,gain.get(),
+        weight ? (const float *) weight->data : nullptr,m,n,k,ctx.stream()));
+}
+#endif
+
 void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights) {
     const auto * w = dst->src[0];
     const auto * a = dst->src[1];
     const int m = a->ne[1], n = w->ne[1], k = w->ne[0];
+#ifdef GGML_CUDA_VOLTA_FP4
+    static const std::string mode = [] {
+        const char * value = std::getenv("GGML_CUDA_VOLTA_FP4");
+        return std::string(value ? value : "");
+    }();
+    if (m >= 128 && m <= 65535*8 - 127 && n % 4 == 0 && n >= 128 && n <= 65535*128 &&
+            uintptr_t(dst->data) % 16 == 0 && (mode == "auto" || mode == "cache" || mode == "r2p")) {
+        const bool mask = mode == "r2p";
+        const auto layout = mask ? (n % 128 ? fp4_layout::general : fp4_layout::tail) :
+            (m % 128 || n % 128 ? fp4_layout::padded : fp4_layout::warp8);
+        return mul_prefold(ctx,dst,weights,m,n,k,layout);
+    }
+#endif
     const int splits = ggml_cuda_volta_nvfp4_splits(m, n, k, ggml_cuda_info().devices[ctx.device].nsm);
     ggml_cuda_pool_alloc<uint8_t> aq(ctx.pool(), size_t(m)*(k/16)*9);
     ggml_cuda_pool_alloc<float> scales(ctx.pool(), m);

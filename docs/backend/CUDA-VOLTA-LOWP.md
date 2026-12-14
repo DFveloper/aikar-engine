@@ -1,0 +1,116 @@
+# Volta FP4 and FP8 GEMM
+
+## Scope and selection
+
+Build with CUDA 11.8 or 12.x and an unmodified CUTLASS 3.5.1 checkout. Set `GGML_CUDA_VOLTA_CUTLASS` to the checkout root. Each SM70 object target patches its own build-directory headers. FP4 loads A/B at K0/K2 and stores to shared memory at K4/K6. FP8 keeps the cooperative pipeline and the existing W8A8 and W8A16 selection via `GGML_CUDA_VOLTA_FP8`. The unconfigured build omits both targets.
+
+The [direct-weight eligibility rules](CUDA-VOLTA-NVFP4.md) still apply. Request Q4 on source 1 or use `GGML_CUDA_NVFP4_VOLTA=1` for unspecified precision. Set `GGML_CUDA_VOLTA_FP4` before loading the model.
+
+| Value | Dense behavior |
+|---|---|
+| unset or 0 | Original direct-weight kernels |
+| auto | Warp8 for M and N multiples of 128, padded K-major otherwise |
+| cache | Same dispatch with an upload-time Warp8 mirror for eligible weights |
+| r2p | Compact K-major with independent template masks for A and B. Only A needs masking for aligned N |
+
+The CUTLASS route requires M and N at least 128, K divisible by 64, N divisible by 4, a 16-byte aligned output and valid launch bounds. Smaller matrices, odd N and expert routing retain the existing small, Split-K and grouped kernels. Expert data stays in GGML format. R2P can be selected explicitly to avoid padding. No new grouped CUTLASS kernel is enabled.
+
+## Representation and lifetime
+
+GGML stores four unsigned E4M3 bytes and 32 packed E2M1 bytes per 64 values. Each internal operand has K/8 planes of 32-bit words and K/16 planes of prefolded bytes. The bit embedding combines BREV and PRMT with packed half multiplication before the FP32-accumulating Volta MMA. The scale byte encodes the half bits of E4M3 times 128 shifted right seven bits. Raw 0x7f maps to zero before masking the high bit. The eight subnormal/zero entries have explicit encodings. The output operator applies the factor 128, per-row activation gain and optional scalar weight factor in the direct kernel's order.
+
+K-major planes span physical rows. Warp8 groups eight rows before advancing through planes. Only Warp8 consumers can access the Warp8 cache. Activation packing combines quantization, bit embedding, scale folding, layout writes and zero extension after the row maximum reduction. The padded weight packer writes zero words and scales outside N. The output iterator predicates logical M and N directly. No global FP16 expansion or crop pass is used.
+
+For physical sizes MP and NP the two packed operands consume `9*(MP+NP)*K/16` bytes. Padding costs `9*(MP-M+NP-N)*K/16` bytes, including 292608 bytes at 2049 x 4096 x 4096. Each representation costs 4.5 bits/value before padding. Cache mode retains both original and packed weights, totaling 9 bits/value for mirrored matrices. Buffer destruction frees mirrors. Backend uploads, copies and memset refresh existing mirrors. Use auto or 0 for tight memory budgets or when writing storage outside the backend APIs. Cache allocation is additional to the GGML allocation plan. If allocation fails the graph can still pack into temporary storage, subject to available VRAM. Unaligned M can require a K-major temporary while the Warp8 mirror remains resident.
+
+## Reproduction
+
+The scripts select only GPU-3eefa6e2-21d9-ff3b-d17f-2ba8626e8c92. They do not set clocks or power limits. Run from the repository root. The validation script creates a separate results directory and uses about 1 GiB for the optional raw reference logits. The fixture script creates a separate file using local weights and the GGML reference quantizer.
+
+```sh
+CUTLASS="$HOME/volta-fp8/cutlass-3.5.1" tests/validate-volta-lowp.sh
+PYTHONPATH=gguf-py python3 tests/volta-lumen-fixture.py /mnt/data/AIKAR/Lumen-2.6-Flare/Lumen-2.6-Flare-it-fixed-mxfp4.gguf build-volta-fp8/lumen.gguf build-volta-fp8/bin/libggml-base.so
+SKIP_BUILD=1 MODEL=build-volta-fp8/lumen.gguf tests/validate-volta-lowp.sh
+tests/trace-volta-lowp.sh
+tests/replay-volta-fp4.sh
+```
+
+The trace script uses nvprof on CUDA 12.4. Replay uses the newest local experiment binaries under `~/volta-fp4/fp8-backport`. For NCU with authorized counter access set `NCU=1` for validation and run `tests/profile-volta-fp8.sh`. Keep results from profiled runs separate from wall times.
+
+## V100-SXM2-16GB results
+
+Measured on SM70 with CUDA 12.4.131 and driver 580.196.07 at the existing 150 W limit. Clocks were unlocked. These are single-device measurements.
+
+### Dense GGML and kernel timings
+
+F32 inputs and a scalar weight scale. Graph time includes dispatch, activation quantization, any per-call weight repack and synchronization, averaged over 30 calls after six warmups. The upload column is one host-to-device weight write including any mirror creation. Extra VRAM is the device free-memory change from before upload to after warmup, including pool granularity.
+
+| M x N x K | Mode | Upload ms | Graph ms | Effective TFLOPS | Extra MiB |
+|---|---|---:|---:|---:|---:|
+| 2048 x 4096 x 4096 | 0 | 1.121 | 1.8832 | 36.492 | 8 |
+| same | auto | 1.130 | 1.5080 | 45.571 | 16 |
+| same | cache | 4.810 | 1.3588 | 50.575 | 18 |
+| 2049 x 4096 x 4096 | 0 | 1.117 | 1.8823 | 36.527 | 8 |
+| same | auto | 1.457 | 1.6404 | 41.911 | 16 |
+| same | cache | 3.006 | 1.6413 | 41.889 | 26 |
+| 2049 x 4100 x 4096 | 0 | 1.079 | 1.9715 | 34.907 | 8 |
+| same | auto | 1.158 | 1.6507 | 41.691 | 18 |
+
+GPU trace medians exclude preprocessing and dispatch. Each entry is the median of five runs dropping six warmups per run, with 30 timed kernels for FP4 or 50 for FP8.
+
+| GGML kernel | M | N and K | TFLOPS |
+|---|---:|---:|---:|
+| Warp8 | 2048 | 4096 | 59.565 |
+| Padded | 2049 | 4096 | 53.197 |
+| R2P M-tail | 2049 | 4096 | 47.096 |
+| W8A8 | 2048 | 4096 | 62.837 |
+| W8A16 | 2048 | 4096 | 61.459 |
+
+The archived FP8 kernel medians were 62.811 and 61.496. The observed changes are under 0.1% each. FP8 whole-graph results for F32 activations were 49.660 and 47.919 effective TFLOPS. The separate 4-expert 129 x 260 x 192 checks had matched-operand relative L2 errors of 1.34e-7 and 3.66e-7 respectively.
+
+Standalone scaled runs at 2048 x 4096 x 4096 with 30 repetitions gave Warp8 60.177, split-prefetch aligned 57.525, split-prefetch R2P 48.104 and the 128 x 64 CTA 53.531 TFLOPS. The runs used warp8_prefold.d0SANt, split_prefetch.VAcoNJ/0-2 and tile_occupancy.CkP29p/A. No diagnostic or noscale numbers are included.
+
+### Seven independent tail comparisons
+
+K was 4096. These are whole-graph times from replay with temporary repacking. The tested shapes were selected for this integration. The earlier 1.2541x kernel-only maximum is a separate measurement.
+
+| M | N | Padded ms | R2P ms |
+|---:|---:|---:|---:|
+| 513 | 4096 | 0.5376 | 0.5786 |
+| 1025 | 4096 | 0.9080 | 0.9873 |
+| 1537 | 4096 | 1.2735 | 1.3931 |
+| 2049 | 4096 | 1.6411 | 1.8076 |
+| 2049 | 4100 | 1.6518 | 1.8442 |
+| 3073 | 4096 | 2.0681 | 2.2848 |
+| 4095 | 4092 | 2.8223 | 3.1566 |
+
+### Lumen inference and accuracy
+
+The local Lumen 2.6 Flare IT fixed MXFP4 GGUF was converted into a mixed evaluation copy. The fixture dequantizes eligible 2D MXFP4 block matrices and requantizes them using GGML NVFP4 with external scale 1. Embeddings and other tensors keep their original representations. A second conversion produced a byte-identical file. All comparisons use this same converted checkpoint. These results do not measure quality loss from the conversion itself.
+
+Mean tokens/s and sample standard deviation over three llama-bench repetitions with 99 GPU layers follow. Model loading is excluded.
+
+| Workload | Direct | Temporary repack | Warp8 cache |
+|---|---:|---:|---:|
+| pp512 | 10561 +/- 636 | 10570 +/- 885 | 11880 +/- 1139 |
+| pp1024 | 10907 +/- 408 | 10877 +/- 608 | 12286 +/- 733 |
+| tg32 | 119.99 +/- 0.92 | 119.24 +/- 0.88 | 119.77 +/- 0.76 |
+
+Cache prefill means were 12.5% and 12.6% higher than direct. Decode uses the existing path and the differences fall within run variation. With repeated repacking, the model prefill means stayed close to direct. In a separate pp1024/tg64 run, device-wide memory samples during decode settled at 1682 MiB direct and 2860 MiB cached. The difference was 1178 MiB. A CUDA-only Nsight Systems pp512 trace showed 315 weight repacks (14.607 ms GPU time) before the first GEMM. The trace contained 135 CUTLASS calls (16.925 ms), 135 activation packs (3.231 ms) and 135 row reductions (1.151 ms). These totals include warmup.
+
+The raw-logit test used the first 1024 tokens of README.md, token hash 3020910536955784138, scoring positions 512 through 1022 against the direct path. Decode was teacher forced. Each comparison had 511 positions with zero top-1 token flips and zero changed logit vectors across the full vocabulary. The latter also rules out any ranking flips on these inputs.
+
+| Cached vs direct | Mean KLD | Mean cosine | Maximum absolute difference | PPL |
+|---|---:|---:|---:|---:|
+| Prefill | 0 | 1 | 0 | 18.231101 |
+| Decode | 0 | 1 | 0 | 16.230724 |
+
+The four GGML FP4 modes passed the backend suite, including F16 and F32, dynamic and calibrated gains, scale-code coverage, zero, subnormal and extreme values, graph replay, readback after partial writes and memset, and expert routing with skew and skipped slots. FP8 exact tests covered all 256 byte values with zero matched-reference error in both modes. The standalone r2p_specialized.JZG1mA binaries passed 40/40 archived shapes. The padded_aligned.itBfWZ binary passed 24/24 replay cases. Compute Sanitizer memcheck reported zero errors for cache and R2P. Initcheck reported zero errors for the 2049 x 4100 x 4096 padded graph.
+
+### SASS and profiling limits
+
+The integrated SM70 object had zero ptxas spill loads/stores for all four variants. Static counts from cuobjdump per function were 16 BREV, 33 PRMT, 64 HMUL2, 512 HMMA and zero LDL/STL. The register counts were 228 Warp8, 225 padded, 218 M-tail and 221 general. R2P instruction counts were respectively 0, 0, 2 and 4. The physical stride removes row masking from the padded mainloop. The final store still uses logical bounds.
+
+NCU 2024.1.1 refused fresh counter collection with ERR_NVGPUCTRPERM. No system settings were changed. The following numbers come only from archived reports in ~/volta-fp4/fp8-backport/prefold_results.H0r2BT at M=2048. K-major recorded 1.17 ms, 77.63% SM throughput, 5.30% DRAM throughput and 225 registers. R2P recorded 1.40 ms, 64.42% SM throughput, 4.40% DRAM throughput and 221 registers. Both had low DRAM throughput and the masked run showed lower SM utilization. This is consistent with the measured benefit of removing masks but does not isolate their cost. The separate ~/volta-fp8/llama_compare/memory_profile/ours_m2048.ncu-rep recorded 220 registers and 12.04% achieved occupancy for an earlier FP8 kernel. A new counter comparison requires counter access.
+
+The test scope was one SM70 device and one mixed Lumen checkpoint. The reference performance maxima are not guarantees for other clocks, model layouts or GPUs.

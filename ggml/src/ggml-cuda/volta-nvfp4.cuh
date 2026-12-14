@@ -22,3 +22,8 @@ GGML_BACKEND_API void ggml_cuda_volta_nvfp4_gemm(const void * a, const void * b,
                                float * dst, float * partial, int m, int n, int k, int splits, cudaStream_t stream);
 void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights);
 void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights);
+
+#ifdef GGML_CUDA_VOLTA_FP4
+const void * ggml_cuda_volta_fp4_cached(const ggml_tensor * w);
+void ggml_cuda_volta_fp4_prepare(const void * raw, void * dst, int n, int k, bool warp, cudaStream_t stream);
+#endif

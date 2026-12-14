@@ -1,0 +1,40 @@
+--- a/cutlass/gemm/threadblock/mma_pipelined.h
++++ b/cutlass/gemm/threadblock/mma_pipelined.h
+@@ -332,3 +332 @@
+-        if (warp_mma_k == Base::kWarpGemmIterations - 1) {
+-
+-          // Write fragments to shared memory
++        if (warp_mma_k == 4) {
+@@ -335,0 +334 @@
++        }
+@@ -336,0 +336 @@
++        if (warp_mma_k == 6) {
+@@ -337,0 +338 @@
++        }
+@@ -339 +340,3 @@
+-          // Wait until we have at least one completed global fetch stage
++        if (warp_mma_k == Base::kWarpGemmIterations - 1) {
++
++          warp_mma(accum, warp_frag_A[warp_mma_k % 2], warp_frag_B[warp_mma_k % 2], accum);
+@@ -356,2 +358,0 @@
+-
+-          // Load fragment from global A
+@@ -362 +363,4 @@
+-          // Load fragment from global B
++          iterator_A.clear_mask(gemm_k_iterations <= 2);
++        }
++
++        if (warp_mma_k == 2) {
+@@ -367,2 +370,0 @@
+-          // Avoid reading out of bounds if this was the last loop iteration
+-          iterator_A.clear_mask(gemm_k_iterations <= 2);
+@@ -371,6 +373,3 @@
+-
+-        warp_mma(
+-          accum,
+-          warp_frag_A[warp_mma_k % 2],
+-          warp_frag_B[warp_mma_k % 2],
+-          accum);
++        if (warp_mma_k != Base::kWarpGemmIterations - 1) {
++          warp_mma(accum, warp_frag_A[warp_mma_k % 2], warp_frag_B[warp_mma_k % 2], accum);
++        }
