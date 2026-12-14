@@ -124,7 +124,7 @@ class NativeIterator {
         if constexpr (Warp8) {
             data_ = base + uint64_t(row / 8) * (K / 2) * 8 + (k / 8) * 32 + (row % 8) * 4;
 
-            scale_ = base + uint64_t(rows) * (K / 2) + uint64_t(row / 8) * (K / 16) * 8 + (k / 16) * 8 + row % 8;
+            scale_ = base + physical_rows * (K / 2) + uint64_t(row / 8) * (K / 16) * 8 + (k / 16) * 8 + row % 8;
 
             data_step_ = (K / 2) * ThreadMap::Delta::kStrided;
 

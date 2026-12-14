@@ -24,6 +24,10 @@ void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_t
 void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights);
 
 #ifdef GGML_CUDA_VOLTA_FP4
-const void * ggml_cuda_volta_fp4_cached(const ggml_tensor * w);
-void ggml_cuda_volta_fp4_prepare(const void * raw, void * dst, int n, int k, bool warp, cudaStream_t stream);
+enum class volta_fp4_mode { automatic, direct, pack, cache, r2p };
+volta_fp4_mode ggml_cuda_volta_fp4_mode();
+bool ggml_cuda_volta_nvfp4_opt_in();
+const void * ggml_cuda_volta_fp4_cached(const ggml_tensor * w, bool warp);
+inline int volta_fp4_stride(int n) { return (n + 127)/128*128; }
+void ggml_cuda_volta_fp4_prepare(const void * raw, void * dst, int n, int k, int stride, bool warp, cudaStream_t stream);
 #endif

@@ -1,6 +1,6 @@
 # Volta NVFP4 integration
 
-For the optional CUTLASS prefill kernels, weight mirror, FP8 controls and V100 measurements, see [Volta low-precision GEMM](CUDA-VOLTA-LOWP.md). The direct-weight path described below remains the default when the new FP4 selector is unset.
+For the optional CUTLASS prefill kernels, weight mirror, FP8 controls and V100 measurements, see [Volta low-precision GEMM](CUDA-VOLTA-LOWP.md). With Volta Q4 enabled, eligible dense prefills now use upload-time repacking by default. Set `GGML_CUDA_VOLTA_FP4=0` for the direct-weight behavior described below.
 
 This path is experimental and opt-in. The direct-weight revision passes on a Tesla V100-SXM2-16GB for quantization, GEMM, Split-K, graph replay, mutation, memset and readback checks. It keeps the 4.5 bits/value serialized weight payload and has no persistent repacked weight copy. The measurements below use identical deterministic operands and warm-cache timing on that V100; historical cached-implementation, dirty-device and clean-device measurements remain separate.
 

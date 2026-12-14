@@ -1068,6 +1068,7 @@ struct ggml_backend_cuda_buffer_context {
         void * data;
         int n;
         int k;
+        bool warp;
     };
     std::mutex mirror_mutex;
     std::unordered_map<const void *, mirror> mirrors;
@@ -1094,19 +1095,33 @@ struct ggml_backend_cuda_buffer_context {
 };
 
 #ifdef GGML_CUDA_VOLTA_FP4
-const void * ggml_cuda_volta_fp4_cached(const ggml_tensor * w) {
-    auto * ctx = static_cast<ggml_backend_cuda_buffer_context *>(w->buffer->context);
-    std::lock_guard<std::mutex> lock(ctx->mirror_mutex);
-    auto it = ctx->mirrors.find(w->data);
-    return it != ctx->mirrors.end() && it->second.n == w->ne[1] && it->second.k == w->ne[0] ? it->second.data : nullptr;
+volta_fp4_mode ggml_cuda_volta_fp4_mode() {
+    static const auto mode = [] {
+        const char * value = std::getenv("GGML_CUDA_VOLTA_FP4");
+        if (!value)                   return volta_fp4_mode::automatic;
+        if (!strcmp(value, "auto"))   return volta_fp4_mode::pack;
+        if (!strcmp(value, "cache"))  return volta_fp4_mode::cache;
+        if (!strcmp(value, "r2p"))    return volta_fp4_mode::r2p;
+        return volta_fp4_mode::direct;
+    }();
+    return mode;
 }
 
 static bool fp4_cache_enabled() {
-    static const bool cache = [] {
-        const char * mode = std::getenv("GGML_CUDA_VOLTA_FP4");
-        return mode && strcmp(mode, "cache") == 0;
-    }();
-    return cache;
+    const auto mode = ggml_cuda_volta_fp4_mode();
+    return !ggml_cuda_high_precision() && (mode == volta_fp4_mode::cache ||
+           (mode == volta_fp4_mode::automatic && ggml_cuda_volta_nvfp4_opt_in()));
+}
+
+const void * ggml_cuda_volta_fp4_cached(const ggml_tensor * w, bool warp) {
+    auto * ctx = static_cast<ggml_backend_cuda_buffer_context *>(w->buffer->context);
+    std::lock_guard<std::mutex> lock(ctx->mirror_mutex);
+    auto it = ctx->mirrors.find(w->data);
+    if (it == ctx->mirrors.end()) {
+        return nullptr;
+    }
+    const auto & b = it->second;
+    return b.n == w->ne[1] && b.k == w->ne[0] && b.warp == warp ? b.data : nullptr;
 }
 
 static void refresh_fp4(ggml_backend_buffer_t buffer, const ggml_tensor * tensor, cudaStream_t stream, bool complete = false) {
@@ -1125,30 +1140,40 @@ static void refresh_fp4(ggml_backend_buffer_t buffer, const ggml_tensor * tensor
     if (!tensor) {
         for (auto & item : ctx->mirrors) {
             const auto & b = item.second;
-            ggml_cuda_volta_fp4_prepare(item.first, b.data, b.n, b.k, true, stream);
+            ggml_cuda_volta_fp4_prepare(item.first, b.data, b.n, b.k, volta_fp4_stride(b.n), b.warp, stream);
         }
         return;
     }
     auto it = ctx->mirrors.find(tensor->data);
     if (it == ctx->mirrors.end()) {
         if (!complete || tensor->type != GGML_TYPE_NVFP4 || !ggml_is_matrix(tensor) || !ggml_is_contiguous(tensor) ||
-                tensor->ne[1] % 128 || tensor->ne[0] <= 0 || tensor->ne[1] <= 0 || tensor->ne[1] > INT_MAX/tensor->ne[0] ||
-                (tensor->flags & GGML_TENSOR_FLAG_PARAM)) {
+                tensor->ne[1] % 4 || tensor->ne[1] < 128 || tensor->ne[1] > 65535*128 ||
+                tensor->ne[0] <= 0 || tensor->ne[1] > INT_MAX/tensor->ne[0] || (tensor->flags & GGML_TENSOR_FLAG_PARAM)) {
             return;
         }
+        const int n = tensor->ne[1], k = tensor->ne[0];
+        const size_t bytes = size_t(volta_fp4_stride(n))*(k/16)*9;
+        if (ggml_cuda_volta_fp4_mode() == volta_fp4_mode::automatic) {
+            // Leave headroom for the KV cache and compute buffers.
+            size_t free_bytes, total_bytes;
+            CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
+            if (free_bytes < bytes + (size_t(1) << 30)) {
+                return;
+            }
+        }
         void * data = nullptr;
-        const auto status = cudaMalloc(&data, ggml_nbytes(tensor));
+        const auto status = cudaMalloc(&data, bytes);
         if (status == cudaErrorMemoryAllocation) {
             cudaGetLastError();
             return;
         }
         CUDA_CHECK(status);
-        it = ctx->mirrors.emplace(tensor->data, ggml_backend_cuda_buffer_context::mirror{
-            data, int(tensor->ne[1]), int(tensor->ne[0])}).first;
+        it = ctx->mirrors.emplace(tensor->data, ggml_backend_cuda_buffer_context::mirror{data, n, k, n % 128 == 0}).first;
     }
     const auto & b = it->second;
-    ggml_cuda_volta_fp4_prepare(it->first, b.data, b.n, b.k, true, stream);
+    ggml_cuda_volta_fp4_prepare(it->first, b.data, b.n, b.k, volta_fp4_stride(b.n), b.warp, stream);
 }
+
 #else
 static inline bool fp4_cache_enabled() { return false; }
 static inline void refresh_fp4(ggml_backend_buffer_t, const ggml_tensor *, cudaStream_t, bool = false) {}

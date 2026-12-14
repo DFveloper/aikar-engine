@@ -4,13 +4,14 @@
 
 Build with CUDA 11.8 or 12.x and an unmodified CUTLASS 3.5.1 checkout. Set `GGML_CUDA_VOLTA_CUTLASS` to the checkout root. Each SM70 object target patches its own build-directory headers. FP4 loads A/B at K0/K2 and stores to shared memory at K4/K6. FP8 keeps the cooperative pipeline and the existing W8A8 and W8A16 selection via `GGML_CUDA_VOLTA_FP8`. The unconfigured build omits both targets.
 
-The [direct-weight eligibility rules](CUDA-VOLTA-NVFP4.md) still apply. Request Q4 on source 1 or use `GGML_CUDA_NVFP4_VOLTA=1` for unspecified precision. Set `GGML_CUDA_VOLTA_FP4` before loading the model.
+The [direct-weight eligibility rules](CUDA-VOLTA-NVFP4.md) still apply. Request Q4 on source 1 or use `GGML_CUDA_NVFP4_VOLTA=1` for unspecified precision. For model inference with Volta Q4 enabled, leave `GGML_CUDA_VOLTA_FP4` unset. The default caches a single packed copy per eligible weight on upload. The selector changes the implementation within Q4 and preserves the existing activation precision policy. In a separate Lumen check, switching from unspecified precision without Q4 opt-in to Q4 changed 51 of 511 prefill top-1 tokens. These precision choices are not interchangeable.
 
 | Value | Dense behavior |
 |---|---|
-| unset or 0 | Original direct-weight kernels |
+| unset | M >= 512 uses upload-time packing when `GGML_CUDA_NVFP4_VOLTA=1`. With explicit per-op Q4 alone the backend packs on demand because the precision is unknown at upload. |
+| 0 | Original direct-weight kernels |
 | auto | Warp8 for M and N multiples of 128, padded K-major otherwise |
-| cache | Same dispatch with an upload-time Warp8 mirror for eligible weights |
+| cache | Force upload-time packing, including explicit per-op Q4, for M >= 128 |
 | r2p | Compact K-major with independent template masks for A and B. Only A needs masking for aligned N |
 
 The CUTLASS route requires M and N at least 128, K divisible by 64, N divisible by 4, a 16-byte aligned output and valid launch bounds. Smaller matrices, odd N and expert routing retain the existing small, Split-K and grouped kernels. Expert data stays in GGML format. R2P can be selected explicitly to avoid padding. No new grouped CUTLASS kernel is enabled.
@@ -19,9 +20,9 @@ The CUTLASS route requires M and N at least 128, K divisible by 64, N divisible 
 
 GGML stores four unsigned E4M3 bytes and 32 packed E2M1 bytes per 64 values. Each internal operand has K/8 planes of 32-bit words and K/16 planes of prefolded bytes. The bit embedding combines BREV and PRMT with packed half multiplication before the FP32-accumulating Volta MMA. The scale byte encodes the half bits of E4M3 times 128 shifted right seven bits. Raw 0x7f maps to zero before masking the high bit. The eight subnormal/zero entries have explicit encodings. The output operator applies the factor 128, per-row activation gain and optional scalar weight factor in the direct kernel's order.
 
-K-major planes span physical rows. Warp8 groups eight rows before advancing through planes. Only Warp8 consumers can access the Warp8 cache. Activation packing combines quantization, bit embedding, scale folding, layout writes and zero extension after the row maximum reduction. The padded weight packer writes zero words and scales outside N. The output iterator predicates logical M and N directly. No global FP16 expansion or crop pass is used.
+K-major planes span physical rows. Warp8 groups eight rows before advancing through planes. At upload, aligned N selects Warp8 and other eligible N selects padded K-major. M tails use zero-padded activations in the same layout as the weights. Lookup verifies the dimensions and layout before reuse. Activation packing combines quantization, bit embedding, scale folding, layout writes and zero extension after the row maximum reduction. The padded weight packer writes zero words and scales outside N. The output iterator predicates logical M and N directly. No global FP16 expansion or crop pass is used.
 
-For physical sizes MP and NP the two packed operands consume `9*(MP+NP)*K/16` bytes. Padding costs `9*(MP-M+NP-N)*K/16` bytes, including 292608 bytes at 2049 x 4096 x 4096. Each representation costs 4.5 bits/value before padding. Cache mode retains both original and packed weights, totaling 9 bits/value for mirrored matrices. Buffer destruction frees mirrors. Backend uploads, copies and memset refresh existing mirrors. Use auto or 0 for tight memory budgets or when writing storage outside the backend APIs. Cache allocation is additional to the GGML allocation plan. If allocation fails the graph can still pack into temporary storage, subject to available VRAM. Unaligned M can require a K-major temporary while the Warp8 mirror remains resident.
+For physical sizes MP and NP the two packed operands consume `9*(MP+NP)*K/16` bytes. Padding costs `9*(MP-M+NP-N)*K/16` bytes, including 292608 bytes at 2049 x 4096 x 4096. Each representation costs 4.5 bits/value before padding. Caching retains both original and packed weights, totaling 9 bits/value before padding for mirrored matrices. Decode, small GEMMs and GGML readback still use the original bytes. Buffer destruction frees mirrors. Backend uploads, copies and memset refresh existing mirrors. Use auto or 0 for tight memory budgets or when writing storage outside the backend APIs. Cache allocation is additional to the GGML allocation plan. The default skips a mirror if its allocation would leave less than 1 GiB free at upload time. This headroom is a heuristic for later allocations. Forced cache mode bypasses the headroom check. A missing mirror or a failed mirror allocation selects the direct kernel for that weight. Neither cached path repacks weights during GEMM.
 
 ## Reproduction
 
@@ -41,7 +42,15 @@ The trace script uses nvprof on CUDA 12.4. Replay uses the newest local experime
 
 Measured on SM70 with CUDA 12.4.131 and driver 580.196.07 at the existing 150 W limit. Clocks were unlocked. These are single-device measurements.
 
+### Upload-time default verification
+
+With `GGML_CUDA_NVFP4_VOLTA=1` and the kernel selector unset, nvprof recorded one repack and 36 CUTLASS launches per graph benchmark at M=2049, K=4096 and N=4096 or 4100. Simulating 512 MiB free through a process-local cudaMemGetInfo test double at N=4096 yielded zero repacks and 36 direct launches. The backend suite and Compute Sanitizer memcheck passed on the default. Comparing the saved Lumen raw logits against the direct Q4 reference with `cmp` gave identical bytes for both prefill and decode.
+
+Five llama-bench repetitions on the same Lumen fixture gave 12029 vs 10546 tokens/s for pp512, 12325 vs 10887 for pp1024 and 119.94 vs 119.80 for tg32 (default vs direct Q4). These timings exclude model loading.
+
 ### Dense GGML and kernel timings
+
+The following tables capture the original integration at 014a7753a. That version repacked M-tail weights into temporary K-major storage even in cache mode. The current default reuses the uploaded layout across prompt lengths.
 
 F32 inputs and a scalar weight scale. Graph time includes dispatch, activation quantization, any per-call weight repack and synchronization, averaged over 30 calls after six warmups. The upload column is one host-to-device weight write including any mirror creation. Extra VRAM is the device free-memory change from before upload to after warmup, including pool granularity.
 

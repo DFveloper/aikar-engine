@@ -670,6 +670,18 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
         }
         assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
         ggml_backend_synchronize(backend);
+        if (!bench && run == 1 && m > 128) {
+            device_array<uint8_t> aq(size_t(m)*(k/16)*9);
+            device_array<float> gain(m), maxima(ggml_cuda_volta_nvfp4_quant_workspace(input->type, m, k)), direct(c.size());
+            ggml_cuda_volta_nvfp4_quantize(input->data, input->type, aq.data, gain.data, maxima.data, m, k, cudaStreamPerThread);
+            ggml_cuda_volta_nvfp4_gemm(aq.data, weights->data, gain.data, (const float *) global->data,
+                                       direct.data, nullptr, m, n, k, 1, cudaStreamPerThread);
+            std::vector<float> expected(c.size());
+            CUDA_CHECK(cudaMemcpyAsync(expected.data(), direct.data, ggml_nbytes(out), cudaMemcpyDeviceToHost, cudaStreamPerThread));
+            CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
+            ggml_backend_tensor_get(out, c.data(), 0, ggml_nbytes(out));
+            assert(std::memcmp(expected.data(), c.data(), ggml_nbytes(out)) == 0);
+        }
         if (bench) {
             for (int i = 0; i < 5; ++i) {
                 assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
@@ -961,6 +973,8 @@ int main(int argc, char ** argv) {
         check_extreme_scales(stream);
         check_backend();
         check_backend(256, 256, 192);
+        check_backend(512, 128, 1536);
+        check_backend(513, 132, 512, false, true);
         check_backend(129, 256, 64);
         check_backend(255, 196, 192);
         check_backend(256, 256, 384, false, true);
