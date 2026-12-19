@@ -398,40 +398,35 @@ static uint8_t fp4_kv_scale_code(float scale) {
 }
 
 static void quantize_row_nvfp4_blocks_ref(const float * GGML_RESTRICT x, block_nvfp4 * GGML_RESTRICT y, int64_t k, bool fp4_kv) {
-    static const int qk = QK_MXFP8;
-    static const int qk_sub = QK_MXFP8_SUB;
-    static const int n_sub = QK_MXFP8 / QK_MXFP8_SUB;
-
+    static const int qk = QK_NVFP4;
+    static const int qk_sub = QK_NVFP4_SUB;
+    static const int n_sub = QK_NVFP4 / QK_NVFP4_SUB;
 
     assert(k % qk == 0);
 
-    const int64_t nb = k / qk;
+    const int nb = k / qk;
 
-    for (int64_t i = 0; i < nb; i++) {
+    for (int i = 0; i < nb; i++) {
         for (int s = 0; s < n_sub; s++) {
             const float * xb = x + i*qk + s*qk_sub;
-            float amax = 0.0f;
 
+            float amax = 0.0f;
             for (int j = 0; j < qk_sub; j++) {
-                const float ax = fabsf(xb[j]);
-                if (ax > amax) {
-                    amax = ax;
+                if (amax < fabsf(xb[j])) {
+                    amax = fabsf(xb[j]);
                 }
             }
 
-            int e = 127;
-            if (amax > 0.0f) {
-                int exp = 136;
-                const float m = frexpf(amax, &exp);
-                e = MAX(0, MIN(254, exp + 118 + (m > 0.875f)));
-            }
+            // UE4M3 scale: amax / 6.0 maps the max E2M1 value (6.0) to amax
+            const uint8_t ue = fp4_kv ? fp4_kv_scale_code(amax / 6.0f) : ggml_fp32_to_ue4m3(amax / 6.0f);
+            y[i].d[s] = ue;
+            const float d = ggml_ue4m3_to_fp32(ue);
 
-            // 2^(127 - e) is always a normal float for finite amax (e <= 247)
-            const float inv_scale = GGML_E8M0_TO_FP32((uint8_t) (254 - e));
-            y[i].e[s] = (uint8_t) e;
+            for (int j = 0; j < qk_sub/2; ++j) {
+                const uint8_t x0 = best_index_mxfp4(xb[0        + j], d);
+                const uint8_t x1 = best_index_mxfp4(xb[qk_sub/2 + j], d);
 
-            for (int j = 0; j < qk_sub; j++) {
-                y[i].qs[s][j].bits = ggml_fp32_to_f8_e4m3(xb[j] * inv_scale);
+                y[i].qs[s*(qk_sub/2) + j] = x0 | (x1 << 4);
             }
         }
     }
@@ -450,16 +445,28 @@ void quantize_row_mxfp8_e4m3_ref(const float * GGML_RESTRICT x, block_mxfp8_e4m3
         for (int s = 0; s < n_sub; s++) {
             const float * xb = x + i*qk + s*qk_sub;
             float amax = 0.0f;
+            bool has_nonfinite = false;
 
             for (int j = 0; j < qk_sub; j++) {
                 const float ax = fabsf(xb[j]);
-                if (ax > amax) {
+                if (!isfinite(ax)) {
+                    has_nonfinite = true;
+                } else if (ax > amax) {
                     amax = ax;
                 }
             }
 
+            if (has_nonfinite) {
+                y[i].e[s] = 0xFF;
+                for (int j = 0; j < qk_sub; j++) {
+                    y[i].qs[s][j].bits = 0x7F;
+                }
+                continue;
+            }
+
             int e = 127;
             if (amax > 0.0f) {
+                // Round the E8M0 scale up if the E4M3 range would saturate.
                 int exp = 136;
                 const float m = frexpf(amax, &exp);
                 e = MAX(0, MIN(254, exp + 118 + (m > 0.875f)));
@@ -741,10 +748,7 @@ static void dequantize_row_nvfp4_blocks(const block_nvfp4 * GGML_RESTRICT x, flo
     }
 }
 
-void dequantize_row_mxfp8_E4M3(const block_mxfp8_e4m3 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
-    static const int qk = QK_MXFP8_E4M3;
-    static const int qk_sub = QK_MXFP8_E4M3_SUB;
-    static const int n_sub = QK_MXFP8_E4M3 / QK_MXFP8_E4M3_SUB;
+void dequantize_row_mxfp8_e4m3(const block_mxfp8_e4m3 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
     static const int qk = QK_MXFP8_E4M3;
     static const int qk_sub = QK_MXFP8_E4M3_SUB;
     static const int n_sub = QK_MXFP8_E4M3 / QK_MXFP8_E4M3_SUB;
