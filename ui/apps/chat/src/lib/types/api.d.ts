@@ -219,6 +219,8 @@ export interface ApiModelDetails {
 }
 
 export interface ApiLlamaCppServerProps {
+	loop_passes?: number;
+	output_modalities?: string[];
 	default_generation_settings: {
 		id: number;
 		id_task: number;
@@ -308,6 +310,7 @@ export interface ApiLlamaCppServerProps {
 }
 
 export interface ApiChatCompletionRequest {
+	loop_passes?: number;
 	messages: Array<{
 		role: ChatRole;
 		content: string | ApiChatMessageContentPart[];

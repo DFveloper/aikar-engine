@@ -174,6 +174,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `-ctxcp, --ctx-checkpoints, --swa-checkpoints N` | max number of context checkpoints to create per slot (default: 32)[(more info)](https://github.com/ggml-org/llama.cpp/pull/15293)<br/>(env: LLAMA_ARG_CTX_CHECKPOINTS) |
 | `-cms, --checkpoint-min-step N` | minimum spacing between context checkpoints in tokens (default: 8192, 0 = no minimum)<br/>(env: LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT) |
 | `-cram, --cache-ram N` | set the maximum cache size in MiB (default: 8192, 0 for decision models, -1 - no limit, 0 - disable)[(more info)](https://github.com/ggml-org/llama.cpp/pull/16391)<br/>(env: LLAMA_ARG_CACHE_RAM) |
+| `--prefill-chunk-size N` | cap the total number of text prompt tokens added per batch. Paged KV defaults to 512 during decode. Set 0 to disable chunking. Image chunks remain atomic. |
 | `--cache-prefix-gpu` | retain compatible text prompt prefixes in the existing paged KV pool; requires `--kv-paged` (default: disabled) |
 | `--cache-prefix-gpu-mib N` | maximum unique retained KV page bytes in MiB (default: 256); metadata is capped at 16 MiB |
 | `-kvu, --kv-unified, -no-kvu, --no-kv-unified` | use single unified KV buffer shared across all sequences (default: enabled if number of slots is auto)<br/>(env: LLAMA_ARG_KV_UNIFIED) |
@@ -431,6 +432,14 @@ Related flags: `--cors-origins`, `--cors-methods`, `--cors-headers`, `--cors-cre
 ### Running behind a proxy
 
 If your host reaches the internet through a corporate proxy, export `HTTP_PROXY` and `HTTPS_PROXY` before running commands that download models (e.g. `export HTTPS_PROXY=http://proxy.example.com:8080`). Hosts listed in `NO_PROXY` and loopback addresses are contacted directly.
+
+### Paged decode scheduling
+
+With `--kv-paged`, the server schedules decode tokens first and fills the remaining batch and microbatch capacity with text prompt chunks. An isolated prompt can use the full batch. With several text prompts and no decode, each prompt can contribute up to 512 tokens per microbatch. During decode all prompts share a 512-token budget. An explicit chunk size overrides the automatic policy. Without paged KV, chunking is off by default and an explicit limit applies while slots are generating.
+
+On CUDA, eligible paged contexts run dummy decode batches at startup for powers of two up to the smallest of 64, the slot count and the batch and microbatch limits. This runs independently of model warmup. Set `GGML_CUDA_DISABLE_GRAPHS=1` to disable CUDA graphs and this startup pass. Padding uses only empty idle slots. Larger KV widths and changes to backend samplers can require a new capture.
+
+A CPU worker prepares the next paged decode positions, masks and block tables while the current graph runs. The server checks the actual sequence IDs and positions before using that plan. Independent CPU samplers can run in parallel after the logits are ready.
 
 ## Build
 

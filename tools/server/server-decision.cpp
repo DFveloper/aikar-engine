@@ -45,6 +45,32 @@ void server_decision_context::init(const llama_model * model) {
         return;
     }
 
+    if (model_type == COMMON_DECISION_TYPE_GEMMA_DECIDE) {
+        type = model_type;
+        vocab = llama_model_get_vocab(model);
+        gev = llama_model_has_gev_head(model);
+        if (gev) {
+            strict_payload = true;
+            n_options_max = 16;
+            for (auto kind : {"choice", "score", "noul"}) {
+                temperatures[kind] = llama_decision_temperature(model, kind, 2);
+            }
+            return;
+        }
+        token_marker = llama_vocab_mask(vocab);
+        if (token_marker == LLAMA_TOKEN_NULL) {
+            throw std::runtime_error("Gemma Decide requires the mask token");
+        }
+        n_options_max = 1024;
+        strict_payload = true;
+        for (const auto * kind : {"choice", "score", "noul"}) {
+            for (int n = 2; n <= 11; ++n) {
+                temperatures[std::string(kind) + "." + std::to_string(n)] = llama_decision_temperature(model, kind, n);
+            }
+        }
+        return;
+    }
+
     const std::string prefix    = decision_meta_str(model, "general.architecture") + ".decision.";
     const std::string type_name = decision_meta_str(model, prefix + "type");
 
@@ -346,7 +372,7 @@ std::vector<server_decision_question> server_decision_context::parse_questions(c
             if (is_h2o && (!criteria.is_array() || criteria.empty())) {
                 throw err("\"criteria\" must be a non-empty array");
             }
-            const size_t max_levels = is_nemotron ? n_options_max : 10;
+            const size_t max_levels = gev ? 6 : (is_nemotron || type == COMMON_DECISION_TYPE_GEMMA_DECIDE) ? n_options_max : 10;
             if (!is_h2o && (!criteria.is_array() || criteria.size() < 2 || criteria.size() > max_levels)) {
                 throw err(string_format("\"criteria\" must be an array of 2 to %zu levels", max_levels));
             }
@@ -1280,6 +1306,81 @@ void server_decision_context::fill_task(
         mtmd_context * mctx,
         const mtmd_helper_init_opt & init_opt,
         server_task & task) const {
+    if (type == COMMON_DECISION_TYPE_GEMMA_DECIDE) {
+        auto text = [](const json & value) {
+            return value.is_string() ? value.get<std::string>() : value.dump(2);
+        };
+        if (gev) {
+            const std::string kind = decision_question_type_name(question.type);
+            std::string prompt = "[kind] " + kind + "\n[state] " + text(state) +
+                "\n[question] " + text(question.instructions) + "\n[options]\n";
+            for (size_t i = 0; i < question.options.size(); ++i) {
+                const auto & opt = question.options[i];
+                if (kind == "choice") {
+                    prompt += char('A' + i);
+                    prompt += ") ";
+                    prompt += opt.description.is_null() || opt.description == "" ? opt.key : text(opt.description);
+                } else {
+                    prompt += opt.key;
+                }
+                prompt += "\n";
+            }
+            task.decision.gev_kind = kind;
+            task.decision.gev_count = question.options.size();
+            prompt += "[decision]:";
+            if (!files.empty()) {
+                if (mctx == nullptr) {
+                    throw std::invalid_argument("image input requires --mmproj");
+                }
+                const auto marker = get_media_marker();
+                if (prompt.find(marker) != std::string::npos) {
+                    throw std::invalid_argument("Reserved media marker in Decision prompt");
+                }
+                std::string media;
+                for (size_t i = 0; i < files.size(); ++i) {
+                    media += marker + "\n";
+                }
+                prompt.insert(prompt.find("[state] ") + 8, media);
+                task.tokens = process_mtmd_prompt(mctx, prompt, files, init_opt);
+            } else {
+                auto tokens = common_tokenize(vocab, prompt, true, false);
+                task.tokens = server_tokens(tokens, false);
+            }
+            task.decision.markers.push_back(task.tokens.size() - 1);
+            return;
+        }
+        auto tokens = common_tokenize(vocab, "<|turn>user\n[State]\n" + text(state) + "\n[/State]", true, true);
+        auto append = [&](const std::string & part) {
+            const auto ids = common_tokenize(vocab, part, false, false);
+            tokens.insert(tokens.end(), ids.begin(), ids.end());
+        };
+        task.decision.branch_start = tokens.size();
+        const auto instructions = text(question.instructions);
+        switch (question.type) {
+            case SERVER_DECISION_QUESTION_CHOICE: append("\n[Decision: choice]\nQuestion: " + instructions + "\nOptions:\n"); break;
+            case SERVER_DECISION_QUESTION_SCORE:  append("\n[Decision: score]\nRubric: " + instructions + "\nLevels (lowest to highest):\n"); break;
+            case SERVER_DECISION_QUESTION_NOUL:   append("\n[Decision: noul]\nStatement: " + instructions + "\nOptions:\n"); break;
+        }
+        for (const auto & opt : question.options) {
+            auto key = opt.key;
+            auto description = opt.description.is_null() ? "" : text(opt.description);
+            if (question.type == SERVER_DECISION_QUESTION_NOUL) {
+                key = opt.key == "true" ? "yes" : "no";
+                if (description.empty()) {
+                    description = opt.key == "true" ? "Yes" : "No";
+                }
+            }
+            append("- " + key + (description.empty() || description == key ? "" : ": " + description) + " ");
+            task.decision.markers.push_back(tokens.size());
+            tokens.push_back(token_marker);
+            append("\n");
+        }
+        if (tokens.size() - task.decision.branch_start > 4096) {
+            throw std::invalid_argument("Decision branch exceeds 4096 tokens");
+        }
+        task.tokens = server_tokens(tokens, false);
+        return;
+    }
     // each question has its own prompt, with the spans that the head reads
     if (type == COMMON_DECISION_TYPE_VLLM_DECISION2) {
         fill_task_joint(state, { question }, files, mctx, init_opt, task);
@@ -1798,6 +1899,12 @@ float server_decision_context::get_temperature(const server_decision_question & 
     const size_t n = question.options.size();
     const std::string type_name = decision_question_type_name(question.type);
 
+    if (gev) {
+        return temperatures.at(type_name);
+    }
+    if (type == COMMON_DECISION_TYPE_GEMMA_DECIDE) {
+        return temperatures.at(type_name + "." + std::to_string(std::min<size_t>(11, n)));
+    }
     // the temperature can depend on the number of options, the buckets are the ones used to fit it
     std::string bucket;
     if (type == COMMON_DECISION_TYPE_LEV) {
@@ -1858,7 +1965,7 @@ static double decision_confidence_entropy(const std::vector<double> & probs) {
 }
 
 double server_decision_context::get_decision_confidence(server_decision_question_type question_type, const std::vector<double> & probs) const {
-    if (type == COMMON_DECISION_TYPE_VLLM_DECISION2 || type == COMMON_DECISION_TYPE_VLLM_D3) {
+    if (type == COMMON_DECISION_TYPE_GEMMA_DECIDE || type == COMMON_DECISION_TYPE_VLLM_DECISION2 || type == COMMON_DECISION_TYPE_VLLM_D3) {
         return decision_confidence_entropy(probs);
     }
     // lfm3-d1: the probability of the answer (d1 api.py)

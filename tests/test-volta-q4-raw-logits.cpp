@@ -41,18 +41,20 @@ static double log_normalizer(const float * logits, int vocab) {
 }
 
 int main(int argc, char ** argv) {
-    if (argc != 7) {
-        std::fprintf(stderr, "usage: %s MODEL TEXT REFERENCE record|compare prefill|decode CHUNKS\n", argv[0]);
+    if (argc != 7 && argc != 8) {
+        std::fprintf(stderr, "usage: %s MODEL TEXT REFERENCE record|compare|exact prefill|decode CHUNKS [CONTEXT]\n", argv[0]);
         return 2;
     }
     try {
         const bool record = std::strcmp(argv[4], "record") == 0;
+        const bool exact = std::strcmp(argv[4], "exact") == 0;
         const bool teacher = std::strcmp(argv[5], "decode") == 0;
-        require(record || std::strcmp(argv[4], "compare") == 0, "invalid reference operation");
+        require(record || exact || std::strcmp(argv[4], "compare") == 0, "invalid reference operation");
         require(teacher || std::strcmp(argv[5], "prefill") == 0, "invalid execution mode");
         const int chunks = std::stoi(argv[6]);
-        constexpr int context = 1024;
-        constexpr int first = context/2;
+        const int context = argc == 8 ? std::stoi(argv[7]) : 1024;
+        require(context >= 4 && context <= 1024 && context%2 == 0, "invalid context");
+        const int first = context/2;
         require(chunks > 0 && chunks <= INT_MAX/context, "invalid chunk count");
 
         llama_backend_init();
@@ -152,7 +154,7 @@ int main(int argc, char ** argv) {
                     norm_a += double(base[j])*base[j];
                     norm_b += double(logits[j])*logits[j];
                 }
-                if (logits[j] != base[j]) {
+                if (std::memcmp(logits + j, &base[j], sizeof(float)) != 0) {
                     different = true;
                     max_difference = std::max(max_difference, std::fabs(double(logits[j]) - base[j]));
                 }
@@ -207,7 +209,7 @@ int main(int argc, char ** argv) {
         llama_free(ctx);
         llama_model_free(model);
         llama_backend_free();
-        return 0;
+        return exact && changed ? 1 : 0;
     } catch (const std::exception & error) {
         std::fprintf(stderr, "raw logits evaluation failed: %s\n", error.what());
         return 1;

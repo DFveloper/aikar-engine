@@ -1,7 +1,11 @@
 #ifdef GGML_CUDA_VOLTA_FP4
 #include "volta-nvfp4.cuh"
+#ifdef GGML_CUDA_VOLTA_FP16
+#include "volta-fp16/kernel.cuh"
+#endif
 #endif
 #include "mmvq.cuh"
+#include "volta-fp16/expert-layout.cuh"
 #include "graph.cuh"
 #include "quantize.cuh"
 #include "unary.cuh"
@@ -782,7 +786,34 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
     return 1;
 }
 
+template<ggml_type type>
+static __device__ __forceinline__ float mmvq_dot(const void * x, const block_q8_1 * y, int block, int q, bool packed) {
+    if constexpr (type == GGML_TYPE_Q4_0) {
+        int v[2];
+        half d;
+        if (packed) {
+            static_assert(VDR_Q4_0_Q8_1_MMVQ == 2);
+            const int2 pair = reinterpret_cast<const int2 *>(&expert_q4_quants(x, block))[q/2];
+            v[0] = pair.x;
+            v[1] = pair.y;
+            d = expert_q4_scale(x, block);
+        } else {
+            const auto & w = static_cast<const block_q4_0 *>(x)[block];
+            v[0] = get_int_b2(w.qs, q);
+            v[1] = get_int_b2(w.qs, q+1);
+            d = w.d;
+        }
+        // Keep a single scale multiply so the caller can fuse it with the accumulation.
+        int u[4] = {get_int_b4(y->qs, q), get_int_b4(y->qs, q+4),
+                    get_int_b4(y->qs, q+1), get_int_b4(y->qs, q+5)};
+        return vec_dot_q4_0_q8_1_impl<2>(v, u, d, y->ds);
+    }
+    constexpr vec_dot_q_cuda_t dot = get_vec_dot_q_cuda(type);
+    return dot(x, y, block, q);
+}
+
 struct mmvq_fusion_args : ggml_cuda_mm_fusion_args_device {
+    bool expert_layout = false;
     int expert_offset = -1;
     uint32_t n_experts = 0;
 };
@@ -808,8 +839,6 @@ static __global__ void mul_mat_vec_q(
     constexpr int nwarps = calc_nwarps(type, ncols_dst, table_id, small_k, halve_iters, mul_mat_id);
     constexpr int rows_per_cuda_block = calc_rows_per_block(type, ncols_dst, table_id, small_k, nwarps);
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-
-    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
 
     const     int tid = warp_size*threadIdx.y + threadIdx.x;
     const     int row0 = rows_per_cuda_block*blockIdx.x;
@@ -966,12 +995,15 @@ static __global__ void mul_mat_vec_q(
         for (int j = 0; j < ncols_dst; ++j) {
 #pragma unroll
             for (int i = 0; i < rows_per_cuda_block; ++i) {
-                tmp[j][i] += vec_dot_q_cuda(
-                    vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                const bool packed = mul_mat_id && fusion.expert_layout && !shared_expert;
+                const bool paired = packed && use_gate && stride_row_x == 88;
+                const int block = kbx_offset + i*stride_row_x + kbx;
+                tmp[j][i] += mmvq_dot<type>(
+                    paired ? vgate : vx, &y[j*stride_col_y + kby], packed ? expert_tile_index(block + (paired ? 704*88 : 0), stride_row_x) : block, kqs, packed);
                 if constexpr (has_fusion) {
                     if (use_gate) {
-                        tmp_gate[j][i] += vec_dot_q_cuda(
-                            vgate, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                        tmp_gate[j][i] += mmvq_dot<type>(
+                            vgate, &y[j*stride_col_y + kby], packed ? expert_tile_index(block, stride_row_x) : block, kqs, packed);
                     }
                 }
             }
@@ -1092,8 +1124,6 @@ static __global__ void mul_mat_vec_q_moe(
     constexpr int vdr = get_vdr_mmvq(type);
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
 
-    constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
-
     const bool shared_expert = has_fusion && fusion.shared_up && blockIdx.y == gridDim.y - 1;
     if (shared_expert) {
         vx = fusion.shared_up;
@@ -1160,10 +1190,13 @@ static __global__ void mul_mat_vec_q_moe(
 
 #pragma unroll
         for (int i = 0; i < c_rows_per_block; ++i) {
-            tmp[i] += vec_dot_q_cuda(vx, &y[kby], kbx_offset + i*stride_row_x + kbx, kqs);
+            const bool packed = fusion.expert_layout && !shared_expert;
+            const bool paired = packed && use_gate && stride_row_x == 88;
+            const int block = kbx_offset + i*stride_row_x + kbx;
+            tmp[i] += mmvq_dot<type>(paired ? vgate : vx, &y[kby], packed ? expert_tile_index(block + (paired ? 704*88 : 0), stride_row_x) : block, kqs, packed);
             if constexpr (has_fusion) {
                 if (use_gate) {
-                    tmp_gate[i] += vec_dot_q_cuda(vgate, &y[kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                    tmp_gate[i] += mmvq_dot<type>(vgate, &y[kby], packed ? expert_tile_index(block, stride_row_x) : block, kqs, packed);
                 }
             }
         }
@@ -1242,7 +1275,7 @@ static __global__ void mul_mat_vec_q4_0_moe_reduce(
         const float * expert_scale_ptr, const float * expert_weights_ptr, float * dst_ptr,
         const uint32_t ncols_x, const uint32_t nrows_x,
         const uint32_t stride_row_x, const uint32_t stride_channel_x, const uint32_t stride_channel_y,
-        const uint32_t ids_stride, const int expert_offset, const int n_experts) {
+        const uint32_t ids_stride, const int expert_offset, const int n_experts, const bool packed) {
     constexpr int n_expert_used = 8;
     constexpr int qk            = ggml_cuda_type_traits<GGML_TYPE_Q4_0>::qk;
     constexpr int qi            = ggml_cuda_type_traits<GGML_TYPE_Q4_0>::qi;
@@ -1270,7 +1303,7 @@ static __global__ void mul_mat_vec_q4_0_moe_reduce(
 #pragma unroll
         for (int row = 0; row < c_rows_per_block; ++row) {
             if (uint32_t(row0 + row) < nrows_x) {
-                tmp[row] += vec_dot_q4_0_q8_1(vx_ptr, &y[kby], kbx_offset + row*stride_row_x + kbx, kqs);
+                tmp[row] += mmvq_dot<GGML_TYPE_Q4_0>(vx_ptr, &y[kby], packed ? expert_tile_index(kbx_offset + row*stride_row_x + kbx, 22) : kbx_offset + row*stride_row_x + kbx, kqs, packed);
             }
         }
     }
@@ -1728,6 +1761,141 @@ static void mul_mat_vec_q_switch_type(
     }
 }
 
+#ifdef GGML_CUDA_VOLTA_FP4
+template<bool Gate, bool Fuse>
+static __global__ void tiled_expert_gemv(const q4_expert_group * w, const block_q8_1 * x,
+        const int * ids, float * dst, int pitch) {
+    constexpr int blocks = Gate ? 88 : 22;
+    constexpr int rows = Gate ? 1408 : 2816;
+    constexpr int planes = Fuse ? 2 : 1;
+    const int t = threadIdx.x;
+    const int id = ids[blockIdx.y];
+    const int r = blockIdx.x*8 + t%8;
+    const int physical = Gate ? ((r%704)/16*32 + r%16 + (r/704)*16) : r;
+    const int lane = physical%32;
+    x += Gate ? 0 : blockIdx.y*pitch;
+    dst += blockIdx.y*(rows/planes);
+    __shared__ float tile[planes][8][33];
+    float sums[planes][2] = {};
+    if (id >= 0) {
+        w += (id*(rows/32)+physical/32)*blocks;
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            float partial[planes][2] = {};
+#pragma unroll
+            for (int p = t/8+j*16; p < blocks; p += 32) {
+                const float2 ds = __half22float2(x[p].ds);
+#pragma unroll
+                for (int z = 0; z < planes; ++z) {
+                    uint4 words;
+                    asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+                        : "=r"(words.x), "=r"(words.y), "=r"(words.z), "=r"(words.w)
+                        : "l"(&w[p].quants[lane+16*z]));
+                    unsigned scale;
+                    asm volatile("ld.global.cg.u16 %0, [%1];" : "=r"(scale)
+                        : "l"(&w[p].scales[lane+16*z]));
+                    const float d = __half2float(__ushort_as_half(scale));
+#pragma unroll
+                    for (int b = 0; b < 2; ++b) {
+                        int dot = 0;
+#pragma unroll
+                        for (int a = 2*b; a < 2*b+2; ++a) {
+                            const unsigned q = reinterpret_cast<const unsigned *>(&words)[a];
+                            dot = ggml_cuda_dp4a(q & 0x0f0f0f0f, get_int_b4(x[p].qs,a), dot);
+                            dot = ggml_cuda_dp4a((q>>4) & 0x0f0f0f0f, get_int_b4(x[p].qs,a+4), dot);
+                        }
+                        partial[z][b] += d*(dot*ds.x - 4.f*ds.y);
+                    }
+                }
+            }
+#pragma unroll
+            for (int z = 0; z < planes; ++z) {
+                sums[z][0] += partial[z][0];
+                sums[z][1] += partial[z][1];
+            }
+        }
+    }
+#pragma unroll
+    for (int z = 0; z < planes; ++z) {
+        tile[z][t%8][2*(t/8)] = sums[z][0];
+        tile[z][t%8][2*(t/8)+1] = sums[z][1];
+    }
+    __syncthreads();
+#pragma unroll
+    for (int i = 0; i < 8; i += 4) {
+        const int row = i + t/32;
+        float result = warp_reduce_sum<32,true>(tile[0][row][t%32]);
+        if constexpr (Fuse) {
+            result = ggml_cuda_op_gelu_single(result)*warp_reduce_sum<32,true>(tile[1][row][t%32]);
+        }
+        if (t%32 == 0) dst[blockIdx.x*8+row] = result;
+    }
+}
+
+template<bool Fuse>
+static __global__ void packed_q4_gemv(const uint4 * w, const block_q8_1 * x, float * dst, int n, int planes, const uint4 * mate, bool upper) {
+    int t = threadIdx.x;
+    int col = blockIdx.x*(Fuse ? 4 : 8) + t%(Fuse ? 4 : 8);
+    if constexpr (Fuse) {
+        if (col & 16) w = mate;
+        col = (col & ~16) + 16*((t/4)%2);
+    } else if (mate) {
+        if (bool(col & 16) != upper) w = mate;
+        col = (col & ~16) + 16*upper;
+    }
+    const auto * scales = reinterpret_cast<const half *>(w + n*planes);
+    __shared__ float tile[8][33];
+    float sums[2] = {};
+    // Preserve the two half-block contributions and the four warp sums of SM70 MMVQ.
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        float partial[2] = {};
+        for (int p = t/8 + j*16; p < planes && col < n; p += 64) {
+            uint4 words;
+            asm volatile("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];"
+                : "=r"(words.x), "=r"(words.y), "=r"(words.z), "=r"(words.w) : "l"(w + p*n + col));
+            unsigned scale;
+            asm volatile("ld.global.cg.u16 %0, [%1];" : "=r"(scale) : "l"(scales + p*n + col));
+            float d = __half2float(__ushort_as_half(scale));
+            float2 ds = __half22float2(x[p].ds);
+            int dot[2] = {};
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                unsigned q = reinterpret_cast<unsigned *>(&words)[i];
+                int a = get_int_b4(x[p].qs, 2*i);
+                int b = get_int_b4(x[p].qs, 2*i+1);
+                dot[i%2] = ggml_cuda_dp4a(q & 0x0f0f0f0f, __byte_perm(a,b,0x5140), dot[i%2]);
+                dot[i%2] = ggml_cuda_dp4a((q >> 4) & 0x0f0f0f0f, __byte_perm(a,b,0x7362), dot[i%2]);
+            }
+#pragma unroll
+            for (int i = 0; i < 2; ++i) {
+                partial[i] += d * (dot[i]*ds.x - 4.f*ds.y);
+            }
+        }
+        sums[0] += partial[0];
+        sums[1] += partial[1];
+    }
+    tile[t%8][2*(t/8)] = sums[0];
+    tile[t%8][2*(t/8)+1] = sums[1];
+    __syncthreads();
+    if constexpr (Fuse) {
+        const int r = t/32;
+        const float g = warp_reduce_sum<32,true>(tile[r][t%32]);
+        const float u = warp_reduce_sum<32,true>(tile[r+4][t%32]);
+        if (t%32 == 0) dst[blockIdx.x*4+r] = ggml_cuda_op_gelu_single(g)*u;
+    } else {
+#pragma unroll
+        for (int i = 0; i < 8; i += 4) {
+            int r = i + t/32;
+            float sum = warp_reduce_sum<32,true>(tile[r][t%32]);
+            if (t%32 == 0 && blockIdx.x*8+r < n) {
+                dst[blockIdx.x*8+r] = sum;
+            }
+        }
+    }
+}
+#endif
+
 void ggml_cuda_mul_mat_vec_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
         const ggml_cuda_mm_fusion_args_host * fusion) {
@@ -1754,6 +1922,7 @@ void ggml_cuda_mul_mat_vec_q(
     float         *  dst_d =       (float         *)  dst->data;
 
     mmvq_fusion_args fusion_local{};
+    fusion_local.expert_layout = ids && ggml_cuda_volta_expert_layout(src0);
     fusion_local.expert_offset = fusion ? fusion->expert_offset :
         (dst->op == GGML_OP_MUL_MAT_ID ? ggml_get_op_params_i32(dst, GGML_MUL_MAT_ID_EXPERT_OFFSET) - 1 : -1);
     if (fusion_local.expert_offset >= 0) {
@@ -1829,6 +1998,32 @@ void ggml_cuda_mul_mat_vec_q(
         }
     }
 
+#if defined(GGML_CUDA_VOLTA_FP4) && defined(GGML_CUDA_VOLTA_FP16)
+    static const int fp16_vec = [] {
+        const char * mode = getenv("GGML_CUDA_VOLTA_Q4_VEC_FP16");
+        return mode ? atoi(mode) : 0;
+    }();
+    if (fp16_vec && src0->type == GGML_TYPE_Q4_0 && src1->type == GGML_TYPE_F32 && ne12 == 1 && ne13 == 1 &&
+            ne01%8 == 0 && ggml_is_contiguous(src1) && ggml_is_contiguous(dst) && uintptr_t(src1->data)%16 == 0) {
+        const bool dense = (fp16_vec & 1) && !ids && ne11 == 1 && ggml_cuda_volta_q4_cached(src0);
+        const bool expert = (fp16_vec & 2) && fusion_local.expert_layout && ne1 == 8 && fusion_local.expert_offset < 0 &&
+                ((ne00 == 704 && ne11 == 8 && !fusion) ||
+                 (ne00 == 2816 && ne11 == 1 && (fusion ? ne01 == 704 : ne01 == 1408)));
+        if ((dense || expert) && (!fusion || (fusion->gate && !fusion->shared_up && !fusion->x_bias && !fusion->gate_bias &&
+                fusion->glu_op == GGML_GLU_OP_GEGLU))) {
+            bool upper = false;
+            const void * mate = dense ? ggml_cuda_volta_q4_pair(src0, upper) : nullptr;
+            if (!fusion || expert || (upper && mate == fusion->gate->data)) {
+                ggml_cuda_pool_alloc<half> tmp(ctx.pool(), ne10*ne11);
+                ggml_cuda_volta_q4_vec(fusion ? fusion->gate->data : src0->data, static_cast<const float *>(src1->data),
+                    tmp.get(), dst_d, ne01, ne00, ids_d, dense && fusion ? src0->data : mate, upper && !fusion, fusion != nullptr, stream);
+                CUDA_CHECK(cudaGetLastError());
+                return;
+            }
+        }
+    }
+#endif
+
     const int64_t ne10_padded = GGML_PAD(ne10, MATRIX_ROW_PADDING);
     const size_t q8_size = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
     char * src1_q8_1_data = nullptr;
@@ -1877,6 +2072,31 @@ void ggml_cuda_mul_mat_vec_q(
     const int64_t ids_stride = ids ? ids->nb[1] / ggml_type_size(ids->type) : 0;
 
 #ifdef GGML_CUDA_VOLTA_FP4
+    if (fusion_local.expert_layout && ne12 == 1 && ne13 == 1 && ne1 == 8 && fusion_local.expert_offset < 0 &&
+            ggml_is_contiguous(dst) && ((ne00 == 704 && ne11 == 8 && !fusion) ||
+            (ne00 == 2816 && ne11 == 1 && ((!fusion && ne01 == 1408) ||
+            (fusion && fusion->gate && !fusion->shared_up && !fusion->x_bias && !fusion->gate_bias &&
+             fusion->glu_op == GGML_GLU_OP_GEGLU && ne01 == 704))))) {
+        const auto * w = static_cast<const q4_expert_group *>(fusion ? fusion->gate->data : src0->data);
+        auto fn = fusion ? tiled_expert_gemv<true,true> : ne00 == 704 ? tiled_expert_gemv<false,false> : tiled_expert_gemv<true,false>;
+        fn<<<dim3(ne01/8,8),128,0,stream>>>(w,reinterpret_cast<const block_q8_1 *>(src1_q8_1_data),ids_d,dst_d,s11);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+    if (!ids && src0->type == GGML_TYPE_Q4_0 && ne11 == 1 && ne12 == 1 && ne13 == 1 && ggml_cuda_volta_q4_cached(src0)) {
+        bool upper;
+        const auto * mate = static_cast<const uint4 *>(ggml_cuda_volta_q4_pair(src0,upper));
+        if (fusion) {
+            GGML_ASSERT(upper && fusion->gate && mate == fusion->gate->data && fusion->glu_op == GGML_GLU_OP_GEGLU);
+            packed_q4_gemv<true><<<ne01/4,128,0,stream>>>(mate, reinterpret_cast<const block_q8_1 *>(src1_q8_1_data),
+                    dst_d, ne01, ne00/32, static_cast<const uint4 *>(src0->data), false);
+        } else {
+            packed_q4_gemv<false><<<(ne01+7)/8,128,0,stream>>>(static_cast<const uint4 *>(src0->data),
+                    reinterpret_cast<const block_q8_1 *>(src1_q8_1_data), dst_d, ne01, ne00/32, mate, upper);
+        }
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     if (!ids && src0->type == GGML_TYPE_NVFP4 && ne11 == 1 && ne12 == 1 && ne13 == 1) {
         const bool warp = ne01 % 128 == 0;
         const bool x = ggml_cuda_volta_fp4_cached(src0, warp);
@@ -1952,7 +2172,7 @@ void ggml_cuda_mul_mat_vec_q4_0_moe_reduce(
         src0->data, src1_q8_1.get(), (const int32_t *) ids->data,
         (const float *) expert_scale->data, (const float *) expert_weights->data, dst_d,
         (uint32_t) src0->ne[0], (uint32_t) src0->ne[1], stride_row_x, stride_channel_x, stride_channel_y,
-        (uint32_t) (ids->nb[1]/sizeof(int32_t)), expert_offset, (int) src0->ne[2]);
+        (uint32_t) (ids->nb[1]/sizeof(int32_t)), expert_offset, (int) src0->ne[2], ggml_cuda_volta_expert_layout(src0));
 
     if (use_dst_tmp) {
         CUDA_CHECK(cudaMemcpyAsync(dst->data, dst_d, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, stream));

@@ -514,7 +514,7 @@ struct common_params {
     int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
     int32_t n_batch               =  2048; // logical batch size for prompt processing (must be >=32 to use BLAS)
     int32_t n_ubatch              =   512; // physical batch size for prompt processing (must be >=32 to use BLAS)
-    int32_t n_prefill_chunk_size   =     0;
+    int32_t n_prefill_chunk_size   =    -1; // auto, 512 during paged decode
     int32_t n_keep                =     0; // number of tokens to keep from initial prompt
     int32_t n_chunks              =    -1; // max number of chunks to process (-1 = unlimited)
     int32_t n_parallel            =     1; // number of parallel sequences to decode
@@ -1152,6 +1152,7 @@ enum common_decision_type {
     COMMON_DECISION_TYPE_LFM3_D1_OMNI,  // same as lfm3-d1
     COMMON_DECISION_TYPE_CLEF_OMNI,     // same as clef, with audio input and no video input
     COMMON_DECISION_TYPE_NEMOTRON_DECISION, // option logits at the final mask of a bidirectional read
+    COMMON_DECISION_TYPE_GEMMA_DECIDE,
     COMMON_DECISION_TYPE_UNKNOWN, // a decision model of a type that is not supported
 };
 

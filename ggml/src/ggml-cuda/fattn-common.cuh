@@ -10,6 +10,29 @@
 
 #include <cstdint>
 
+// Each slice stores the first lane, valid length, SWA rotation and physical bases of 16-token runs.
+static __device__ __forceinline__ int fattn_block_row(const int * table, int col) {
+    const int index = col + table[2];
+    const int pos = table[0] + (index >= table[1] ? index - table[1] : index);
+    return col < table[1] ? table[3 + (pos >> 4)] + (pos & 15) : 0;
+}
+
+template<bool fp8>
+static __device__ __forceinline__ uint4 fattn_load_8(const char * data, int64_t offset_h2) {
+#if defined(GGML_CUDA_VOLTA_FP8) && __CUDA_ARCH__ == 700
+    if constexpr (fp8) {
+        const uint2 bits = __ldg((const uint2 *)(data + offset_h2*2));
+        half2 frag[4];
+        volta_unpack_e4m3x4(bits.x, frag[0], frag[1]);
+        volta_unpack_e4m3x4(bits.y, frag[2], frag[3]);
+        uint4 value;
+        memcpy(&value, frag, sizeof(value));
+        return value;
+    }
+#endif
+    return __ldg((const uint4 *)(data + offset_h2*4));
+}
+
 #define FATTN_KQ_STRIDE       256
 #define HALF_MAX_HALF         __float2half(65504.0f/2) // Use neg. of this instead of -INFINITY to initialize KQ max vals to avoid NaN upon subtraction.
 #define SOFTMAX_FTZ_THRESHOLD -20.0f                   // Softmax exp. of values smaller than this are flushed to zero to avoid NaNs.
@@ -1279,7 +1302,7 @@ void launch_fattn(
     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const int nwarps, const size_t nbytes_shared,
     const int nbatch_fa, const bool need_f16_K, const bool need_f16_V, const bool stream_k, const bool use_sparse,
     const int warp_size = WARP_SIZE, const int max_parallel_blocks = 0, const bool async_kv_preload = false,
-    const bool scan_rows = true
+    const bool scan_rows = true, const ggml_tensor * block_table = nullptr
 ) {
     constexpr int ncols = ncols1 * ncols2;
 
@@ -1594,11 +1617,12 @@ void launch_fattn(
         mask ? ((const char *) mask->data) : nullptr,
         sinks ? ((const char *) sinks->data) : nullptr,
         KV_max.ptr,
-        kv_rows && !f16_extra.compact ? (const int *) kv_rows->data : nullptr,
+        block_table ? (const int *) block_table->data : kv_rows && !f16_extra.compact ? (const int *) kv_rows->data : nullptr,
         !stream_k && parallel_blocks > 1 ? dst_tmp.ptr : (float *) KQV->data, dst_tmp_meta.ptr,
         scale, max_bias, m0, m1, n_head_log2, logit_softcap,
         Q->ne[0], ne01,     Q->ne[2], Q->ne[3], Q->nb[1], Q->nb[2], Q->nb[3],
-        K->ne[0], n_kv, K->ne[2], K->ne[3], nb11, nb12, nb13,
+        // The vector kernel shares K/V across slices and uses ne13 for the block table stride.
+        K->ne[0], n_kv, K->ne[2], block_table ? -block_table->ne[0] : K->ne[3], nb11, nb12, nb13,
         nb21, nb22, nb23,
         mask ? mask->ne[1] : 0, mask ? mask->ne[2] : 0, mask ? mask->ne[3] : 0,
         mask ? (mask->type == GGML_TYPE_I32 ? -int32_t(mask->nb[1]) : int32_t(mask->nb[1])) : 0, mask ? mask->nb[2] : 0, mask ? mask->nb[3] : 0

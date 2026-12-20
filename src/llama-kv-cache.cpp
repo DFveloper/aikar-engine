@@ -16,6 +16,15 @@
 #include <type_traits>
 #include <unordered_map>
 
+ggml_backend_buffer_type_t llama_kv_cache::buffer_type(ggml_backend_dev_t dev, bool lazy) {
+    if (lazy && getenv("GGML_CUDA_DISABLE_VOLTA_LAZY_KV") == nullptr) {
+        if (auto * buft = ggml_backend_dev_buffer_type_from_proc(dev, "ggml_backend_cuda_managed_buffer_type")) {
+            return buft;
+        }
+    }
+    return ggml_backend_dev_buffer_type(dev);
+}
+
 static bool ggml_is_power_of_2(int n) {
     return (n & (n - 1)) == 0;
 }
@@ -237,19 +246,7 @@ llama_kv_cache::llama_kv_cache(
             if (!supports_packed_cache(type_k) || !supports_packed_cache(type_v)) {
                 dev = ggml_backend_buft_get_device(ggml_backend_cpu_buffer_type());
             }
-            buft = ggml_backend_dev_buffer_type(dev);
-
-            if (lazy && getenv("GGML_CUDA_DISABLE_VOLTA_LAZY_KV") == nullptr) {
-                auto * reg = ggml_backend_dev_backend_reg(dev);
-                using managed_buft_fn = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t);
-                auto * get_managed_buft = reg ? (managed_buft_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_managed_buffer_type") : nullptr;
-                if (get_managed_buft) {
-                    if (auto * managed_buft = get_managed_buft(dev)) {
-                        buft = managed_buft;
-                    }
-                }
-            }
-
+            buft = buffer_type(dev, lazy);
             dev_name = ggml_backend_dev_name(dev);
         }
 
@@ -1895,6 +1892,66 @@ struct args_set_input_attn_mask {
     bool block_uniform;
 };
 
+// For a single sequence, causal attention selects one interval per run of consecutive KV positions.
+static bool fill_causal_mask_runs(const args_set_input_attn_mask & args, ggml_fp16_t * data) {
+    const auto & batch = *args.ubatch;
+    if (args.n_stream != 1 || args.n_tps < 128 || args.block_uniform || args.hparams.use_alibi ||
+            (args.swa_type != LLAMA_SWA_TYPE_NONE && args.swa_type != LLAMA_SWA_TYPE_STANDARD)) {
+        return false;
+    }
+    const auto seq = batch.seq_id[0][0];
+    for (uint32_t i = 0; i < batch.n_tokens; ++i) {
+        if (batch.seq_id[i][0] != seq) {
+            return false;
+        }
+    }
+    const auto & cells = args.v_cells.at(args.seq_to_stream[seq]);
+    struct run { int64_t begin, end, pos; };
+    run runs[16];
+    int count = 0;
+    for (int64_t c = 0; c < args.n_kv; ++c) {
+        const int32_t j = args.rows ? args.rows[c] : int32_t(c);
+        if (j < 0 || cells.is_empty(j) || !cells.seq_has(j, seq)) {
+            continue;
+        }
+        const auto pos = cells.pos_get(j);
+        if (count && runs[count-1].end == c && runs[count-1].pos + c - runs[count-1].begin == pos) {
+            runs[count-1].end++;
+        } else {
+            if (count == 16) {
+                return false;
+            }
+            runs[count++] = {c, c+1, pos};
+        }
+    }
+    const auto drop = llama_cast<ggml_fp16_t>(-INFINITY);
+    for (uint32_t i = 0; i < batch.n_tokens; ++i) {
+        const int64_t pos = batch.pos[i];
+        int64_t cur = 0;
+        for (int r = 0; r < count; ++r) {
+            const auto & span = runs[r];
+            const int64_t limit = span.begin + pos - span.pos + 1;
+            const int64_t start = args.swa_type == LLAMA_SWA_TYPE_NONE ? span.begin : std::max(span.begin, limit - args.n_swa);
+            int64_t end = std::min(span.end, limit);
+            if (start >= end) {
+                continue;
+            }
+            if (batch.is_pos_2d() && end == limit) {
+                const int32_t j = args.rows ? args.rows[end-1] : int32_t(end-1);
+                if (cells.ext_get(j).is_2d_gt(batch.pos[i + 2*batch.n_tokens], batch.pos[i + batch.n_tokens])) {
+                    --end;
+                }
+            }
+            std::fill(data + cur, data + start, drop);
+            std::fill(data + start, data + end, ggml_fp16_t(0));
+            cur = end;
+        }
+        std::fill(data + cur, data + args.n_kv, drop);
+        data += args.n_kv;
+    }
+    return true;
+}
+
 template<typename T, bool causal, bool swa, bool is_2d, bool alibi>
 static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * data) {
   //const auto & hparams = args.hparams;
@@ -2184,7 +2241,10 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const 
             GGML_ASSERT(!hparams.use_alibi && n_kv <= get_size());
             set_input_attn_mask_impl<uint32_t>(args, (uint32_t *) dst->data, causal_attn);
         } else if (dst->type == GGML_TYPE_F16) {
-            set_input_attn_mask_impl<ggml_fp16_t>(args, (ggml_fp16_t *) dst->data, causal_attn);
+            auto * data = static_cast<ggml_fp16_t *>(dst->data);
+            if (!causal_attn || !fill_causal_mask_runs(args, data)) {
+                set_input_attn_mask_impl<ggml_fp16_t>(args, data, causal_attn);
+            }
         } else {
             set_input_attn_mask_impl<float>(args, (float *) dst->data, causal_attn);
         }

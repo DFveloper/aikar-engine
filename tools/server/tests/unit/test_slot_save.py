@@ -37,6 +37,45 @@ def test_ram_prompt_cache_repeated_cross_slot_restore():
         assert response.body["content"] == first.body["content"]
 
 
+@pytest.mark.parametrize("kv_type", ["f16", "f8_e4m3"])
+def test_paged_decode_with_chunked_prompt(kv_type):
+    model = os.environ.get("PAGED_TEST_MODEL")
+    if not model:
+        pytest.skip("PAGED_TEST_MODEL must name a compatible Gemma4 model")
+    server.model_file = model
+    server.model_hf_repo = None
+    server.n_gpu_layer = int(os.environ.get("N_GPU_LAYERS", "0"))
+    server.cache_ram = 0
+    server.kv_paged = True
+    server.cache_prompt = True
+    server.cache_prefix_gpu = True
+    server.n_ctx = 8192
+    server.n_slots = 4
+    server.n_batch = server.n_ubatch = 768
+    server.ctk = server.ctv = kv_type
+    server.fa = "on"
+    server.start()
+    lengths = [32, 1120, 48]
+    prompts = [[1000 + slot] * length for slot, length in enumerate(lengths)]
+    letters = "123"
+    tasks = [(server.make_request, ("POST", "/completion", {
+        "id_slot": slot, "prompt": prompt, "n_predict": 12, "cache_prompt": True,
+        "backend_sampling": False, "grammar": f'root ::= "{letters[slot] * 128}"',
+    })) for slot, prompt in enumerate(prompts)]
+    for length, letter, response in zip(lengths, letters, parallel_function_calls(tasks)):
+        assert response.status_code == 200
+        assert set(response.body["content"]) == {letter}
+        assert response.body["timings"]["prompt_n"] == length
+        assert response.body["timings"]["predicted_n"] == 12
+
+    # The unused fourth slot must still accept a real request after padded decode.
+    response = server.make_request("POST", "/completion", data={
+        "id_slot": 3, "prompt": [2000] * 32, "n_predict": 1, "cache_prompt": True,
+    })
+    assert response.status_code == 200
+    assert response.body["timings"]["prompt_n"] == 32
+
+
 def test_resident_prefix_repeated_cross_slot_restore():
     model = os.environ.get("PAGED_TEST_MODEL")
     if not model:
@@ -59,6 +98,15 @@ def test_resident_prefix_repeated_cross_slot_restore():
     prompt = "Inventory records preserve dates, quantities, and source locations. " * 400
     base_tokens = server.make_request("POST", "/tokenize", data={"content": prompt, "add_special": True}).body["tokens"][:2048]
     assert len(base_tokens) == 2048
+    seed = server.make_request("POST", "/completion", data={
+        "prompt": base_tokens[:96], "id_slot": 0, "n_predict": 1,
+    })
+    assert seed.status_code == 200
+    branch = server.make_request("POST", "/completion", data={
+        "prompt": base_tokens[:64] + [1000 if base_tokens[64] != 1000 else 1001, 1002], "id_slot": 1, "n_predict": 1,
+    })
+    assert branch.status_code == 200
+    assert branch.body["timings"]["prompt_n"] == 2
     initial = server.make_request("POST", "/completion", data={
         "prompt": base_tokens[:-1], "id_slot": 0, "n_predict": 1,
     })

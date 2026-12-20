@@ -3096,6 +3096,19 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
             }
         }
 
+        // Some Lumen GGUFs list <unusedN> as normal tokens without a suppression list.
+        std::string arch;
+        ml.get_key(LLM_KV_GENERAL_ARCHITECTURE, arch, false);
+        if (arch == "lumen4moe") {
+            for (llama_token id = 0; id < (int) id_to_token.size(); ++id) {
+                const auto & text = id_to_token[id].text;
+                if (text.size() > 8 && text.compare(0, 7, "<unused") == 0 && text.back() == '>' &&
+                        text.find_first_not_of("0123456789", 7) == text.size() - 1) {
+                    suppress_tokens.push_back(id);
+                }
+            }
+        }
+
         // auto-detect special tokens by text
         // TODO: convert scripts should provide these tokens through the KV metadata LLM_KV_TOKENIZER_...
         //       for now, we apply this workaround to find the tokens based on their text

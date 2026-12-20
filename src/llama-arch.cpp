@@ -1491,7 +1491,7 @@ const char * llm_arch_name(llm_arch arch) {
 }
 
 llm_arch llm_arch_from_string(const std::string & name) {
-    if (name == "looped_gemma4") {
+    if (name == "looped_gemma4" || name == "lumen4moe") {
         return LLM_ARCH_GEMMA4;
     }
     for (const auto & kv : LLM_ARCH_NAMES) { // NOLINT

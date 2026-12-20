@@ -11,6 +11,7 @@
 #include "llama-batch.h"
 #include "llama-io.h"
 #include "llama-memory.h"
+#include "llama-kv-cache-paged.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
@@ -963,7 +964,10 @@ void llama_context::sched_reserve() {
     int n_inputs_tg        = -1;
     int n_input_tensors_tg = -1;
 
-    const uint32_t n_outputs_pp = std::min(n_tokens, cparams.n_outputs_max);
+    // Decision requests use all embeddings. Chat normally needs only the last logit row.
+    const bool last_only = model.decision_head && model.hparams.recurrent_loop && !cparams.embeddings &&
+            n_seqs == 1 && cparams.n_outputs_max_per_seq == 1 && !model.no_alloc();
+    const uint32_t n_outputs_pp = last_only ? 1 : std::min(n_tokens, cparams.n_outputs_max);
 
     // reserve pp (prompt processing) graph first so that buffers are only allocated once
     {
@@ -1542,6 +1546,22 @@ void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void
     }
 }
 
+bool llama_context::set_loop_passes(uint32_t passes) {
+    if (passes > 4 || (passes && !model.hparams.recurrent_loop)) {
+        return false;
+    }
+    const auto effective = passes == model.hparams.recurrent_passes ? 0u : passes;
+    if (cparams.loop_passes != effective) {
+        cparams.loop_passes = effective;
+        sched_need_reserve = true;
+    }
+    return true;
+}
+
+bool llama_set_loop_passes(llama_context * ctx, uint32_t passes) {
+    return ctx->set_loop_passes(passes);
+}
+
 void llama_context::set_embeddings(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 
@@ -2004,7 +2024,19 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         res->reset();
         // one CUDA graph per ubatch shape: the token count, and whether every token is an output (all for a speculative
         // verify, one for a prompt); ubatches with the same token count and a partial output count share a key
-        res->set_graph_key(2*ubatch.n_tokens + (n_outputs == ubatch.n_tokens ? 1 : 0));
+        bool decode_bucket = false;
+        uint32_t graph_key = 2*ubatch.n_tokens + (n_outputs == ubatch.n_tokens ? 1 : 0);
+        if (cparams.kv_paged && mctx && n_outputs == ubatch.n_tokens && ubatch.n_tokens <= 64 &&
+                !model.devices.empty() && ggml_backend_dev_has_backend(model.devices.front().dev, "CUDA")) {
+            const auto * paged = static_cast<const llama_kv_cache_paged_context *>(mctx);
+            if (!paged->plans.empty() && paged->kv->flash) {
+                const auto & plan = paged->plans.at(paged->index);
+                decode_bucket = plan.slices == ubatch.n_tokens && !plan.block_table[0].empty() && !plan.block_table[1].empty();
+                // Keep longer contexts from replacing the short decode bucket.
+                if (decode_bucket && plan.rows[0].size() > 256*plan.slices) { graph_key += 2048; }
+            }
+        }
+        res->set_graph_key(graph_key);
 
         ggml_backend_sched_reset(sched.get());
         ggml_backend_sched_set_eval_callback(sched.get(), cparams.cb_eval, cparams.cb_eval_user_data);
@@ -2028,7 +2060,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             res->add_top_k(top_k_output.k, top_k_output.temperature);
         }
 
-        if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
+        const auto allocate = decode_bucket ? ggml_backend_sched_alloc_graph_exact : ggml_backend_sched_alloc_graph;
+        if (!allocate(sched.get(), gf)) {
             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             ret = GGML_STATUS_ALLOC_FAILED;
             return nullptr;
@@ -3251,7 +3284,7 @@ uint32_t llama_context::graph_max_nodes() const {
         }
     }
     res = std::max(res, std::max<uint32_t>(1024u, model.graph_nodes_per_tensor()*model.n_tensors()));
-    res *= model.hparams.recurrent_passes;
+    res *= model.hparams.recurrent_loop ? 4 : 1;
     if (cparams.moe_cache_size > 0) {
         res += 32u*model.hparams.n_layer_all;
     }

@@ -1769,7 +1769,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ));
     add_opt(common_arg(
         {"--prefill-chunk-size"}, "N",
-        string_format("maximum added text prefill tokens per batch while generating (default: %d, 0 = disabled); image chunks remain atomic", params.n_prefill_chunk_size),
+        "maximum text prefill tokens added to a decode batch (default: 512 with paged KV, otherwise disabled, 0 disables chunking). Image chunks remain atomic",
         [](common_params & params, int value) {
             if (value < 0) { throw std::invalid_argument("prefill chunk size must be non-negative"); }
             params.n_prefill_chunk_size = value;

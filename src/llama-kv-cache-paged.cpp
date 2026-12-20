@@ -1,6 +1,7 @@
 // Page pool and layout adapted from llama.cpp PR #22569 (matiaslin).
 #include "llama-kv-cache-paged.h"
 #include "llama-model.h"
+#include "llama-kv-cache.h"
 #include "llama-cparams.h"
 #include "llama-io.h"
 #include "llama-impl.h"
@@ -11,6 +12,9 @@
 #include <algorithm>
 #include <atomic>
 #include <climits>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +50,47 @@ static ggml_tensor * paged_prope_norm(const llama_layer & layer, int64_t dim) {
     return norm;
 }
 
+struct llama_kv_cache_paged::decode_worker {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::packaged_task<batch_plan()> pending;
+    bool stop = false;
+    std::thread thread;
+
+    decode_worker() : thread([this] {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            wake.wait(lock, [this] { return stop || pending.valid(); });
+            if (stop) { return; }
+            auto task = std::move(pending);
+            lock.unlock();
+            task();
+            lock.lock();
+        }
+    }) {}
+
+    ~decode_worker() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stop = true;
+        }
+        wake.notify_one();
+        thread.join();
+    }
+
+    std::future<batch_plan> submit(std::packaged_task<batch_plan()> task) {
+        auto result = task.get_future();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending = std::move(task);
+        }
+        wake.notify_one();
+        return result;
+    }
+};
+
+llama_kv_cache_paged::~llama_kv_cache_paged() = default;
+
 llama_kv_cache_paged::llama_kv_cache_paged(
         const llama_model & model, const llama_memory_params & params, const llama_cparams & cp) :
         block_size(cp.kv_paged_block_size), max_blocks((uint64_t(cp.n_ctx_seq) + block_size - 1)/block_size),
@@ -60,28 +105,44 @@ llama_kv_cache_paged::llama_kv_cache_paged(
     if (!base_pages || uint64_t(base_pages)*block_size > INT_MAX) {
         throw std::runtime_error("paged KV physical token budget exceeds signed indexing range");
     }
+    swa_ring_size = GGML_PAD(std::min<uint64_t>(cp.n_ctx, uint64_t(window)*n_seq_max + cp.n_ubatch), 256);
     const uint64_t swa_tokens = std::min<uint64_t>(cp.n_ctx, uint64_t(window)*n_seq_max + cp.n_ubatch + 2*uint64_t(block_size)*n_seq_max);
     const uint32_t swa_pages = swa_full || !window ? base_pages : std::min<uint64_t>(base_pages, (swa_tokens + block_size - 1)/block_size);
+    const char * prope_env = std::getenv("LLAMA_PAGED_KV_PROPE");
+    const bool use_prope = prope_env && std::strcmp(prope_env, "1") == 0;
+    const auto flash_type = [](ggml_type t) { return t == GGML_TYPE_F16 || t == GGML_TYPE_F8_E4M3; };
+    flash = cp.flash_attn && !use_prope && flash_type(params.type_k) && flash_type(params.type_k_swa);
     for (int dom = 0; dom < 2; ++dom) {
         current[dom].capacity = dom ? swa_pages : base_pages;
         current[dom].pool.init(current[dom].capacity, 0, 0.0f);
         retained_owners[dom].assign(current[dom].capacity, 0);
         current[dom].seqs.resize(n_seq_max);
+        if (flash) { continue; }
         table_cache[dom].assign(size_t(2)*table_blocks()*n_seq_max, 0);
         for (size_t i = 0; i < table_cache[dom].size(); i += 2) { table_cache[dom][i] = -1; }
     }
     std::set<ggml_backend_dev_t> accelerators;
-    const char * prope_env = std::getenv("LLAMA_PAGED_KV_PROPE");
-    const bool use_prope = prope_env && std::strcmp(prope_env, "1") == 0;
+    if (flash && uint64_t(base_pages)*block_size > INT_MAX/2) {
+        throw std::runtime_error("paged flash attention row index overflow");
+    }
+    if (!flash && model.hparams.recurrent_loop) {
+        throw std::runtime_error("paged Loop replay requires flash attention and F16 or F8_E4M3 KV");
+    }
     uint32_t prope_layers = 0;
     for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) {
-        if (!model.hparams.has_kv(il)) { throw std::runtime_error("paged KV does not support shared KV layers"); }
+        if (!model.hparams.has_kv(il)) {
+            const int32_t source = model.hparams.kv_source(il);
+            if (!flash || source < 0 || uint32_t(source) >= il) { throw std::runtime_error("unsupported paged KV source layer"); }
+            layer_index.push_back(layer_index.at(source));
+            continue;
+        }
+        layer_index.push_back(layers.size());
         const bool swa = model.hparams.is_swa(il);
         const ggml_type type_k = swa ? params.type_k_swa : params.type_k;
         const ggml_type type_v = swa ? params.type_v_swa : params.type_v;
-        if (type_k != type_v || (type_k != GGML_TYPE_F16 && type_k != GGML_TYPE_Q8_KV &&
+        if (type_k != type_v || (type_k != GGML_TYPE_F16 && !(flash && type_k == GGML_TYPE_F8_E4M3) && type_k != GGML_TYPE_Q8_KV &&
                 type_k != GGML_TYPE_Q4_0 && type_k != GGML_TYPE_IQ4_NL)) {
-            throw std::runtime_error("paged KV requires matching F16, Q8_KV, Q4_0 or IQ4_NL K/V in each cache domain");
+            throw std::runtime_error("paged KV requires matching F16, F8_E4M3 (flash), Q8_KV, Q4_0 or IQ4_NL K/V in each cache domain");
         }
         const int64_t dim = model.hparams.n_embd_head_k(il), hk = model.hparams.n_head_kv(il);
         if (dim != model.hparams.n_embd_head_v(il) || dim%64 || dim > 1024 || !hk) {
@@ -93,30 +154,39 @@ llama_kv_cache_paged::llama_kv_cache_paged(
         }
         auto * dev = cp.offload_kqv ? weight_dev : nullptr;
         ggml_tensor * prope_norm = nullptr;
-        auto * buft = dev ? ggml_backend_dev_buffer_type(dev) : ggml_backend_cpu_buffer_type();
+        const bool lazy = flash && cp.n_ctx >= 65536 && (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_F8_E4M3);
+        auto * buft = dev ? llama_kv_cache::buffer_type(dev, lazy) : ggml_backend_cpu_buffer_type();
         if (dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
             accelerators.insert(dev);
-            const char * name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev));
-            if (strcmp(name, "CUDA") && strcmp(name, "Vulkan")) { throw std::runtime_error("paged KV supports CPU, CUDA and Vulkan only"); }
-            if (!strcmp(name, "Vulkan") && type_k != GGML_TYPE_F16 && type_k != GGML_TYPE_Q8_KV) {
-                throw std::runtime_error("Vulkan paged KV supports F16 and Q8_KV only");
+            auto * reg = ggml_backend_dev_backend_reg(dev);
+            const bool expert_cuda = flash && model.split_mode() == LLAMA_SPLIT_MODE_EXPERT && ggml_backend_dev_has_backend(dev, "CUDA");
+            const char * name = reg ? ggml_backend_reg_name(reg) : expert_cuda ? "CUDA" : "";
+            if (strcmp(name, "CUDA") && strcmp(name, "Vulkan") && !(flash && !strcmp(name, "Metal"))) { throw std::runtime_error("unsupported paged KV backend"); }
+            if (!strcmp(name, "Vulkan") && !flash && type_k != GGML_TYPE_F16 && type_k != GGML_TYPE_Q8_KV) {
+                throw std::runtime_error("Vulkan paged KV supports F16, F8_E4M3 (flash) and Q8_KV only");
             }
             if (use_prope && !swa && type_k == GGML_TYPE_F16 && !strcmp(name, "CUDA") &&
                     model.hparams.rope_type == LLAMA_ROPE_TYPE_NEOX && model.hparams.n_rot(il) == dim) {
                 prope_norm = paged_prope_norm(model.layers[il], dim);
             }
         }
-        if (accelerators.size() > 1) { throw std::runtime_error("paged KV supports CPU plus one GPU device"); }
+        // Flash attention uses layer-local KV pools and scheduler-managed graph inputs.
+        if (accelerators.size() > 1 && (!flash || !cp.offload_kqv || model.split_mode() != LLAMA_SPLIT_MODE_LAYER ||
+                !std::all_of(accelerators.begin(), accelerators.end(), [](ggml_backend_dev_t device) {
+                    return strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "CUDA") == 0;
+                }))) {
+            throw std::runtime_error("multi-GPU paged KV requires CUDA layer split and offloaded flash attention");
+        }
         ggml_init_params ip = {ggml_tensor_overhead(), nullptr, true};
         ggml_context_ptr ctx(ggml_init(ip));
         if (!ctx) { throw std::runtime_error("failed to create paged KV context"); }
-        ggml_tensor * cache = ggml_new_tensor_4d(ctx.get(), type_k, prope_norm ? GGML_PAGED_PROPE_STRIDE : dim,
-                block_size, prope_norm ? hk : 2*hk, current[swa].capacity);
+        ggml_tensor * cache = ggml_new_tensor_4d(ctx.get(), type_k, flash ? dim*hk : prope_norm ? int64_t(GGML_PAGED_PROPE_STRIDE) : dim,
+                block_size, flash ? 2 : prope_norm ? hk : 2*hk, current[swa].capacity);
         ggml_format_name(cache, "paged_kv_l%u", il);
         ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft));
         if (!buf) { throw std::runtime_error("failed to allocate paged KV pool"); }
         ggml_backend_buffer_clear(buf.get(), 0);
-        layers.push_back({swa, cache, dev, nullptr, prope_norm});
+        layers.push_back({swa, cache, dev, nullptr, prope_norm, dim});
         prope_layers += prope_norm != nullptr;
         contexts.push_back(std::move(ctx)); buffers.push_back(std::move(buf));
     }
@@ -124,6 +194,7 @@ llama_kv_cache_paged::llama_kv_cache_paged(
         LLAMA_LOG_INFO("%s: using 1.6 bpw p-RoPE correction on %u global CUDA layers\n", __func__, prope_layers);
     }
     LLAMA_LOG_INFO("%s: paged KV block_size=%u, full pages=%u, SWA pages=%u\n", __func__, block_size, base_pages, swa_pages);
+    if (flash) { return; }
     auto * table_buft = ggml_backend_cpu_buffer_type();
     ggml_backend_buffer_type_t host_buft = ggml_backend_cpu_buffer_type();
     for (const auto & l : layers) {
@@ -151,7 +222,7 @@ llama_kv_cache_paged::llama_kv_cache_paged(
     }
 }
 
-bool llama_kv_cache_paged::prepare(batch_plan & plan, state & candidate, bool force_full) const {
+bool llama_kv_cache_paged::prepare(batch_plan & plan, state & candidate, bool force_full, bool predict) const {
     const auto & ub = plan.ubatch;
     std::set<llama_seq_id> active;
     for (uint32_t t = 0; t < ub.n_tokens; ++t) {
@@ -199,7 +270,7 @@ bool llama_kv_cache_paged::prepare(batch_plan & plan, state & candidate, bool fo
                 }
                 ids = value.pool.checkout_gpu_blocks(1);
             }
-            if (ids.empty()) { retry_pages[dom] = current[dom].pool.n_free_gpu_blocks() + 1; }
+            if (!predict && ids.empty()) { retry_pages[dom] = current[dom].pool.n_free_gpu_blocks() + 1; }
             return ids;
         };
         for (uint32_t t = 0; t < ub.n_tokens; ++t) {
@@ -230,7 +301,7 @@ bool llama_kv_cache_paged::prepare(batch_plan & plan, state & candidate, bool fo
             }
         }
     }
-    for (uint32_t dom = 0; dom < 2; ++dom) {
+    for (uint32_t dom = 0; !flash && dom < 2; ++dom) {
         auto & dirty = plan.table_pages[dom];
         const auto less = [](const table_page & a, const table_page & b) {
             return a.seq < b.seq || (a.seq == b.seq && a.logical < b.logical);
@@ -259,6 +330,89 @@ bool llama_kv_cache_paged::prepare(batch_plan & plan, state & candidate, bool fo
             }
         }
     }
+    if (flash) {
+        plan.slices = llama_kv_cache::get_n_kv_slices(ub);
+        const uint32_t nt = ub.n_tokens/plan.slices;
+        for (int dom = 0; dom < 2; ++dom) {
+            auto & writes = plan.writes[dom];
+            for (uint32_t t = 0; t < ub.n_tokens; ++t) {
+                for (int s = 0; s < ub.n_seq_id[t]; ++s) {
+                    const int slot = plan.slots[dom][size_t(t)*n_seq_max + ub.seq_id[t][s]];
+                    if (slot < 0) { continue; }
+                    writes.push_back(slot + slot/block_size*block_size);
+                    if (!dom) { plan.write_tokens.push_back(t); }
+                }
+            }
+            struct cell { int32_t row; llama_seq_id seq; llama_pos pos; };
+            std::vector<std::vector<cell>> cells(plan.slices);
+            size_t width = 0;
+            for (uint32_t s = 0; s < plan.slices; ++s) {
+                const auto * pos = ub.pos + s*nt;
+                const int64_t start = dom && window ? std::max<int64_t>(0, int64_t(*std::min_element(pos, pos + nt)) - window + 1) : 0;
+                for (const auto seq : active) {
+                    if (plan.slices > 1 && seq != ub.seq_id[s*nt][0]) { continue; }
+                    const auto & pages = candidate[dom].seqs[seq];
+                    for (auto it = pages.lower_bound(start/block_size); it != pages.end(); ++it) {
+                        for (uint32_t j = 0; j < block_size; ++j) {
+                            const llama_pos p = it->first*block_size + j;
+                            if (p < start || !it->second.mask.test(j)) { continue; }
+                            cells[s].push_back({int32_t(it->second.id*2*block_size + j), seq, p});
+                        }
+                    }
+                }
+                width = std::max(width, cells[s].size());
+            }
+            width = GGML_PAD(width, 256);
+            plan.rows[dom].assign(width*plan.slices, -1);
+            // The table stores the first lane, valid length, SWA rotation and bases of 16-token runs.
+            const size_t stride = width/16 + 4;
+            auto & table = plan.block_table[dom];
+            table.resize(stride*plan.slices);
+            plan.spans[dom].resize(plan.slices);
+            for (uint32_t s = 0; s < plan.slices; ++s) {
+                auto & slice = cells[s];
+                if (slice.empty()) { continue; }
+                // Match Unified KV reduction order when its sliding window wraps.
+                size_t rotation = 0;
+                if (dom && window && !swa_full) {
+                    const llama_pos boundary = slice.back().pos/swa_ring_size*swa_ring_size;
+                    if (slice.front().seq == slice.back().seq && slice.front().pos < boundary) {
+                        rotation = std::lower_bound(slice.begin(), slice.end(), boundary, [](const cell & c, llama_pos p) {
+                            return c.pos < p;
+                        }) - slice.begin();
+                    }
+                }
+                if (!table.empty()) {
+                    const int skip = slice.front().row%16;
+                    table[s*stride] = skip;
+                    table[s*stride + 1] = slice.size();
+                    table[s*stride + 2] = rotation;
+                    for (size_t i = 0; i < slice.size(); ++i) {
+                        const int lane = (i + skip)%16;
+                        auto & base = table[s*stride + 3 + (i + skip)/16];
+                        if (!i || !lane) { base = slice[i].row - lane; }
+                        if (base + lane != slice[i].row) {
+                            table.clear();
+                            break;
+                        }
+                    }
+                }
+                std::rotate(slice.begin(), slice.begin() + rotation, slice.end());
+                auto & spans = plan.spans[dom][s];
+                for (size_t i = 0; i < slice.size(); ++i) {
+                    const auto & cell = slice[i];
+                    if (spans.empty() || spans.back().seq != cell.seq || spans.back().end != cell.pos) {
+                        spans.push_back({cell.seq, cell.pos, cell.pos, i});
+                    }
+                    ++spans.back().end;
+                    plan.rows[dom][s*width + i] = cell.row;
+                }
+            }
+        }
+        if (predict) { plan.after = std::move(candidate); }
+        else { plan.after = candidate; }
+        return true;
+    }
     plan.queries.resize(2*ub.n_tokens);
     for (uint32_t t = 0; t < ub.n_tokens; ++t) {
         plan.queries[2*t] = ub.pos[t]; plan.queries[2*t + 1] = ub.seq_id[t][0];
@@ -267,12 +421,76 @@ bool llama_kv_cache_paged::prepare(batch_plan & plan, state & candidate, bool fo
     return true;
 }
 
+bool llama_kv_cache_paged_context::next() {
+    if (plans.size() == 1 && index == 0) { kv->predict_next(plans.front()); }
+    return ++index < plans.size();
+}
+
+void llama_kv_cache_paged::batch_plan::fill_mask(int dom, llama_pos window, bool causal, ggml_fp16_t * data) const {
+    const size_t width = rows[dom].size()/slices;
+    const uint32_t per_slice = ubatch.n_tokens/slices;
+    std::fill_n(data, width*ubatch.n_tokens, ggml_fp32_to_fp16(-INFINITY));
+    for (uint32_t t = 0; t < ubatch.n_tokens; ++t) {
+        for (const auto & range : spans[dom][t/per_slice]) {
+            if (range.seq != ubatch.seq_id[t][0]) { continue; }
+            const auto begin = window ? std::max(range.begin, ubatch.pos[t] - window + 1) : range.begin;
+            const auto end = causal ? std::min(range.end, ubatch.pos[t] + 1) : range.end;
+            if (begin < end) {
+                std::fill_n(data + t*width + range.column + (begin - range.begin), end - begin, 0);
+            }
+        }
+    }
+}
+
+void llama_kv_cache_paged::predict_next(batch_plan & plan) {
+    const auto & ub = plan.ubatch;
+    if (!flash || !ub.data || !ub.token || ub.n_tokens != plan.slices || ub.n_tokens != ub.n_seqs_unq ||
+            !std::all_of(ub.n_seq_id, ub.n_seq_id + ub.n_tokens, [](int n) { return n == 1; })) { return; }
+
+    // Only positions and sequence IDs are known until sampling finishes. Work on a private page map.
+    if (!worker) { worker.reset(new decode_worker()); }
+    predicted = worker->submit(std::packaged_task<batch_plan()>([this, ub, candidate = std::move(plan.after)]() mutable {
+        batch_plan next;
+        next.ubatch = ub;
+        std::vector<llama_pos> positions(ub.pos, ub.pos + ub.n_tokens);
+        for (auto & pos : positions) { ++pos; }
+        next.ubatch.pos = positions.data();
+        if (!prepare(next, candidate, false, true)) { return batch_plan{}; }
+        if (next.slices == ub.n_tokens) {
+            for (int dom = 0; dom < 2; ++dom) {
+                next.decode_masks[dom].resize(next.rows[dom].size());
+                next.fill_mask(dom, dom ? window : 0, true, next.decode_masks[dom].data());
+            }
+        }
+        next.ubatch = ub;
+        return next;
+    }));
+}
+
 llama_memory_context_ptr llama_kv_cache_paged::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
     GGML_UNUSED(embd_all);
     retry_pages = {};
     balloc.split_reset();
-    state candidate = current;
     std::vector<batch_plan> plans;
+    if (predicted.valid()) {
+        auto next = predicted.get();
+        const auto & prev = next.ubatch;
+        if (prev.n_tokens && prev.n_tokens == balloc.get_n_tokens() && prev.n_tokens <= n_ubatch) {
+            const auto ub = balloc.split_simple(n_ubatch);
+            bool matches = ub.n_tokens == prev.n_tokens && ub.n_seqs_unq == prev.n_seqs_unq;
+            for (uint32_t i = 0; i < ub.n_tokens && matches; ++i) {
+                matches = ub.n_seq_id[i] == 1 && ub.seq_id[i][0] == prev.seq_id[i][0] && ub.pos[i] == prev.pos[i] + 1;
+            }
+            if (matches) {
+                LLAMA_LOG_DEBUG("%s: reused paged decode plan for %u sequences\n", __func__, ub.n_tokens);
+                next.ubatch = ub;
+                plans.push_back(std::move(next));
+                return std::make_unique<llama_kv_cache_paged_context>(this, std::move(plans));
+            }
+            balloc.split_reset();
+        }
+    }
+    state candidate = current;
     while (true) {
         batch_plan plan;
         plan.ubatch = balloc.split_simple(n_ubatch);
@@ -320,6 +538,7 @@ void llama_kv_cache_paged::apply(const batch_plan & plan) {
     if (!plan.copies.empty()) { synchronize(); }
     for (const auto & copy : plan.copies) { copy_page(copy.domain_id, copy.src, copy.dst); }
     current = plan.after;
+    if (flash) { return; }
     for (uint32_t dom = 0; dom < 2; ++dom) {
         if (plan.table_full[dom] || full_upload) {
             rebuild_table_cache(dom);
@@ -379,7 +598,7 @@ void llama_kv_cache_paged::update_table_page(bool swa, uint32_t seq, uint32_t lo
 }
 
 void llama_kv_cache_paged::mark_table_page_dirty(batch_plan & plan, uint32_t dom, uint32_t seq, uint32_t logical) const {
-    plan.table_pages[dom].push_back({seq, logical});
+    if (!flash) { plan.table_pages[dom].push_back({seq, logical}); }
 }
 
 ggml_tensor * llama_kv_cache_paged::table_input(ggml_context * ctx, bool swa) const {
@@ -430,12 +649,17 @@ llama_memory_prefix_id llama_kv_cache_paged::prefix_retain(llama_seq_id src, lla
         const bool used = std::any_of(layers.begin(), layers.end(), [dom](const layer & value) { return value.swa == bool(dom); });
         if (!used) { continue; }
         const llama_pos begin = dom && window && !swa_full ? std::max<int64_t>(0, int64_t(end) - window + 1) : 0;
-        for (llama_pos pos = begin; pos < end; ++pos) {
-            const uint32_t logical = pos/block_size;
-            const auto found = current[dom].seqs[src].find(logical);
-            if (found == current[dom].seqs[src].end() || !found->second.mask.test(pos%block_size)) { return 0; }
-            auto inserted = saved[dom].emplace(logical, page{found->second.id, {}});
-            inserted.first->second.mask.set(pos%block_size);
+        const auto & pages = current[dom].seqs[src];
+        auto it = pages.lower_bound(begin/block_size);
+        for (uint32_t logical = begin/block_size; logical*block_size < uint32_t(end); ++logical, ++it) {
+            if (it == pages.end() || it->first != logical) { return 0; }
+            const uint32_t base = logical*block_size;
+            const uint32_t lo = uint32_t(begin) > base ? begin - base : 0;
+            const uint32_t hi = std::min(block_size, end - base);
+            auto mask = std::bitset<128>().set() >> (128 - hi);
+            mask &= std::bitset<128>().set() << lo;
+            if ((it->second.mask & mask) != mask) { return 0; }
+            saved[dom].emplace_hint(saved[dom].end(), logical, page{it->second.id, mask});
         }
     }
     static std::atomic<uint64_t> next_id{1};
@@ -444,6 +668,7 @@ llama_memory_prefix_id llama_kv_cache_paged::prefix_retain(llama_seq_id src, lla
     if (prefix_metadata_bytes + added_metadata > 16*1024*1024) { return 0; }
     const auto id = next_id.fetch_add(1);
     if (!id) { return 0; }
+    predicted = {};
     auto inserted = prefixes.emplace(id, std::move(saved));
     prefix_metadata_bytes += sizeof(*inserted.first);
     for (uint32_t dom = 0; dom < 2; ++dom) {
@@ -460,13 +685,18 @@ bool llama_kv_cache_paged::prefix_attach(llama_memory_prefix_id id, llama_seq_id
     if (prepared_contexts || dst < 0 || uint32_t(dst) >= n_seq_max) { return false; }
     const auto found = prefixes.find(id);
     if (found == prefixes.end()) { return false; }
-    state candidate = current;
-    remove(candidate, dst, -1, -1);
+    auto replacement = found->second;
+    std::vector<uint32_t> released(1);
     for (uint32_t dom = 0; dom < 2; ++dom) {
-        candidate[dom].seqs[dst] = found->second[dom];
-        for (const auto & entry : found->second[dom]) { candidate[dom].pool.retain_gpu_block(entry.second.id); }
+        auto & pool = current[dom].pool;
+        for (const auto & entry : replacement[dom]) { pool.retain_gpu_block(entry.second.id); }
+        current[dom].seqs[dst].swap(replacement[dom]);
+        for (const auto & entry : replacement[dom]) {
+            released[0] = entry.second.id;
+            pool.release_gpu_blocks(released);
+        }
     }
-    current = std::move(candidate);
+    predicted = {};
     table_cache_valid = false;
     return true;
 }
@@ -485,6 +715,7 @@ void llama_kv_cache_paged::prefix_release(llama_memory_prefix_id id) {
             if (!--retained_owners[dom][entry.second.id]) { --retained_pages[dom]; }
         }
     }
+    predicted = {};
     prefixes.erase(found);
 }
 
@@ -511,12 +742,14 @@ void llama_kv_cache_paged::clear(bool data) {
     for (auto & dom : current) {
         dom.pool.init(dom.capacity, 0, 0.0f); dom.seqs.assign(n_seq_max, {});
     }
+    predicted = {};
     table_cache_valid = false;
     if (data) { for (const auto & buf : buffers) { ggml_backend_buffer_clear(buf.get(), 0); } }
 }
 
 bool llama_kv_cache_paged::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
     if (seq_id >= (llama_seq_id) n_seq_max) { return false; }
+    predicted = {};
     remove(current, seq_id, p0, p1); table_cache_valid = false; return true;
 }
 
@@ -573,6 +806,7 @@ void llama_kv_cache_paged::seq_cp(llama_seq_id src, llama_seq_id dst, llama_pos 
     }
     for (const auto & copy : writes) { ggml_backend_tensor_set(copy.cache, copy.bytes.data(), copy.offset, copy.bytes.size()); }
     current = std::move(candidate);
+    predicted = {};
     table_cache_valid = false;
 }
 
@@ -623,7 +857,7 @@ void llama_kv_cache_paged::set_kv_hadamard_policy(bool k, bool v, bool ks, bool 
             throw std::runtime_error("paged p-RoPE correction does not support Hadamard rotation");
         }
         if (keys[dom]) {
-            const int64_t d = l.cache->ne[0], n = d & -d;
+            const int64_t d = l.head_dim, n = d & -d;
             next_k[dom] = next_k[dom] ? std::min(next_k[dom], n) : n;
         }
         if (values[dom]) { next_v[dom] = 64; }
@@ -676,10 +910,10 @@ void llama_kv_cache_paged::set_input_rot(ggml_tensor * dst) const {
 
 void llama_kv_cache_paged::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
     if (flags || seq_id >= (llama_seq_id) n_seq_max) { throw std::runtime_error("unsupported paged KV state flags or sequence"); }
-    const uint32_t header[3] = {0x504b5634u, block_size, uint32_t(layers.size())};
+    const uint32_t header[3] = {flash ? 0x504b5635u : 0x504b5634u, block_size, uint32_t(layers.size())};
     io.write(header, sizeof(header));
     for (const auto & l : layers) {
-        const uint32_t geometry[6] = {uint32_t(l.cache->type), uint32_t(l.cache->ne[0]), uint32_t(l.cache->ne[2]), uint32_t(l.swa), uint32_t(k_rot_size[l.swa]), uint32_t(v_rot_size[l.swa])};
+        const uint32_t geometry[6] = {uint32_t(l.cache->type), uint32_t(l.head_dim), uint32_t(flash ? l.cache->ne[0]/l.head_dim : l.cache->ne[2]), uint32_t(l.swa), uint32_t(k_rot_size[l.swa]), uint32_t(v_rot_size[l.swa])};
         io.write(geometry, sizeof(geometry));
     }
     const uint32_t count = seq_id < 0 ? n_seq_max : 1;
@@ -716,7 +950,7 @@ void llama_kv_cache_paged::state_read(llama_io_read_i & io, llama_seq_id seq_id,
     if (flags || seq_id >= (llama_seq_id) n_seq_max) { throw std::runtime_error("unsupported paged KV state flags or sequence"); }
     uint32_t header[3]; io.read(header, sizeof(header));
     const bool legacy = header[0] == (block_size > 32 ? 0x504b5633u : 0x504b5632u);
-    if ((!legacy && header[0] != 0x504b5634u) || header[1] != block_size || header[2] != layers.size()) {
+    if ((flash ? header[0] != 0x504b5635u : !legacy && header[0] != 0x504b5634u) || header[1] != block_size || header[2] != layers.size()) {
         throw std::runtime_error("incompatible paged KV state header");
     }
     for (const auto & l : layers) {
@@ -724,8 +958,8 @@ void llama_kv_cache_paged::state_read(llama_io_read_i & io, llama_seq_id seq_id,
         if (legacy && (l.cache->type != GGML_TYPE_F16 && l.cache->type != GGML_TYPE_Q8_KV)) {
             throw std::runtime_error("legacy paged KV state requires F16 or Q8_KV");
         }
-        if (geometry[0] != uint32_t(l.cache->type) || geometry[1] != l.cache->ne[0] ||
-                geometry[2] != l.cache->ne[2] || geometry[3] != uint32_t(l.swa) ||
+        if (geometry[0] != uint32_t(l.cache->type) || geometry[1] != l.head_dim ||
+                geometry[2] != (flash ? l.cache->ne[0]/l.head_dim : l.cache->ne[2]) || geometry[3] != uint32_t(l.swa) ||
                 geometry[4] != k_rot_size[l.swa] || geometry[5] != v_rot_size[l.swa]) {
             throw std::runtime_error("incompatible paged KV state geometry");
         }
@@ -802,5 +1036,6 @@ void llama_kv_cache_paged::state_read(llama_io_read_i & io, llama_seq_id seq_id,
         }
     }
     current = std::move(candidate);
+    predicted = {};
     table_cache_valid = false;
 }

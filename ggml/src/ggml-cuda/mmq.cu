@@ -4,6 +4,30 @@
 #include "mmid.cuh"
 
 #include <cstdint>
+#ifdef GGML_CUDA_VOLTA_FP16
+#include "volta-fp16/kernel.cuh"
+#endif
+
+bool ggml_cuda_volta_q4_grouped();
+int ggml_cuda_volta_q4_exact();
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#include "volta-fp16/exact-q4.cuh"
+#endif
+
+// Each expert has at most one partial tile. Keep short tails out of the wide GEMM.
+static __global__ void split_q4_expert_tiles(ggml_cuda_mm_id_tile_spec * tiles, ggml_cuda_mm_id_tile_spec * tails,
+        ggml_cuda_mm_id_tile_spec * small, int count, int width) {
+    const int i = blockIdx.x*blockDim.x + threadIdx.x;
+    if (i < count) {
+        const auto tile = tiles[i];
+        const int rows = tile.col_high - tile.col_low;
+        if (rows > 0 && rows <= width) {
+            auto * target = small && rows <= 4 ? small : tails;
+            target[tile.expert] = tile;
+            tiles[i].col_high = tile.col_low;
+        }
+    }
+}
 
 static void ggml_cuda_mul_mat_q_switch_type(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream, const ggml_prec prec_src1) {
     switch (args.type_x) {
@@ -197,7 +221,7 @@ static __global__ void restore_expert_rows(
 
 void ggml_cuda_mul_mat_q(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
-        const ggml_cuda_mm_fusion_args_host * fusion) {
+        const ggml_cuda_mm_fusion_args_host * fusion, bool * scale_applied) {
     GGML_ASSERT(        src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16);
     GGML_ASSERT(        dst->type  == GGML_TYPE_F32);
     GGML_ASSERT(!ids || ids->type  == GGML_TYPE_I32); // Optional, used for batched GGML_MUL_MAT_ID.
@@ -386,13 +410,24 @@ void ggml_cuda_mul_mat_q(
     ggml_cuda_pool_alloc<int32_t> ids_src1(ctx.pool(), ne_get_rows);
     ggml_cuda_pool_alloc<int32_t> ids_dst(ctx.pool(), ne_get_rows + J_best-1); // Needs to be padded for unconditional memory access.
 
-    const int ntj = (ne_get_rows + J_best - 1) / J_best + ne02;
+    bool cutlass = false;
+#ifdef GGML_CUDA_VOLTA_FP16
+    cutlass = ggml_cuda_volta_q4_experts_enabled() && cc == GGML_CUDA_CC_VOLTA &&
+        src0->type == GGML_TYPE_Q4_0 && src1->type == GGML_TYPE_F32 &&
+        J_best == 32 && ne12 >= 256 && ne12 <= 8192 && ne02 == 128 && n_expert_used == 8 && !reduce_experts && expert_offset < 0 &&
+        ggml_is_contiguous(src1) && (uintptr_t(src1->data) % 16) == 0 && ggml_is_contiguous(dst) && uintptr_t(dst_d)%alignof(float2) == 0 && s01 == ne00/32 &&
+        ((gate && fusion->glu_op == GGML_GLU_OP_GEGLU && ne11 == 1 && ne00 == 2816 && ne01 == 704 &&
+          s02 == 1408*88 && static_cast<const char *>(gate->data) + 704*nb01 == src0_d) ||
+         (!fusion && ne11 == 8 && ne00 == 704 && ne01 == 2816 && s02 == 2816*22));
+#endif
+    const int tile_width = cutlass ? 64 : J_best;
+    const int ntj = (ne_get_rows + tile_width - 1) / tile_width + ne02;
     ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tile_spec(ctx.pool(), ntj);
 
     // gate/up activations are broadcast across experts (ne11 == 1): quantize each token once and
     // scatter to its slots. ids_src1 then holds the inverse map (token slot -> compact row).
-    const bool dedup_bcast = ne11 == 1 && n_expert_used > 1;
-    if (expert_offset >= 0) {
+    const bool dedup_bcast = !cutlass && ne11 == 1 && n_expert_used > 1;
+    if (cutlass || expert_offset >= 0) {
         CUDA_CHECK(cudaMemsetAsync(ids_src1.get(), dedup_bcast ? 0xff : 0, ne_get_rows * sizeof(int32_t), stream));
         CUDA_CHECK(cudaMemsetAsync(ids_dst.get(), 0, (ne_get_rows + J_best - 1) * sizeof(int32_t), stream));
         CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, ntj * sizeof(ggml_cuda_mm_id_tile_spec), stream));
@@ -404,9 +439,25 @@ void ggml_cuda_mul_mat_q(
         const int sis1 = nb12 / nb11;
 
         ggml_cuda_launch_mm_ids_helper((const int32_t *) ids->data, ids_src1.get(), ids_dst.get(), tile_spec.get(),
-            ne02, ne12, n_expert_used, ne11, J_best, si1, sis1, /*write_inverse =*/ dedup_bcast, dst_d, ne0, s1, s2, stream);
+            ne02, ne12, n_expert_used, ne11, tile_width, si1, sis1, /*write_inverse =*/ dedup_bcast, dst_d, ne0, s1, s2, stream);
         CUDA_CHECK(cudaGetLastError());
     }
+
+#ifdef GGML_CUDA_VOLTA_FP16
+    if (cutlass) {
+        // The iterator reads a full tile. The epilogue only stores routed rows.
+        ggml_cuda_pool_alloc<half> compact(ctx.pool(), (gate ? ne12 : ne_get_rows + 63)*ne00);
+        const ggml_tensor * scale = !gate && scale_applied ? ggml_get_src_scale(dst, 0) : nullptr;
+        const bool fold = scale && scale->type == GGML_TYPE_F32 && ggml_nelements(scale) == ne02 && ggml_is_contiguous(scale);
+        if (scale_applied) {
+            *scale_applied = fold;
+        }
+        ggml_cuda_volta_q4_experts(static_cast<const float *>(src1->data), gate ? gate->data : src0->data,
+            dst_d, compact.get(), ids_src1.get(), ids_dst.get(), tile_spec.get(), ntj, gate ? ne12 : ne_get_rows, gate != nullptr, stream, fold ? static_cast<const float *>(scale->data) : nullptr, ggml_cuda_volta_expert_layout(src0));
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
+#endif
 
     ggml_cuda_pool_alloc<int32_t> inverse_rows(ctx.pool());
     const int32_t * quant_rows = ids_src1.get();
@@ -468,12 +519,65 @@ void ggml_cuda_mul_mat_q(
         ne03, ne13, s03, s13, s3,
         ntj, J_best, fusion_device};
 
+    args.expert_layout = ggml_cuda_volta_expert_layout(src0);
     if (reduce_experts) {
         args.reduction = { (const float *) dst->src[7]->data, (const float *) dst->src[5]->data,
                 (const int32_t *) global_ids->data, int(n_expert_used), int(global_ids->nb[1]/sizeof(int32_t)) };
         CUDA_CHECK(cudaMemsetAsync(dst->data, 0, ggml_nbytes(dst), stream));
     }
 
+    const auto aligned = [](const ggml_tensor * w) {
+        const size_t alignment = w->ne[0] == 2816 ? 8 : 4;
+        return (uintptr_t(w->data) | w->nb[1] | w->nb[2]) % alignment == 0;
+    };
+    const bool exact = cc == GGML_CUDA_CC_VOLTA && src0->type == GGML_TYPE_Q4_0 && ggml_cuda_volta_q4_exact() &&
+            prec_src1 == GGML_PREC_Q8 && aligned(src0) && (!gate || aligned(gate)) && ne02 == 128 && n_expert_used == 8 && !reduce_experts && expert_offset < 0 &&
+            (ne12 == 128 || ne12 == 288 || ne12 == 512 || ne12 == 640 || ne12 == 768 || ne12 == 1024) && J_best <= 32 &&
+            ((gate && ne00 == 2816 && ne01 == 704) || (!gate && ne00 == 704 && ne01 == 2816));
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    const auto launch_exact = [&]() {
+        const dim3 threads(32, (args.J_best+7)/8);
+        ggml_cuda_pool_alloc<uint2> fragments(ctx.pool(), size_t(args.ntj)*threads.y*8*(ne00/4));
+        prepare_q8_mma<<<dim3(ne00/32, args.ntj), threads.y*64, 0, stream>>>(args, fragments.get());
+        CUDA_CHECK(cudaGetLastError());
+        if (args.expert_layout && gate) {
+            exact_q4_experts<true, true><<<dim3(ne01/16, args.ntj), threads, 0, stream>>>(args, fragments.get());
+        } else if (args.expert_layout) {
+            exact_q4_experts<false, true><<<dim3(ne01/32, args.ntj), threads, 0, stream>>>(args, fragments.get());
+        } else if (gate) {
+            exact_q4_experts<true><<<dim3(ne01/16, args.ntj), threads, 0, stream>>>(args, fragments.get());
+        } else {
+            exact_q4_experts<false><<<dim3(ne01/32, args.ntj), threads, 0, stream>>>(args, fragments.get());
+        }
+        CUDA_CHECK(cudaGetLastError());
+    };
+    if (exact && ggml_cuda_volta_q4_exact() == 2) {
+        launch_exact();
+        return;
+    }
+#endif
+    if (ggml_cuda_volta_q4_grouped() && cc == GGML_CUDA_CC_VOLTA && src0->type == GGML_TYPE_Q4_0 && J_best == 32 &&
+            ne02 == 128 && n_expert_used == 8 && (ne12 == 512 || exact) && !reduce_experts && expert_offset < 0 &&
+            ((ne00 == 2816 && (ne01 == 1408 || (gate && ne01 == 704))) || (ne00 == 704 && ne01 == 2816))) {
+        constexpr int tail_width = 16;
+        ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tails(ctx.pool(), ne02*(1 + int(exact)));
+        CUDA_CHECK(cudaMemsetAsync(tails.get(), 0, ne02*(1 + int(exact))*sizeof(ggml_cuda_mm_id_tile_spec), stream));
+        split_q4_expert_tiles<<<(ntj+255)/256,256,0,stream>>>(tile_spec.get(), tails.get(), exact ? tails.get() + ne02 : nullptr, ntj, tail_width);
+        CUDA_CHECK(cudaGetLastError());
+        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
+        args.J_best = tail_width;
+        args.ntj = ne02;
+        args.tile_spec = tails.get();
+        ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+        if (exact) {
+            args.J_best = 8;
+            args.tile_spec += ne02;
+            launch_exact();
+        }
+#endif
+        return;
+    }
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 

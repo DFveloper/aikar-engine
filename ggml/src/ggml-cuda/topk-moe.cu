@@ -296,6 +296,25 @@ __global__ void topk_moe_cuda(const float *         logits,
             if ((max_expert & (warp_size - 1)) == threadIdx.x) {
                 selection_wt[max_expert / warp_size] = -INFINITY;
             }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 700
+        } else if constexpr (n_experts == 128 && warp_size == 32) {
+            max_val = warp_reduce_max<32>(fmaxf(fmaxf(wt[0], wt[1]), fmaxf(wt[2], wt[3])));
+            // Each ballot covers 32 consecutive IDs. Keep the lowest ID on ties.
+            max_expert = 128;
+#pragma unroll
+            for (int i = 3; i >= 0; --i) {
+                const unsigned mask = __ballot_sync(0xffffffff, wt[i] == max_val);
+                if (mask) {
+                    max_expert = 32*i + __ffs(mask) - 1;
+                }
+            }
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                if (max_expert == 32*i + int(threadIdx.x)) {
+                    wt[i] = -INFINITY;
+                }
+            }
+#endif
         } else {
 #pragma unroll
             for (int i = 1; i < experts_per_thread; i++) {

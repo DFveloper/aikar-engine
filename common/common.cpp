@@ -1198,6 +1198,7 @@ static const std::map<common_decision_type, std::string> COMMON_DECISION_TYPE_NA
     { COMMON_DECISION_TYPE_LFM3_D1,        "lfm3-d1"       },
     { COMMON_DECISION_TYPE_LFM3_D1_OMNI,   "lfm3-d1-omni"  },
     { COMMON_DECISION_TYPE_CLEF_OMNI,      "cloudflare-clef-omni" },
+    { COMMON_DECISION_TYPE_GEMMA_DECIDE,    "autotrust-gev"         },
     // for future models, ALWAYS add org name prefix to avoid name collisions, e.g. "orgname-modelname"
 };
 
@@ -1211,6 +1212,9 @@ static common_decision_type common_decision_type_from_string(const std::string &
 }
 
 common_decision_type common_get_decision_type(const struct llama_model * model) {
+    if (llama_model_has_decision_head(model)) {
+        return COMMON_DECISION_TYPE_GEMMA_DECIDE;
+    }
     char buf[64];
     if (llama_model_meta_val_str(model, "general.architecture", buf, sizeof(buf)) < 0) {
         return COMMON_DECISION_TYPE_NONE;
@@ -1245,7 +1249,9 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
     }
 
     const int64_t type_id = gguf_find_key(gguf_ctx.get(), (arch + ".decision.type").c_str());
-    if (type_id < 0) {
+    if (arch == "lumen4moe" && gguf_find_key(gguf_ctx.get(), "decision.version") >= 0) {
+        info.decision_type = COMMON_DECISION_TYPE_GEMMA_DECIDE;
+    } else if (type_id < 0) {
         info.decision_type = COMMON_DECISION_TYPE_NONE;
     } else if (gguf_get_kv_type(gguf_ctx.get(), type_id) == GGUF_TYPE_STRING) {
         info.decision_type = common_decision_type_from_string(gguf_get_val_str(gguf_ctx.get(), type_id));
@@ -1347,6 +1353,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     if (decision_type == COMMON_DECISION_TYPE_LAYA || decision_type == COMMON_DECISION_TYPE_KEV || decision_type == COMMON_DECISION_TYPE_CLEF ||
         decision_type == COMMON_DECISION_TYPE_CLEF_OMNI ||
         decision_type == COMMON_DECISION_TYPE_LFM2_D1_OMNI || decision_type == COMMON_DECISION_TYPE_VLLM_DECISION2 ||
+        decision_type == COMMON_DECISION_TYPE_GEMMA_DECIDE ||
         decision_type == COMMON_DECISION_TYPE_MINICPM_OCR_JEV) {
         const auto pooling_type = decision_type == COMMON_DECISION_TYPE_MINICPM_OCR_JEV ? LLAMA_POOLING_TYPE_UNSPECIFIED : LLAMA_POOLING_TYPE_NONE;
 

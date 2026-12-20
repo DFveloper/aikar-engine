@@ -645,7 +645,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_mask(
 
 template<int DKQ, int DV, int ncols1, int ncols2, int nwarps,
     bool use_logit_softcap, bool V_is_K_view, bool use_sparse, bool q8_kv, bool needs_fixup, bool is_fixup, bool last_iter, bool oob_check,
-    typename T_A_KQ, typename T_B_KQ, typename T_C_KQ, typename T_A_VKQ, typename T_B_VKQ, typename T_C_VKQ, bool checked = false>
+    typename T_A_KQ, typename T_B_KQ, typename T_C_KQ, typename T_A_VKQ, typename T_B_VKQ, typename T_C_VKQ, bool checked = false, bool paged = false, bool fp8 = false>
 static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         const float2 * const __restrict__ Q_f2,
         const char   * const __restrict__ K,
@@ -751,8 +751,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
             for (int i = 0; i < nbatch_fa/nwarps; ++i) {
                 const int k = token_base + i*nwarps + threadIdx.y;
-                const int row = indices ? max(indices[k], 0) : k;
-                prefetch[i] = __ldg((const uint4 *)((const half2 *)data + int64_t(row)*stride + k2_offset) + threadIdx.x);
+                const int row = paged ? fattn_block_row(indices, k) : indices ? max(indices[k], 0) : k;
+                prefetch[i] = fattn_load_8<fp8>(data, int64_t(row)*stride + k2_offset + threadIdx.x*4);
             }
         }
     };
@@ -780,8 +780,13 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
             const int k0_diff = min(k0_stop, DKQ/2) - k0_start;
             if constexpr (checked) {
                 if (k0_start == k0_first && !have_prefetch) {
-                    flash_attn_ext_f16_load_tile<stride_tile_K, nwarps, nbatch_fa, false, oob_check, use_sparse>
-                        ((const half2 *) K + k0_start, tile_K, k0_diff, stride_K, k_VKQ_0, k_VKQ_sup, indices);
+                    if constexpr (paged) {
+                        fetch(K, stride_K, k_VKQ_0, k0_start);
+                        stage(tile_K, stride_tile_K);
+                    } else {
+                        flash_attn_ext_f16_load_tile<stride_tile_K, nwarps, nbatch_fa, false, oob_check, use_sparse>
+                            ((const half2 *) K + k0_start, tile_K, k0_diff, stride_K, k_VKQ_0, k_VKQ_sup, indices);
+                    }
                 } else {
                     stage(tile_K, stride_tile_K);
                 }
@@ -1401,7 +1406,7 @@ template<int DKQ, int ncols> struct mma_tile_sizes {
 };
 #endif // defined(TURING_MMA_AVAILABLE)
 
-template<int DKQ, int DV, int ncols1, int ncols2, int nwarps, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, bool q8_kv, bool needs_fixup, bool is_fixup, int dst_dim = DV, bool whole_tile = false>
+template<int DKQ, int DV, int ncols1, int ncols2, int nwarps, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, bool q8_kv, bool needs_fixup, bool is_fixup, int dst_dim = DV, bool whole_tile = false, bool paged = false, bool fp8 = false>
 static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
         const float2 * const __restrict__ Q_f2,
         const char   * const __restrict__ K,
@@ -1687,7 +1692,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
             constexpr int  k_VKQ_sup = nbatch_fa;
             flash_attn_ext_f16_iter
                 <DKQ, DV, ncols1, ncols2, nwarps, use_logit_softcap, V_is_K_view, use_sparse, q8_kv, needs_fixup, is_fixup, last_iter, oob_check,
-                 T_A_KQ, T_B_KQ, T_C_KQ, T_A_VKQ, T_B_VKQ, T_C_VKQ, whole_tile>
+                 T_A_KQ, T_B_KQ, T_C_KQ, T_A_VKQ, T_B_VKQ, T_C_VKQ, whole_tile, paged, fp8>
                 (Q_f2, K, V, use_mask ? mask_h : nullptr, indices, dstk, dstk_fixup, scale, slope, logit_softcap,
                  ne01, ne02, stride_K, stride_V, stride_mask, tile_Q, tile_K, tile_V, tile_mask, Q_B, VKQ_C,
                  KQ_max, KQ_rowsum, jt, kb0, kb0_next, k_VKQ_sup, prefetch_ptr, prefetch_kb_ptr);

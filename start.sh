@@ -5,8 +5,14 @@ root=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 dir=${LUMEN_DIR:-/mnt/openwebui/AIKAR/Lumen-4-Pulsar}
 model=${LUMEN_MODEL:-$dir/Lumen-4-MoE-Rocovite-Alpha-long01-GEV.gguf}
 primary=GPU-3eefa6e2-21d9-ff3b-d17f-2ba8626e8c92
-# Use one V100 by default. An explicit two-device list enables the dual profile.
-CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-$primary}
+secondary=GPU-273978e4-75bc-9522-1b04-2f7314704d05
+# Preserve explicit device selection when the profile is unset.
+case "${LUMEN_GPUS-}" in
+    "") CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-$primary} ;;
+    1) CUDA_VISIBLE_DEVICES=$primary ;;
+    2) CUDA_VISIBLE_DEVICES=$primary,$secondary ;;
+    *) echo "LUMEN_GPUS must be 1 or 2" >&2; exit 1 ;;
+esac
 export CUDA_VISIBLE_DEVICES
 case "$CUDA_VISIBLE_DEVICES" in
     ""|,*|*,|*,*,*) echo "Select one or two GPUs with CUDA_VISIBLE_DEVICES" >&2; exit 1 ;;
@@ -14,10 +20,10 @@ case "$CUDA_VISIBLE_DEVICES" in
     *)   dual=0 ;;
 esac
 
-# Load only the Volta backend from the separate CUDA build.
-cuda="$root/build-volta-fp8/bin/libggml-cuda.so.1"
-[[ -r $cuda ]] || { echo "Missing $cuda" >&2; exit 1; }
-export LD_LIBRARY_PATH="$root/build-lumen/bin:$root/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+bin=${LUMEN_BIN_DIR:-$root/build-paged/bin}
+cuda="$bin/libggml-cuda.so.1"
+[[ -x $bin/llama-server && -r $cuda ]] || { echo "Missing server or CUDA backend in $bin" >&2; exit 1; }
+export LD_LIBRARY_PATH="$bin:$root/build/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LD_PRELOAD="$cuda${LD_PRELOAD:+:$LD_PRELOAD}"
 export VK_DRIVER_FILES=/dev/null
 # The backend greedy sampler can emit suppressed tokens with request logit biases.
@@ -70,8 +76,9 @@ if [[ $mmproj_device != none ]]; then
     options=(--mmproj-device "$mmproj_device" --image-max-tokens "$image_max_tokens")
 fi
 if (( dual )); then
-    # Keep the recurrent layers 6-23 on CUDA0. Move the first six FFNs and input embedding to CUDA1.
-    options+=(-dev CUDA0,CUDA1 -sm layer -ts 24,7 -ot '^token_embd[.]weight$=CUDA1,^blk[.][0-5][.]ffn_.*=CUDA1')
+    # The decision LoRA needs full shared FFN activations on each device.
+    export LLAMA_EXPERT_MIRROR_SHARED_FFN=1
+    options+=(-dev CUDA0,CUDA1 -sm expert)
 fi
 default_batch=2048
 if [[ $dual == 1 || ( $mmproj_device == none && ${LUMEN_PRECISION:-fp16} == fp16 && -z ${BATCH_SIZE:-} ) ]] && (( image_max_tokens <= 1152 )); then
@@ -88,8 +95,10 @@ if (( dual )); then
 elif [[ $mmproj_device == none && -z ${N_CPU_MOE:-} && -z $moe_cache_mib ]]; then
     if (( ubatch == 1152 )) && [[ ${LUMEN_PRECISION:-fp16} == fp16 && ${GGML_CUDA_ENABLE_UNIFIED_MEMORY:-1} == 1 ]]; then
         export GGML_CUDA_ENABLE_UNIFIED_MEMORY=1
-        # Prefetch the sliding window and keep the larger global KV allocation demand-paged.
-        export GGML_CUDA_VOLTA_KV_PREFETCH_MIB=${GGML_CUDA_VOLTA_KV_PREFETCH_MIB:-512}
+        # Keep the global KV pools demand-paged on a single V100.
+        prefetch_mib=512
+        if [[ ${LUMEN_PAGED_KV:-1} == 1 ]]; then prefetch_mib=32; fi
+        export GGML_CUDA_VOLTA_KV_PREFETCH_MIB=${GGML_CUDA_VOLTA_KV_PREFETCH_MIB:-$prefetch_mib}
         n_cpu_moe=0
     elif (( ubatch == 1152 )); then
         n_cpu_moe=2
@@ -115,7 +124,13 @@ if (( batch < ubatch )); then
 fi
 options+=(-ctk "$kv_type" -ctv "$kv_type" --override-kv "gemma4.recurrent.default_passes=int:${LOOP_PASSES:-4}")
 
-exec "$root/build-lumen/bin/llama-server" -m "$model" --alias Lumen-4-MoE \
+case "${LUMEN_PAGED_KV:-1}" in
+    1) options+=(--kv-paged) ;;
+    0) ;;
+    *) echo "LUMEN_PAGED_KV must be 0 or 1" >&2; exit 1 ;;
+esac
+
+exec "$bin/llama-server" -m "$model" --alias Lumen-4-MoE \
     --lora "${AIKAR_DECISION_LORA:-$model}" --mmproj "${MMPROJ:-$dir/mmproj-F16-volta.gguf}" \
     --path "$root/ui/apps/chat/dist" --host "${HOST:-0.0.0.0}" --port "${PORT:-11435}" \
     -ngl "${GPU_LAYERS:-99}" "${options[@]}" -fit off -np "$slots" -c "${CTX_SIZE:-262144}" -kvu \

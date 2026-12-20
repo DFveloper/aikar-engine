@@ -19,6 +19,7 @@ class ServerStore {
 	error = $state<string | null>(null);
 	loading = $state(false);
 	props = $state<ApiLlamaCppServerProps | null>(null);
+	loopPasses = $state(0);
 	role = $state<ServerRole | null>(null);
 	status = $state<number | null>(null);
 	private fetchPromise: Promise<void> | null = null;
@@ -49,6 +50,7 @@ class ServerStore {
 	clear(): void {
 		this.clearRetryTimer();
 		this.props = null;
+		this.loopPasses = 0;
 		this.error = null;
 		this.status = null;
 		this.loading = false;
@@ -81,6 +83,7 @@ class ServerStore {
 				const props = await PropsService.fetch();
 
 				this.props = props;
+				this.loopPasses = props.loop_passes ?? 0;
 				this.error = null;
 				this.status = null;
 				this.detectRole(props);

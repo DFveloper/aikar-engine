@@ -491,6 +491,29 @@ static void group_norm_f32_cuda(
     }
 }
 
+#if defined(GGML_CUDA_VOLTA_FP16)
+template<bool Mul, bool Add, bool Scale>
+static __global__ void rms_norm_2816(const float4 * x, float4 * dst, const float4 * mul, const float4 * add,
+                                    float eps, float output_scale, float scale_out, bool broadcast_add) {
+    __shared__ float sums[32];
+    const int i = threadIdx.x;
+    const size_t idx = size_t(blockIdx.x)*704 + i;
+    const float4 a = x[idx];
+    const float4 b = Mul ? mul[i] : float4{};
+    const float4 c = Add ? add[broadcast_add ? i : idx] : float4{};
+    const float sum = block_reduce<block_reduce_method::SUM, 704>(a.x*a.x + a.y*a.y + a.z*a.z + a.w*a.w, sums);
+    const float inv = rsqrtf(sum/2816.f + eps);
+    auto norm = [=] (float v, float m, float bias) {
+        v = inv*v*output_scale;
+        if constexpr (Mul) v *= m;
+        if constexpr (Add) v += bias;
+        if constexpr (Scale) v *= scale_out;
+        return v;
+    };
+    dst[idx] = make_float4(norm(a.x,b.x,c.x), norm(a.y,b.y,c.y), norm(a.z,b.z,c.z), norm(a.w,b.w,c.w));
+}
+#endif
+
 #define RMS_NORM_LAUNCH(BLOCK_SIZE, VPT, VEC) \
     do { \
         const dim3 block_dims(BLOCK_SIZE, 1, 1); \
@@ -532,6 +555,18 @@ static void rms_norm_f32_dispatch(
             && ggml_cuda_is_aligned(add_t, 4*sizeof(T_add));
     }
 
+#if defined(GGML_CUDA_VOLTA_FP16)
+    if constexpr (std::is_same_v<T, float> && std::is_same_v<T_add, float>) {
+        if (vec && ncols == 2816 && nchannels == 1 && nsamples == 1 &&
+                (blocks_num.x == 1 || (stride_row == ncols && (!do_multiply || mul_nrows_packed.z == 1) &&
+                    (!do_add || add_nrows_packed.z == 1 || (add_nrows_packed.z == blocks_num.x && add_stride_row == ncols)))) &&
+                ggml_cuda_info().devices[ggml_cuda_get_device()].cc == GGML_CUDA_CC_VOLTA) {
+            rms_norm_2816<do_multiply,do_add,do_scale><<<blocks_num.x,704,0,stream>>>(
+                (const float4 *) x, (float4 *) dst, (const float4 *) mul, (const float4 *) add, eps, output_scale, scale_out, add_nrows_packed.z == 1);
+            return;
+        }
+    }
+#endif
     const int n4 = ncols / 4;
     if (vec) {
         if (n4 <= 32) {

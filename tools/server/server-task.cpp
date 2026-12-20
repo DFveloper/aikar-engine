@@ -1829,7 +1829,7 @@ json server_task_result_apply_lora::to_json() {
     return json {{ "success", true }};
 }
 server_resident_prefix_cache::match_result::match_result(match_result && other) noexcept :
-    owner(other.owner), entry_id(other.entry_id), memory_prefix_id(other.memory_prefix_id), end(other.end) {
+    owner(other.owner), entry_id(other.entry_id), memory_prefix_id(other.memory_prefix_id), end(other.end), trim(other.trim) {
     other.owner = nullptr;
 }
 
@@ -1870,7 +1870,7 @@ server_resident_prefix_cache::node * server_resident_prefix_cache::insert(node &
     return current;
 }
 
-server_resident_prefix_cache::match_result server_resident_prefix_cache::match(uint64_t key, const llama_tokens & tokens, llama_pos max_end) {
+server_resident_prefix_cache::match_result server_resident_prefix_cache::match(uint64_t key, const llama_tokens & tokens, llama_pos max_end, uint32_t block_size, uint32_t window) {
     match_result result;
     const auto root = roots.find(key);
     if (root != roots.end()) {
@@ -1881,9 +1881,26 @@ server_resident_prefix_cache::match_result server_resident_prefix_cache::match(u
             const auto found = current->children.find(tokens[offset]);
             if (found == current->children.end()) { break; }
             current = found->second.get();
-            if (current->edge.size() > limit - offset || !std::equal(current->edge.begin(), current->edge.end(), tokens.begin() + offset)) { break; }
-            offset += current->edge.size();
-            if (current->entry_id) { result.entry_id = current->entry_id; }
+            size_t common = 0;
+            while (common < current->edge.size() && offset < limit && current->edge[common] == tokens[offset]) {
+                ++common;
+                ++offset;
+            }
+            if (common != current->edge.size()) { break; }
+            if (current->entry_id) {
+                result.entry_id = current->entry_id;
+                result.end = offset;
+            }
+        }
+        // An edge can split between cached endpoints. Share its complete blocks if the saved window starts at zero.
+        const llama_pos aligned = offset - offset%block_size;
+        if (aligned > result.end) {
+            while (!current->entry_id && !current->children.empty()) { current = current->children.begin()->second.get(); }
+            if (current->entry_id && (!window || uint32_t(entries.at(current->entry_id).end) < window)) {
+                result.entry_id = current->entry_id;
+                result.end = aligned;
+                result.trim = true;
+            }
         }
     }
     if (result.entry_id) {
@@ -1892,7 +1909,6 @@ server_resident_prefix_cache::match_result server_resident_prefix_cache::match(u
         value.touched = ++clock;
         result.owner = this;
         result.memory_prefix_id = value.handle;
-        result.end = value.end;
     } else { ++misses; }
     return result;
 }

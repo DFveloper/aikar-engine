@@ -298,8 +298,12 @@ static __global__ void flash_attn_ext_vec(
 #endif // V_DOT2_F32_F16_AVAILABLE
     }
 
-    const int k_VKQ_max = KV_max ? KV_max[sequence*gridDim.x + blockIdx.x] : ne11;
-    const int32_t * rows = use_kv_rows ? KV_rows_ptr + int64_t(sequence)*ne11 : nullptr;
+    const bool paged = use_kv_rows && ne13 < 0;
+    const int32_t * rows = use_kv_rows ? KV_rows_ptr + int64_t(sequence)*(paged ? -ne13 : ne11) : nullptr;
+    int k_VKQ_max = KV_max ? KV_max[sequence*gridDim.x + blockIdx.x] : ne11;
+    if (paged && mask) {
+        k_VKQ_max = min(k_VKQ_max, rows[1]);
+    }
     if constexpr (!use_kv_rows) {
         K += blockIdx.y*nthreads * nb11;
         V += blockIdx.y*nthreads * nb21;
@@ -307,6 +311,14 @@ static __global__ void flash_attn_ext_vec(
     for (int k_VKQ_0 = blockIdx.y*nthreads; k_VKQ_0 < k_VKQ_max; k_VKQ_0 += gridDim.y*nthreads,
              // Increment pointers after each loop:
              K += use_kv_rows ? 0 : gridDim.y*nthreads*nb11, V += use_kv_rows ? 0 : gridDim.y*nthreads*nb21) {
+
+        // Resolve each lane once and reuse its physical row for both K and V.
+        int lane_row = 0;
+        if constexpr (use_kv_rows) {
+            const int col = k_VKQ_0 + tid;
+            lane_row = paged ? fattn_block_row(rows, col) : max(rows[col], 0);
+        }
+        const auto row = [&](int k) { return ggml_cuda_shfl(lane_row, k % WARP_SIZE); };
 
         // Calculate KQ tile and keep track of new maximum KQ values:
         float KQ_reg[ncols]; // KQ in registers.
@@ -317,13 +329,14 @@ static __global__ void flash_attn_ext_vec(
             KQ_max_new[j] = KQ_max[j];
         }
 
-#pragma unroll
+        constexpr int kq_unroll = use_kv_rows && type_K == GGML_TYPE_F8_E4M3 ? 4 : nthreads_KQ;
+#pragma unroll kq_unroll
         for (int i_KQ_0 = 0; i_KQ_0 < nthreads_KQ; ++i_KQ_0) {
             const int i_KQ = threadIdx.y*WARP_SIZE + (nthreads_KQ == WARP_SIZE ? 0 : (threadIdx.x & ~(nthreads_KQ-1))) + i_KQ_0;
 
 #pragma unroll
             for (int j = 0; j < ncols; ++j) {
-                float sum = vec_dot_KQ(K + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + i_KQ], 0))*nb11 : i_KQ*nb11), Q_reg[j], Q_i32[j], Q_ds[j]);
+                float sum = vec_dot_KQ(K + (use_kv_rows ? int64_t(row(i_KQ))*nb11 : i_KQ*nb11), Q_reg[j], Q_i32[j], Q_ds[j]);
                 sum = warp_reduce_sum<nthreads_KQ>(sum);
 
                 if (use_logit_softcap) {
@@ -373,7 +386,8 @@ static __global__ void flash_attn_ext_vec(
 
         ggml_cuda_syncwarp(); // Needed for KQ synchronization.
 
-#pragma unroll
+        constexpr int v_unroll = use_kv_rows && type_V == GGML_TYPE_F8_E4M3 ? 4 : nthreads_V;
+#pragma unroll v_unroll
         for (int k0 = 0; k0 < WARP_SIZE; k0 += V_cols_per_iter) {
             const int k = threadIdx.y*WARP_SIZE + k0 + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V);
 
@@ -388,14 +402,14 @@ static __global__ void flash_attn_ext_vec(
                 half2 tmp[V_rows_per_thread/2];
                 if constexpr (type_V == GGML_TYPE_BF16) {
                     float2 tmp_f[V_rows_per_thread/2];
-                    dequantize_V(V + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*nb21 : k*nb21), tmp_f,
+                    dequantize_V(V + (use_kv_rows ? int64_t(row(k))*nb21 : k*nb21), tmp_f,
                         2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
 #pragma unroll
                     for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
                         tmp[i_VKQ_1] = __float22half2_rn(tmp_f[i_VKQ_1]);
                     }
                 } else {
-                    dequantize_V(V + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*nb21 : k*nb21), tmp,
+                    dequantize_V(V + (use_kv_rows ? int64_t(row(k))*nb21 : k*nb21), tmp,
                         2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
                 }
 #pragma unroll
@@ -415,7 +429,7 @@ static __global__ void flash_attn_ext_vec(
 #pragma unroll
             for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
                 float2 tmp[V_rows_per_thread/2];
-                dequantize_V(V + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*nb21 : k*nb21), tmp,
+                dequantize_V(V + (use_kv_rows ? int64_t(row(k))*nb21 : k*nb21), tmp,
                     2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
 #pragma unroll
                 for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
@@ -619,6 +633,15 @@ void ggml_cuda_flash_attn_ext_vec_case_volta_d512_q8(ggml_backend_cuda_context &
 template <int D, int cols_per_block, ggml_type type_K, ggml_type type_V, bool use_logit_softcap>
 void ggml_cuda_flash_attn_ext_vec_case_impl(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+
+    if constexpr ((D == 256 || D == 512) && cols_per_block == 1 && type_K == GGML_TYPE_F16 && type_V == GGML_TYPE_F16 && !use_logit_softcap) {
+        if (cc == GGML_CUDA_CC_VOLTA && dst->src[5]) {
+            constexpr int threads = D == 256 ? 64 : 32;
+            auto kernel = flash_attn_ext_vec<D, 1, 1, type_K, type_V, false, threads, true>;
+            launch_fattn<D, 1, 1>(ctx, dst, kernel, threads/WARP_SIZE, 0, threads, true, true, false, false, WARP_SIZE, 0, false, false);
+            return;
+        }
+    }
 
     if constexpr (D == 512 &&
             (((type_K == GGML_TYPE_Q8_0 || type_K == GGML_TYPE_Q8_KV) && type_K == type_V) ||

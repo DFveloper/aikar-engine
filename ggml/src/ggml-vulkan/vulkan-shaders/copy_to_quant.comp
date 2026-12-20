@@ -579,6 +579,26 @@ void quantize(uint dst_idx, uint src_idx)
 }
 #endif
 
+#if defined(DATA_A_F8_E4M3)
+void quantize(uint dst_idx, uint src_idx) {
+    const float value = float(data_s[src_idx]);
+    const uint sign_bit = (floatBitsToUint(value) >> 24) & 128u;
+    const float x = abs(value);
+    uint code;
+    if (isnan(x)) {
+        code = 127u;
+    } else if (x >= 448.0) {
+        code = sign_bit | 126u;
+    } else if (x < 0.015625) {
+        code = sign_bit | uint(roundEven(x * 512.0));
+    } else {
+        const uint bits = floatBitsToUint(x);
+        code = sign_bit | (((bits + 0x7ffffu + ((bits >> 20) & 1u)) >> 20) - 960u);
+    }
+    data_q[dst_idx] = uint8_t(code);
+}
+#endif
+
 #if defined(DATA_A_F32) || defined(DATA_A_F16)
 void quantize(uint dst_idx, uint src_idx)
 {

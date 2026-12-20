@@ -489,7 +489,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     static const std::regex pattern_kv_bias         ("blk\\.\\d*\\.attn_(k|v)\\.bias");
     static const std::regex pattern_qkv_bias        ("blk\\.\\d*\\.attn_qkv.bias");
     static const std::regex pattern_qk_norm         ("blk\\.\\d*\\.attn_(q|k)_norm\\.weight");
-    static const std::regex pattern_kv_cache        ("cache_(k|v)_l\\d*");
+    static const std::regex pattern_kv_cache        ("(cache_k|cache_v|paged_kv)_l\\d*");
     static const std::regex pattern_idx_cache       ("cache_idx_(k|v)_l\\d*");
     static const std::regex pattern_dsv4_state      ("dsv4_(csa|hca|lid)_state_(kv|score)_l\\d*");
     static const std::regex pattern_attn_sinks      ("blk\\.\\d*\\.attn_sinks.weight");
@@ -588,7 +588,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                 // attention heads must be on the same device as the KV of the source layer
                 rotation = (is_attn ? get_il_eff_kv(hparams.kv_source(il)) : get_il_eff(il)) % ud->n_devices;
             }
-        } else if (tensor_name.substr(0, 6) == "cache_") {
+        } else if (tensor_name.substr(0, 6) == "cache_" || tensor_name.substr(0, 9) == "paged_kv_") {
             const size_t layer_index_start = tensor_name.find("_l", 6);
             GGML_ASSERT(layer_index_start != std::string::npos);
             il = std::stoull(tensor_name.substr(layer_index_start + 2));
@@ -3139,9 +3139,6 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
 
 llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
     if (cparams.kv_paged) {
-        if (hparams.recurrent_loop) {
-            throw std::runtime_error("Gemma 4 Loop requires standard KV replay; paged KV is unsupported");
-        }
         if (arch != LLM_ARCH_GEMMA4 || !cparams.causal_attn || cparams.ctx_type != LLAMA_CONTEXT_TYPE_DEFAULT) {
             throw std::runtime_error("paged KV requires a Gemma4 default decoder context initialized with causal attention");
         }
@@ -3871,6 +3868,14 @@ bool llama_model_reasoning_effort_alpha(const llama_model * model, const char * 
         }
     }
     return false;
+}
+
+uint32_t llama_model_loop_passes(const llama_model * model) {
+    return model->hparams.recurrent_loop ? model->hparams.recurrent_passes : 0;
+}
+
+bool llama_model_has_decision_head(const llama_model * model) {
+    return model->decision_head != nullptr;
 }
 
 int32_t llama_model_reasoning_effort_count(const llama_model * model) {
