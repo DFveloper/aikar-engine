@@ -18553,6 +18553,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(64, 2, 1, 1000, 257, 256, 2, GGML_TYPE_F8_E4M3, true, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(512, 2, 2, 1000, 256, 64, 2, GGML_TYPE_F8_E4M3));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(256, 8, 2, 2048, 512, 128, 1, GGML_TYPE_F8_E4M3));
+    test_cases.emplace_back(new test_flash_attn_ext_kv_rows(256, 8, 2, 2048, 1024, 1024, 1, GGML_TYPE_F8_E4M3));
+    test_cases.emplace_back(new test_flash_attn_ext_kv_rows(512, 2, 8, 2048, 1024, 1024, 1, GGML_TYPE_F8_E4M3));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(512, 2, 8, 2048, 512, 128, 1, GGML_TYPE_F8_E4M3, false, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(512, 2, 8, 2048, 512, 128, 1, GGML_TYPE_F8_E4M3, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(256, 8, 2, 4096, 512, 32, 2, GGML_TYPE_F8_E4M3));
