@@ -1727,6 +1727,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-ub", "--ubatch-size"}, "N",
         string_format("physical maximum batch size (default: %d)", params.n_ubatch),
         [](common_params & params, int value) {
+            params.ubatch_set = true;
             params.n_ubatch = value;
         }
     ).set_env("LLAMA_ARG_UBATCH"));
@@ -1750,6 +1751,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         string_format("max number of context checkpoints to create per slot (default: %d)"
             "[(more info)](https://github.com/ggml-org/llama.cpp/pull/15293)", params.n_ctx_checkpoints),
         [](common_params & params, int value) {
+            params.checkpoints_set = true;
             params.n_ctx_checkpoints = value;
         }
     ).set_env("LLAMA_ARG_CTX_CHECKPOINTS").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
@@ -1764,8 +1766,11 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
-        {"--kv-paged"}, "use paged KV cache for inference (default: disabled)",
-        [](common_params & params) { params.kv_paged = true; }
+        {"--kv-paged"}, {"--no-kv-paged"}, "use paged KV cache for inference (auto for supported single V100 server profiles)",
+        [](common_params & params, bool value) {
+            params.kv_paged_set = true;
+            params.kv_paged = value;
+        }
     ));
     add_opt(common_arg(
         {"--prefill-chunk-size"}, "N",
@@ -1820,6 +1825,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-no-kvu", "--no-kv-unified"},
         "use single unified KV buffer shared across all sequences (default: enabled if number of slots is auto)",
         [](common_params & params, bool value) {
+            params.kv_unified_set = true;
             params.kv_unified = value;
         }
     ).set_env("LLAMA_ARG_KV_UNIFIED").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_BATCHED, LLAMA_EXAMPLE_BENCH, LLAMA_EXAMPLE_PARALLEL, LLAMA_EXAMPLE_SPECULATIVE}));
@@ -3147,8 +3153,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         string_format("whether to adjust unset arguments to fit in device memory ('on' or 'off', default: '%s')", params.fit_params ? "on" : "off"),
         [](common_params & params, const std::string & value) {
             if (is_truthy(value)) {
+                params.fit_set = true;
                 params.fit_params = true;
             } else if (is_falsey(value)) {
+                params.fit_set = true;
                 params.fit_params = false;
             } else {
                 throw std::runtime_error(

@@ -2060,7 +2060,9 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             res->add_top_k(top_k_output.k, top_k_output.temperature);
         }
 
-        const auto allocate = decode_bucket ? ggml_backend_sched_alloc_graph_exact : ggml_backend_sched_alloc_graph;
+        // Keep the same per-device workspace layout as Unified KV for expert reductions.
+        const bool exact = decode_bucket && model.split_mode() != LLAMA_SPLIT_MODE_EXPERT;
+        const auto allocate = exact ? ggml_backend_sched_alloc_graph_exact : ggml_backend_sched_alloc_graph;
         if (!allocate(sched.get(), gf)) {
             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             ret = GGML_STATUS_ALLOC_FAILED;

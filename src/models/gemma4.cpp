@@ -563,6 +563,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         } else {
             Qcur = build_lora_mm(model.layers[il].wq, cur);
         }
+        ggml_tensor * q_proj = Qcur;
         {
             if (adapt) {
                 const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
@@ -600,6 +601,14 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
                 Vcur = model.layers[il].wv
                        ? build_lora_mm(model.layers[il].wv, cur)
                        : Kcur; // if v_proj is not present, use Kcur as Vcur
+                // Keep independent decode projections adjacent for the packed Q4 kernel.
+                if (!training && n_tokens == 1 && q_proj->op == GGML_OP_MUL_MAT && q_proj->src[0]->type == GGML_TYPE_Q4_0 &&
+                        q_proj->ne[0] == 4096 && Kcur->ne[0] == 2048 && Vcur != Kcur &&
+                        Kcur->op == GGML_OP_MUL_MAT && Vcur->op == GGML_OP_MUL_MAT) {
+                    ggml_build_forward_expand(gf, q_proj);
+                    ggml_build_forward_expand(gf, Kcur);
+                    ggml_build_forward_expand(gf, Vcur);
+                }
                 Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
                 Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
             }

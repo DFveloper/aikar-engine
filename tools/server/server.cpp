@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <atomic>
 #include <clocale>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <mutex>
 #include <signal.h>
@@ -127,8 +129,80 @@ static server_role_type server_role_detect(const common_params & params, server_
     return has_model ? SERVER_ROLE_INSTANCE : SERVER_ROLE_ROUTER;
 }
 
+// Apply once in the standalone server, before CUDA packs any model weights.
+static void server_volta_defaults(common_params & params) {
+    if (params.n_gpu_layers == 0 || params.no_kv_offload || params.embedding || params.main_gpu != 0 ||
+            params.kv_turboquant_bits || params.kv_turboquant_bits_swa || params.cache_hadamard_explicit ||
+            params.split_mode != LLAMA_SPLIT_MODE_LAYER || params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED ||
+            params.speculative.has_dft() || std::any_of(params.speculative.types.begin(), params.speculative.types.end(),
+                [](common_speculative_type type) { return type != COMMON_SPECULATIVE_TYPE_NONE; }) ||
+            std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0; }) ||
+            (!params.devices.empty() && (params.devices.size() != 2 || !params.devices.front()))) {
+        return;
+    }
+    ggml_backend_dev_t device = nullptr;
+    size_t best_free = 0;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        auto * dev = ggml_backend_dev_get(i);
+        if ((!params.devices.empty() && params.devices.front() != dev) ||
+                ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU ||
+                !ggml_backend_dev_has_backend(dev, "CUDA") ||
+                !std::strstr(ggml_backend_dev_description(dev), "V100")) {
+            continue;
+        }
+        auto * reg = ggml_backend_dev_backend_reg(dev);
+        auto features = (ggml_backend_get_features_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
+        bool supported = false;
+        for (auto * f = features ? features(reg) : nullptr; f && f->name; ++f) {
+            supported |= std::strcmp(f->name, "VOLTA_Q4_FP16") == 0;
+        }
+        size_t free, total;
+        ggml_backend_dev_memory(dev, &free, &total);
+        if (supported && std::min(free, total) >= (size_t(15) << 30) && free > best_free) {
+            device = dev;
+            best_free = free;
+        }
+    }
+    if (!device) { return; }
+
+    params.devices = {device, nullptr};
+    const auto set_default = [](const char * key, const char * value) {
+        if (!std::getenv(key)) { common_set_env(key, value); }
+    };
+    set_default("GGML_CUDA_VOLTA_Q4_EXACT", "0");
+    set_default("GGML_CUDA_VOLTA_Q4_PACKED", "1");
+    set_default("GGML_CUDA_VOLTA_Q4_EXPERT_FP16", "1");
+    set_default("GGML_CUDA_VOLTA_Q4_VEC_FP16", "3");
+    set_default("GGML_CUDA_VOLTA_F16_VEC_ROWS", "1");
+    set_default("GGML_CUDA_VOLTA_PAIR_FFN", "1");
+    if (params.kv_paged || !params.kv_paged_set) {
+        set_default("GGML_CUDA_ENABLE_UNIFIED_MEMORY", "1");
+    }
+    if (!params.kv_paged_set && (!params.kv_unified_set || params.kv_unified) &&
+            (!params.checkpoints_set || params.n_ctx_checkpoints == 0) &&
+            params.cache_type_k == params.cache_type_v &&
+            (params.cache_type_k == GGML_TYPE_F16 || params.cache_type_k == GGML_TYPE_F8_E4M3) &&
+            params.cache_type_k_local == GGML_TYPE_COUNT && params.cache_type_v_local == GGML_TYPE_COUNT &&
+            params.cache_type_k_global == GGML_TYPE_COUNT && params.cache_type_v_global == GGML_TYPE_COUNT) {
+        params.kv_paged = true;
+    }
+    if (params.kv_paged) {
+        if (!params.checkpoints_set) { params.n_ctx_checkpoints = 0; }
+        params.kv_unified = true;
+        set_default("GGML_CUDA_VOLTA_KV_PREFETCH_MIB", "32");
+    }
+    params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    if (!params.ubatch_set && params.n_ubatch == 512) { params.n_ubatch = std::min(params.n_batch, 1152); }
+    if (!params.fit_set && params.n_gpu_layers == -1 && params.kv_paged && !params.fit_params_print) {
+        params.n_gpu_layers = -2;
+        params.fit_params = false;
+    }
+    SRV_INF("Gemma 4 MoE Q4_0 on %s, paged KV = %d, ubatch = %d\n",
+            ggml_backend_dev_name(device), params.kv_paged, params.n_ubatch);
+}
+
 // adjust the params for the role; returns false on a configuration error
-static bool server_prepare_params(common_params & params, server_role_type role_type) {
+static bool server_prepare_params(common_params & params, server_role_type role_type, bool standalone) {
     if (role_type != SERVER_ROLE_ROUTER && !params.service_sock.empty()) {
         SRV_ERR("%s", "--service-sock needs router mode, remove the model options (-m, -hf, ...) and spawn models through the service\n");
         return false;
@@ -145,7 +219,9 @@ static bool server_prepare_params(common_params & params, server_role_type role_
         }
 
         // TODO @ngxson : fix this after the refactoring of the mtmd_encode interface, so the slots can run in parallel
-        if (params.n_parallel != 1 && common_get_gguf_info(params.model.path).is_enc_dec) {
+        const auto info = common_get_gguf_info(params.model.path);
+        if (standalone && info.gemma4_moe_q4) { server_volta_defaults(params); }
+        if (params.n_parallel != 1 && info.is_enc_dec) {
             SRV_WRN("%s", "encoder-decoder model, using n_parallel = 1\n");
             params.n_parallel = 1;
         }
@@ -975,7 +1051,7 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
     // device enumeration for them and the CUDA primary context stays uncreated
     common_params_print_info(params, role_type == SERVER_ROLE_INSTANCE);
 
-    if (!server_prepare_params(params, role_type)) {
+    if (!server_prepare_params(params, role_type, opts.resolve_model)) {
         return 1;
     }
 

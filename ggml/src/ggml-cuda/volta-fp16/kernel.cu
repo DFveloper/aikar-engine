@@ -515,15 +515,16 @@ __global__ void pack_vector(const float4 * x, uint4 * dst, int n) {
     dst[i] = data;
 }
 
-template<bool Expert, bool Fuse, int K, bool Chain = false>
-__global__ void q4_mma_vec(const uint4 * w, const uint4 * x, float * dst, int n, int size, const int * ids, const uint4 * mate, bool upper, const float * expert_scales) {
+template<bool Expert, bool Fuse, int K, bool Chain = false, bool Adapter = false, int Unroll = 4>
+__device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const uint4 * x, float * dst, int n, int size, const int * ids, const uint4 * mate, bool upper, const float * expert_scales,
+        const float2 * adapter = nullptr, const float2 * rank = nullptr, float alpha = 0.0f) {
     constexpr int groups = K == 22 ? 8 : 16;
     constexpr int parts = Fuse ? groups/2 : groups;
     const int blocks = K ? K : size;
     const int lane = threadIdx.x % 32;
     // Each eight-lane group handles one K block for eight output channels.
     const int group = threadIdx.x/32*4 + lane/4%4;
-    const int col = blockIdx.x*8 + lane%4 + (lane & 16)/4;
+    const int col = tile*8 + lane%4 + (lane & 16)/4;
     const int side = Fuse ? group/parts : 0;
     int row = col;
     int stride = n;
@@ -532,7 +533,7 @@ __global__ void q4_mma_vec(const uint4 * w, const uint4 * x, float * dst, int n,
     if constexpr (Expert) {
         const int id = ids[blockIdx.y];
         if (id < 0) {
-            if (!Chain && threadIdx.x < 8) dst[blockIdx.y*n+blockIdx.x*8+threadIdx.x] = 0;
+            if (!Chain && threadIdx.x < 8) dst[blockIdx.y*n+tile*8+threadIdx.x] = 0;
             return;
         }
         if (blocks == 88) {
@@ -555,9 +556,20 @@ __global__ void q4_mma_vec(const uint4 * w, const uint4 * x, float * dst, int n,
         w += row;
     }
 
+    float delta = 0.0f;
+    if constexpr (Adapter) {
+        static_assert(!Expert && !Fuse && !Chain);
+        const int r = tile*8 + threadIdx.x/16;
+        const int lane8 = threadIdx.x%8;
+        const float2 a = adapter[r*8 + lane8];
+        const float2 b = rank[lane8];
+        delta += a.x*b.x;
+        delta += a.y*b.y;
+    }
+
     // The final MMA must run on all lanes, even for K = 704 (22 blocks).
     float acc[8] = {};
-#pragma unroll 4
+#pragma unroll Unroll
     for (int p = group%parts; p < ((blocks+3)&~3); p += parts) {
         uint4 words{};
         if (p < blocks) {
@@ -589,18 +601,60 @@ __global__ void q4_mma_vec(const uint4 * w, const uint4 * x, float * dst, int n,
         const float up = __shfl_xor_sync(0xffffffff, v, parts);
         v = up*(0.5f*v*(1.f+tanhf(0.7978845608028654f*v*(1.f+0.044715f*v*v))));
     }
+    if constexpr (Adapter) {
+#pragma unroll
+        for (int offset = 4; offset; offset /= 2) {
+            delta += __shfl_xor_sync(0xffffffff, delta, offset, 8);
+        }
+        v += __fmul_rn(delta, alpha);
+    }
     if (threadIdx.x%groups == 0) {
         if constexpr (Chain) {
             static_assert(Expert && Fuse && K == 88);
             // Store the gate result in the FP16 order consumed by the down projection.
-            const unsigned c = blockIdx.x*8 + i;
+            const unsigned c = tile*8 + i;
             const unsigned offset = c/32*32 + c%16/4*8 + c%4/2 + c%32/16*2 + c%2*4;
             reinterpret_cast<half *>(dst)[blockIdx.y*n+offset] = __float2half_rn(v);
         } else {
-            dst[blockIdx.y*n+blockIdx.x*8+i] = v*factor;
+            dst[blockIdx.y*n+tile*8+i] = v*factor;
         }
     }
 }
+
+template<bool Expert, bool Fuse, int K, bool Chain = false>
+__global__ void q4_mma_vec(const uint4 * w, const uint4 * x, float * dst, int n, int size, const int * ids, const uint4 * mate, bool upper, const float * expert_scales) {
+    q4_mma_vec_tile<Expert,Fuse,K,Chain>(blockIdx.x, w, x, dst, n, size, ids, mate, upper, expert_scales);
+}
+
+template<int K>
+static __global__ void q4_lora_vec(const uint4 * w, const uint4 * x, float * dst, int n,
+                                   const float2 * adapter, const float2 * rank, float alpha) {
+    q4_mma_vec_tile<false,false,K,false,true>(blockIdx.x, w, x, dst, n, K, nullptr, nullptr, false, nullptr,
+        adapter, rank, alpha);
+}
+
+static __global__ void q4_qkv_vec(const uint4 * x, const uint4 * q, const uint4 * k, const uint4 * v,
+                                  float * qo, float * ko, float * vo) {
+    const int tile = blockIdx.x;
+    const bool query = tile < 512;
+    const bool key = tile < 768;
+    q4_mma_vec_tile<false,false,88,false,false,6>(tile - (query ? 0 : key ? 512 : 768), query ? q : key ? k : v, x,
+            query ? qo : key ? ko : vo, query ? 4096 : 2048, 88, nullptr, nullptr, false, nullptr);
+}
+}
+
+void ggml_cuda_volta_q4_lora(const void * w, const half * x, float * dst, int n, int k,
+                              const float2 * adapter, const float2 * rank, float alpha, cudaStream_t stream) {
+    auto fn = k == 2816 ? q4_lora_vec<88> : k == 4096 ? q4_lora_vec<128> : q4_lora_vec<256>;
+    fn<<<n/8,128,0,stream>>>(static_cast<const uint4 *>(w), reinterpret_cast<const uint4 *>(x), dst, n,
+        adapter, rank, alpha);
+}
+
+void ggml_cuda_volta_q4_qkv(const float * x, half * tmp, const void * q, const void * k, const void * v,
+                             float * qo, float * ko, float * vo, cudaStream_t stream) {
+    pack_vector<false><<<6,64,0,stream>>>(reinterpret_cast<const float4 *>(x), reinterpret_cast<uint4 *>(tmp), 352);
+    q4_qkv_vec<<<1024,128,0,stream>>>(reinterpret_cast<const uint4 *>(tmp), static_cast<const uint4 *>(q),
+        static_cast<const uint4 *>(k), static_cast<const uint4 *>(v), qo, ko, vo);
 }
 
 void ggml_cuda_volta_q4_vec(const void * w, const float * x, half * tmp, float * dst, int n, int k,

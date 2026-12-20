@@ -8,11 +8,9 @@
 #include <cstring>
 #include <vector>
 
-static bool check(ggml_backend_t backend, ggml_type type, int dim, int nq) {
+static bool check(ggml_backend_t backend, ggml_type type, int dim, int nq, int width) {
     ggml_context_ptr ctx(ggml_init({2*1024*1024, nullptr, true}));
     const int heads = 16, nkv = dim == 512 ? 2 : 8;
-    // A long decode needs multiple parallel reductions even for a single query.
-    const int width = nq == 1 ? 8192 : 256;
     const int valid = width - 63, skip = 7, capacity = 2*width;
     auto * q = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, dim, heads, nq);
     auto * mask = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F16, width, nq);
@@ -26,11 +24,17 @@ static bool check(ggml_backend_t backend, ggml_type type, int dim, int nq) {
         rows[paged] = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, width);
         slots[paged] = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, valid);
         ggml_tensor * kv[2];
+        // The paged cache alternates K and V planes within each physical block.
+        auto * pages = paged ? ggml_new_tensor_4d(ctx.get(), type, dim*nkv, 16, 2, capacity/32) : nullptr;
+        if (pages) { ggml_set_name(pages, "paged_kv_l0"); }
+        const int count = paged ? capacity - 16 : capacity;
         for (int i = 0; i < 2; ++i) {
-            auto * pool = ggml_new_tensor_2d(ctx.get(), type, dim*nkv, capacity);
+            auto * pool = pages ? ggml_view_2d(ctx.get(), pages, dim*nkv, count, pages->nb[1], i*pages->nb[2])
+                                : ggml_new_tensor_2d(ctx.get(), type, dim*nkv, count);
             auto * written = ggml_set_rows(ctx.get(), pool, data[i], slots[paged]);
             if (!ggml_backend_supports_op(backend, written)) { return false; }
-            auto * view = ggml_reshape_3d(ctx.get(), written, dim, nkv, capacity);
+            ggml_build_forward_expand(graph, written);
+            auto * view = ggml_reshape_3d(ctx.get(), written, dim, nkv, count);
             kv[i] = ggml_permute(ctx.get(), view, 0, 2, 1, 3);
         }
         auto * out = ggml_flash_attn_ext_rows(ctx.get(), ggml_permute(ctx.get(), q, 0, 2, 1, 3),
@@ -92,9 +96,11 @@ int main(int argc, char ** argv) {
     bool passed = true;
     for (auto type : {GGML_TYPE_F16, GGML_TYPE_F8_E4M3}) {
         for (int dim : {256, 512}) {
-            for (int nq : {1, 128}) {
-                const bool ok = check(backend.get(), type, dim, nq);
-                std::printf("%s %s D=%d Q=%d %s\n", ggml_backend_name(backend.get()), ggml_type_name(type), dim, nq, ok ? "PASS" : "FAIL");
+            // Cover both one-tile partitions and the long-context fallback.
+            for (int width : {256, 1024, 1280, 8192}) {
+                const int nq = width == 256 ? 128 : 1;
+                const bool ok = check(backend.get(), type, dim, nq, width);
+                std::printf("%s %s D=%d Q=%d KV=%d %s\n", ggml_backend_name(backend.get()), ggml_type_name(type), dim, nq, width, ok ? "PASS" : "FAIL");
                 passed &= ok;
             }
         }

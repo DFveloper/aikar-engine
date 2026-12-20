@@ -6,6 +6,7 @@
 #include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -64,6 +65,14 @@ int main(int argc, char ** argv) {
         ggml_backend_dev_t devices[] = { ggml_backend_dev_by_name("CUDA0"), nullptr };
         require(devices[0] != nullptr, "CUDA0 is unavailable");
         mp.devices = devices;
+        llama_model_kv_override overrides[2] = {};
+        if (const char * passes = std::getenv("LOOP_PASSES")) {
+            std::strcpy(overrides[0].key, "gemma4.recurrent.default_passes");
+            overrides[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+            overrides[0].val_i64 = std::stoi(passes);
+            require(overrides[0].val_i64 > 0, "invalid loop count");
+            mp.kv_overrides = overrides;
+        }
         auto * model = llama_model_load_from_file(argv[1], mp);
         require(model != nullptr, "model load failed");
         const auto * vocab = llama_model_get_vocab(model);
@@ -108,14 +117,35 @@ int main(int argc, char ** argv) {
 
         auto cp = llama_context_default_params();
         cp.n_ctx = context;
+        if (const char * paged = std::getenv("LUMEN_PAGED_KV")) {
+            require(!std::strcmp(paged, "0") || !std::strcmp(paged, "1"), "invalid paged KV setting");
+            cp.kv_unified = true;
+            cp.kv_paged = *paged == '1';
+        }
+        if (const char * fp8 = std::getenv("LUMEN_FP8_KV")) {
+            require(!std::strcmp(fp8, "0") || !std::strcmp(fp8, "1"), "invalid FP8 KV setting");
+            cp.type_k = cp.type_v = *fp8 == '1' ? GGML_TYPE_F8_E4M3 : GGML_TYPE_F16;
+            cp.type_k_explicit = cp.type_v_explicit = true;
+        }
         cp.n_batch = 2048;
         cp.n_ubatch = 1024;
         cp.n_outputs_max = context/2;
         cp.n_threads = 18;
         cp.n_threads_batch = 18;
         cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        llama_adapter_lora * adapter = nullptr;
+        if (const char * path = std::getenv("AIKAR_DECISION_LORA")) {
+            if (*path) {
+                adapter = llama_adapter_lora_init(model, path);
+                require(adapter != nullptr, "adapter load failed");
+            }
+        }
         auto * ctx = llama_init_from_model(model, cp);
         require(ctx != nullptr, "context creation failed");
+        if (adapter) {
+            float scale = 1.0f;
+            require(llama_set_adapters_lora(ctx, &adapter, 1, &scale) == 0, "adapter activation failed");
+        }
         auto * batch = llama_batch_ext_init(ctx);
         require(batch != nullptr, "batch allocation failed");
         std::vector<float> base(n_vocab);
@@ -207,6 +237,9 @@ int main(int argc, char ** argv) {
         std::printf("cosine=%.12g top1_flips=%zu changed_vectors=%zu\n", cosine/count, flips, changed);
         llama_batch_ext_free(batch);
         llama_free(ctx);
+        if (adapter) {
+            llama_adapter_lora_free(adapter);
+        }
         llama_model_free(model);
         llama_backend_free();
         return exact && changed ? 1 : 0;

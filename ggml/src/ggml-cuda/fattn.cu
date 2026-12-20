@@ -1395,10 +1395,196 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
     return nullptr;
 }
 
+#if defined(GGML_CUDA_VOLTA_FP8) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+// Two queries share the decoded K and V. Each original 32-key warp still owns one softmax sum.
+template<int D>
+static __global__ void volta_gqa_decode(
+        const char * Q_ptr,
+        const char * K_ptr,
+        const char * V_ptr,
+        const char * mask_ptr,
+        const char * sinks_ptr,
+        const int  * KV_max_ptr,
+        const int  * KV_rows_ptr,
+        float      * dst_ptr,
+        float2     * dst_meta_ptr,
+        const float scale,
+        const float max_bias,
+        const float m0,
+        const float m1,
+        const uint32_t n_head_log2,
+        const float logit_softcap,
+        const int32_t ne00, const uint3   ne01, const int32_t ne02, const int32_t ne03,
+                            const int32_t nb01, const int32_t nb02, const int32_t nb03,
+        const int32_t ne10, const int32_t ne11, const int32_t ne12, const int32_t ne13,
+                            const int32_t nb11, const int32_t nb12, const int64_t nb13,
+                            const int32_t nb21, const int32_t nb22, const int64_t nb23,
+                            const int32_t ne31, const int32_t ne32, const int32_t ne33,
+                            const int32_t nb31, const int64_t nb32, const int64_t nb33) {
+    constexpr int span = D == 256 ? 64 : 32;
+    constexpr int sections = span/32;
+    const int t = threadIdx.y*32 + threadIdx.x;
+    const int lane = threadIdx.x;
+    const int head = blockIdx.z*2;
+    const int kv = head/(ne02/ne12);
+    const int start = blockIdx.y*span;
+    const int seg = t/(D/4);
+    const int x = (t%(D/4))*4;
+    __shared__ int rows[span];
+    __shared__ float scores[2][span];
+    __shared__ float hi[2][sections], sums[2][sections];
+    __shared__ float partial[2][D];
+    if (start >= KV_rows_ptr[1]) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int part = (head+j)*gridDim.y + blockIdx.y;
+            if (t == 0) {
+                dst_meta_ptr[part] = make_float2(-FLT_MAX/2.f, 0.f);
+            }
+            for (int c = t; c < D; c += 128) {
+                dst_ptr[part*D+c] = 0.f;
+            }
+        }
+        return;
+    }
+    if (t < span) {
+        rows[t] = fattn_block_row(KV_rows_ptr, start+t);
+    }
+    __syncthreads();
+#pragma unroll 2
+    for (int pos = threadIdx.y; pos < span; pos += 4) {
+        float dot[2] = {};
+        const char * key = K_ptr + kv*nb12 + int64_t(rows[pos])*nb11;
+#pragma unroll
+        for (int c = 0; c < D; c += 128) {
+            uint32_t bits;
+            ggml_cuda_memcpy_1<4>(&bits, key + c + lane*4);
+            half2 f[2];
+            volta_unpack_e4m3x4(bits, f[0], f[1]);
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                const float * q = reinterpret_cast<const float *>(Q_ptr + (head+j)*nb02) + c + lane*4;
+#pragma unroll
+                for (int i = 0; i < 2; ++i) {
+                    const float2 k = __half22float2(f[i]);
+                    dot[j] += k.x*(q[i*2]*scale);
+                    dot[j] += k.y*(q[i*2+1]*scale);
+                }
+            }
+        }
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            float val = warp_reduce_sum<32>(dot[j]);
+            if (lane == 0) {
+                val += fattn_mask_value(reinterpret_cast<const half *>(mask_ptr), nb31 < 0 ? nb31 : nb31/2, 0, start+pos);
+                scores[j][pos] = val;
+            }
+        }
+    }
+    __syncthreads();
+    if (t < 2*span) {
+        const int j = t/span;
+        const int pos = t%span;
+        const float val = scores[j][pos];
+        const float mx = warp_reduce_max<32>(fmaxf(-FLT_MAX/2.f, val + FATTN_KQ_MAX_OFFSET));
+        const float prob = expf(val-mx);
+        scores[j][pos] = prob;
+        if (lane == 0) {
+            hi[j][pos/32] = mx;
+        }
+    }
+    __syncthreads();
+    // The original vector kernel rescales each lane before the sum reduction.
+    if (t < 2*span) {
+        const int j = t/span;
+        const int pos = t%span;
+        const float mx = sections == 1 ? hi[j][0] : fmaxf(hi[j][0], hi[j][1]);
+        const float den = warp_reduce_sum<32>(scores[j][pos]*expf(hi[j][pos/32]-mx));
+        if (lane == 0) {
+            sums[j][pos/32] = den;
+        }
+    }
+    __syncthreads();
+    float result[2][4] = {};
+#pragma unroll 4
+    for (int i = 0; i < 32; ++i) {
+        const int pos = seg*32+i;
+        const char * value = V_ptr + kv*nb22 + int64_t(rows[pos])*nb21 + x;
+        uint32_t bits;
+        ggml_cuda_memcpy_1<4>(&bits, value);
+        half2 f[2];
+        volta_unpack_e4m3x4(bits, f[0], f[1]);
+#pragma unroll
+        for (int p = 0; p < 2; ++p) {
+            const float2 v = __half22float2(f[p]);
+#pragma unroll
+            for (int j = 0; j < 2; ++j) {
+                result[j][2*p] += v.x*scores[j][pos];
+                result[j][2*p+1] += v.y*scores[j][pos];
+            }
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const int part = (head+j)*gridDim.y + blockIdx.y;
+        const float mx = sections == 1 ? hi[j][0] : fmaxf(hi[j][0], hi[j][1]);
+        const float factor = expf(hi[j][seg]-mx);
+        if (t == 0) {
+            float den = sums[j][0];
+            if constexpr (sections == 2) {
+                den += sums[j][1];
+            }
+            dst_meta_ptr[part] = make_float2(mx, den);
+        }
+        if constexpr (sections == 2) {
+            if (seg == 0) {
+#pragma unroll
+                for (int c = 0; c < 4; ++c) {
+                    partial[j][x+c] = __fmul_rn(result[j][c], factor);
+                }
+            }
+            __syncthreads();
+        }
+        if (seg == sections-1) {
+#pragma unroll
+            for (int c = 0; c < 4; ++c) {
+                const float prev = sections == 1 ? 0.f : partial[j][x+c];
+                dst_ptr[part*D+x+c] = prev + __fmul_rn(result[j][c], factor);
+            }
+        }
+    }
+    GGML_UNUSED_VARS(sinks_ptr, KV_max_ptr, max_bias, m0, m1, n_head_log2, logit_softcap, ne00, ne01, ne03,
+        nb01, nb03, ne10, ne11, ne13, nb13, nb23, ne31, ne32, ne33, nb32, nb33);
+}
+#endif
+
 template<int D, ggml_type type>
 static void volta_rows_vec(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     constexpr int threads = D == 256 ? 64 : 32;
     constexpr bool f16 = type == GGML_TYPE_F16;
+#if defined(GGML_CUDA_VOLTA_FP8) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if constexpr (type == GGML_TYPE_F8_E4M3) {
+        const auto * q = dst->src[0];
+        const auto * k = dst->src[1];
+        const auto * mask = dst->src[3];
+        const int64_t width = dst->src[5]->ne[0];
+        if (dst->src[9] && mask && !dst->src[4] && mask->ne[2] == 1 && q->ne[1] == 1 && q->ne[3] == 1 &&
+                q->ne[2] == 16 && k->ne[2] == (D == 256 ? 8 : 2) && width > threads && width % threads == 0 &&
+                ggml_get_op_params_f32(dst, 1) == 0.0f && ggml_get_op_params_f32(dst, 2) == 0.0f) {
+            // Both grids must have one partition per tile to preserve the original reduction order.
+            int orig_blocks, pair_blocks;
+            auto orig = flash_attn_ext_vec<D, 1, 1, type, type, false, threads, true>;
+            CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&orig_blocks, orig, threads, 0));
+            CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&pair_blocks, volta_gqa_decode<D>, 128, 0));
+            const int sms = ggml_cuda_info().devices[ctx.device].nsm;
+            if (width/threads*16 <= orig_blocks*sms && width/threads*8 <= pair_blocks*sms) {
+                launch_fattn<D,1,2>(ctx, dst, volta_gqa_decode<D>, 4, 0, threads, false, false, false, false,
+                    WARP_SIZE, 0, false, false, dst->src[9]);
+                return;
+            }
+        }
+    }
+#endif
     auto kernel = flash_attn_ext_vec<D, 1, 1, type, type, false, threads, true>;
     launch_fattn<D, 1, 1>(ctx, dst, kernel, threads/WARP_SIZE, 0, threads, f16, f16, false, false,
         WARP_SIZE, 0, false, false, dst->src[9]);

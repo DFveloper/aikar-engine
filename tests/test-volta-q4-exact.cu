@@ -72,6 +72,67 @@ static void check_upload(bool gate) {
     ggml_backend_free(backend);
 }
 
+static __global__ void reference_adapter(const float2 * w, const float2 * x, const float * base, float * dst, float scale) {
+    const int row = (blockIdx.x*blockDim.x + threadIdx.x)/8;
+    const int lane = threadIdx.x%8;
+    const float2 a = w[row*8 + lane];
+    const float2 b = x[lane];
+    float sum = 0.0f;
+    ggml_cuda_mad(sum, a.x, b.x);
+    ggml_cuda_mad(sum, a.y, b.y);
+    sum = warp_reduce_sum<8>(sum);
+    if (lane == 0) {
+        dst[row] = base[row] + __fmul_rn(sum, scale);
+    }
+}
+
+static void check_qkv_decode() {
+    std::mt19937 gen(123);
+    auto x = allocate<float>(2816);
+    auto tmp = allocate<half>(2816);
+    auto ref = allocate<float>(8192);
+    auto dst = allocate<float>(8192);
+    for (int i = 0; i < 2816; ++i) {
+        x[i] = std::uniform_real_distribution<float>(-1.f, 1.f)(gen);
+    }
+    auto packed = [&](int rows) {
+        const int blocks = rows * 88;
+        auto w = allocate<uint4>(blocks + blocks/8);
+        auto scales = reinterpret_cast<half *>(w + blocks);
+        for (int i = 0; i < blocks; ++i) {
+            w[i] = make_uint4(gen(), gen(), gen(), gen());
+            scales[i] = __float2half(std::uniform_real_distribution<float>(0.001f, 0.25f)(gen));
+        }
+        return w;
+    };
+    auto q = packed(4096);
+    auto k = packed(2048);
+    auto v = packed(2048);
+    ggml_cuda_volta_q4_vec(q, x, tmp, ref,      4096, 2816, nullptr, nullptr, false, false, nullptr);
+    ggml_cuda_volta_q4_vec(k, x, tmp, ref+4096, 2048, 2816, nullptr, nullptr, false, false, nullptr);
+    ggml_cuda_volta_q4_vec(v, x, tmp, ref+6144, 2048, 2816, nullptr, nullptr, false, false, nullptr);
+    ggml_cuda_volta_q4_qkv(x, tmp, q, k, v, dst, dst+4096, dst+6144, nullptr);
+    GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+    GGML_ASSERT(std::memcmp(ref, dst, 8192*sizeof(float)) == 0);
+
+    auto rank = allocate<float2>(8);
+    auto adapter = allocate<float2>(4096*8);
+    std::uniform_real_distribution<float> dist(-1.f, 1.f);
+    for (int i = 0; i < 4096*8; ++i) {
+        adapter[i] = make_float2(dist(gen), dist(gen));
+        if (i < 8) {
+            rank[i] = make_float2(dist(gen), dist(gen));
+        }
+    }
+    reference_adapter<<<256, 128>>>(adapter, rank, ref, ref, 0.75f);
+    ggml_cuda_volta_q4_lora(q, tmp, dst, 4096, 2816, adapter, rank, 0.75f, nullptr);
+    GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+    GGML_ASSERT(std::memcmp(ref, dst, 4096*sizeof(float)) == 0);
+    for (void * p : std::vector<void *>{x, tmp, ref, dst, q, k, v, rank, adapter}) {
+        GGML_ASSERT(cudaFree(p) == cudaSuccess);
+    }
+}
+
 static void check_expert_mma(bool gate) {
     constexpr int rows = 115;
     const int k = gate ? 2816 : 704;
@@ -162,6 +223,7 @@ int main() {
     }
     check_upload(false);
     check_upload(true);
+    check_qkv_decode();
     check_expert_mma(true);
     check_expert_mma(false);
     std::mt19937 gen(48);

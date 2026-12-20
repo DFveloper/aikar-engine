@@ -1248,6 +1248,16 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
         return info;
     }
 
+    if (arch == "gemma4" || arch == "lumen4moe") {
+        const auto matches = [&](const char * key, uint32_t value) {
+            const int64_t id = gguf_find_key(gguf_ctx.get(), key);
+            return id >= 0 && gguf_get_kv_type(gguf_ctx.get(), id) == GGUF_TYPE_UINT32 && gguf_get_val_u32(gguf_ctx.get(), id) == value;
+        };
+        info.gemma4_moe_q4 = matches("general.file_type", LLAMA_FTYPE_MOSTLY_Q4_0) &&
+            matches("gemma4.embedding_length", 2816) && matches("gemma4.block_count", 30) &&
+            matches("gemma4.expert_count", 128) && matches("gemma4.expert_used_count", 8);
+    }
+
     const int64_t type_id = gguf_find_key(gguf_ctx.get(), (arch + ".decision.type").c_str());
     if (arch == "lumen4moe" && gguf_find_key(gguf_ctx.get(), "decision.version") >= 0) {
         info.decision_type = COMMON_DECISION_TYPE_GEMMA_DECIDE;

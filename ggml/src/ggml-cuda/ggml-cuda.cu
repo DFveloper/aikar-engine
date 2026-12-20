@@ -1154,17 +1154,47 @@ bool ggml_cuda_volta_expert_layout(const ggml_tensor * w) {
     return ctx->expert_groups.count(root->data) != 0;
 }
 
-template<bool Reverse>
-static __global__ void convert_expert_layout(block_q4_0 * raw, q4_expert_group * groups, int stride) {
-    const int i = blockIdx.x*blockDim.x + threadIdx.x;
-    const int pos = expert_tile_index(i, stride);
-    auto & g = groups[pos/32];
-    if constexpr (Reverse) {
-        memcpy(raw[i].qs, &g.quants[pos%32], 16);
-        raw[i].d = g.scales[pos%32];
-    } else {
-        memcpy(&g.quants[pos%32], raw[i].qs, 16);
-        g.scales[pos%32] = raw[i].d;
+// Transpose 32 expert rows in shared memory. Gate and up occupy separate halves of the source.
+template<int stride, bool reverse>
+static __global__ void volta_repack_experts(block_q4_0 * raw, q4_expert_group * groups) {
+    constexpr int cols = 22;
+    constexpr int words = cols * sizeof(block_q4_0) / sizeof(uint32_t);
+    __shared__ uint32_t tile[32][words];
+    const int lane = threadIdx.x % 32;
+    const int group = blockIdx.x / (stride / cols);
+    const int start = blockIdx.x % (stride / cols) * words;
+    auto transfer = [&]() {
+        for (int r = threadIdx.x / 32; r < 32; r += 8) {
+            const int row = stride == 88 ? group / 44 * 1408 + group % 44 * 16 + r % 16 + r / 16 * 704 : group * 32 + r;
+            auto * ptr = reinterpret_cast<uint32_t *>(raw) + row * (stride / cols * words) + start;
+#pragma unroll
+            for (int j = lane; j < words; j += 32) {
+                if constexpr (reverse) {
+                    ptr[j] = tile[r][j];
+                } else {
+                    tile[r][j] = ptr[j];
+                }
+            }
+        }
+    };
+    if constexpr (!reverse) {
+        transfer();
+        __syncthreads();
+    }
+    for (int c = threadIdx.x / 32; c < cols; c += 8) {
+        auto & g = groups[blockIdx.x * cols + c];
+        auto & b = reinterpret_cast<block_q4_0 *>(tile[lane])[c];
+        if constexpr (reverse) {
+            memcpy(b.qs, &g.quants[lane], 16);
+            b.d = g.scales[lane];
+        } else {
+            memcpy(&g.quants[lane], b.qs, 16);
+            g.scales[lane] = b.d;
+        }
+    }
+    if constexpr (reverse) {
+        __syncthreads();
+        transfer();
     }
 }
 
@@ -1177,9 +1207,10 @@ static void convert_expert_weight(const ggml_tensor * w, int groups, cudaStream_
     CUDA_CHECK(cudaMalloc(&scratch, bytes));
     for (int i = 0; i < groups; i += chunk) {
         auto * data = static_cast<q4_expert_group *>(w->data) + i;
-        convert_expert_layout<Reverse><<<chunk/8,256,0,stream>>>(
+        auto kernel = w->ne[0] == 2816 ? volta_repack_experts<88, Reverse> : volta_repack_experts<22, Reverse>;
+        kernel<<<chunk/22,256,0,stream>>>(
             static_cast<block_q4_0 *>(Reverse ? scratch : static_cast<void *>(data)),
-            Reverse ? data : static_cast<q4_expert_group *>(scratch), w->ne[0]/32);
+            Reverse ? data : static_cast<q4_expert_group *>(scratch));
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaMemcpyAsync(data, scratch, bytes, cudaMemcpyDeviceToDevice, stream));
     }
@@ -5755,14 +5786,14 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 }
 
 #ifdef GGML_CUDA_VOLTA_FP16
-static __global__ void volta_residual_norm(const float4 * x, const float4 * post, const float4 * residual,
-                                          const float * scale, const float4 * pre, float4 * out, float4 * norm,
-                                          float eps1, float eps2) {
-    __shared__ float sums[2][32];
+template<bool Router>
+static __device__ __forceinline__ void volta_finish_norm(float4 a, const float4 * post, const float4 * residual,
+        const float * scale, const float4 * pre, float4 * out, float4 * norm,
+        float eps1, float eps2, float router_scale, float (*sums)[32]) {
     const int i = threadIdx.x;
     const int j = blockIdx.x*704 + i;
-    const float4 a = x[j], b = post[i], c = residual[j], d = pre[i];
-    const float s = *scale;
+    const float4 b = post[i], c = residual[j], d = pre[i];
+    const float s = Router ? 1.0f : *scale;
     const float sum1 = block_reduce<block_reduce_method::SUM,704>(a.x*a.x+a.y*a.y+a.z*a.z+a.w*a.w, sums[0]);
     const float inv1 = rsqrtf(sum1/2816.f + eps1);
     const float4 v = make_float4((inv1*a.x*b.x+c.x)*s, (inv1*a.y*b.y+c.y)*s,
@@ -5770,12 +5801,29 @@ static __global__ void volta_residual_norm(const float4 * x, const float4 * post
     out[j] = v;
     const float sum2 = block_reduce<block_reduce_method::SUM,704>(v.x*v.x+v.y*v.y+v.z*v.z+v.w*v.w, sums[1]);
     const float inv2 = rsqrtf(sum2/2816.f + eps2);
-    norm[j] = make_float4(inv2*v.x*d.x, inv2*v.y*d.y, inv2*v.z*d.z, inv2*v.w*d.w);
+    auto apply = [=](float value, float weight) {
+        const float normalized = inv2*value;
+        return (Router ? normalized*router_scale : normalized)*weight;
+    };
+    norm[j] = make_float4(apply(v.x,d.x), apply(v.y,d.y), apply(v.z,d.z), apply(v.w,d.w));
 }
 
-static __global__ void volta_branch_norm(const float4 * x, const float4 * wx, const float4 * y, const float4 * wy,
-                                         float4 * dst, float eps1, float eps2) {
+template<bool Router>
+static __global__ void volta_residual_norm(const float4 * x, const float4 * post, const float4 * residual,
+                                          const float * scale, const float4 * pre, float4 * out, float4 * norm,
+                                          float eps1, float eps2, float router_scale) {
     __shared__ float sums[2][32];
+    const int i = threadIdx.x;
+    const int j = blockIdx.x*704 + i;
+    volta_finish_norm<Router>(x[j], post, residual, scale, pre, out, norm, eps1, eps2, router_scale, sums);
+}
+
+template<bool Finish>
+static __global__ void volta_branch_norm(const float4 * x, const float4 * wx, const float4 * y, const float4 * wy,
+                                         float4 * dst, float eps1, float eps2, const float4 * post,
+                                         const float4 * residual, const float * scale, const float4 * pre,
+                                         float4 * norm, float eps3, float eps4) {
+    __shared__ float sums[Finish ? 4 : 2][32];
     const int i = threadIdx.x;
     const int j = blockIdx.x*704 + i;
     const float4 a = x[j], b = wx[i], c = y[j], d = wy[i];
@@ -5785,8 +5833,13 @@ static __global__ void volta_branch_norm(const float4 * x, const float4 * wx, co
     const float v = rsqrtf(sum2/2816.f + eps2);
     // The first branch rounds before the fused multiply-add in the second branch.
     auto join = [=](float x, float w, float y, float z) { return __fmul_rn(u*x,w) + v*y*z; };
-    dst[j] = make_float4(join(a.x,b.x,c.x,d.x), join(a.y,b.y,c.y,d.y),
-                         join(a.z,b.z,c.z,d.z), join(a.w,b.w,c.w,d.w));
+    const float4 z = make_float4(join(a.x,b.x,c.x,d.x), join(a.y,b.y,c.y,d.y),
+                                 join(a.z,b.z,c.z,d.z), join(a.w,b.w,c.w,d.w));
+    if constexpr (!Finish) {
+        dst[j] = z;
+    } else {
+        volta_finish_norm<false>(z, post, residual, scale, pre, dst, norm, eps3, eps4, 1.0f, sums+2);
+    }
 }
 
 static bool volta_norm_input_ok(const ggml_tensor * src, const ggml_tensor * dst, bool inplace) {
@@ -5795,9 +5848,93 @@ static bool volta_norm_input_ok(const ggml_tensor * src, const ggml_tensor * dst
     return (inplace && a == b) || a + ggml_nbytes(src) <= b || b + ggml_nbytes(dst) <= a;
 }
 
+template<typename T>
+static __global__ void volta_store_kv(const float * k, const float * v, const int * rows, T * keys, T * values, int width) {
+    const int col = blockIdx.x*blockDim.x + threadIdx.x;
+    const int token = blockIdx.y;
+    const int64_t dst = int64_t(rows[token])*width + col;
+    const int src = token*width + col;
+    keys[dst] = ggml_cuda_cast<T>(k[src]);
+    values[dst] = ggml_cuda_cast<T>(v[src]);
+}
+
+static bool volta_try_qkv(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, int i) {
+    static const bool vec = (ggml_cuda_env_int("GGML_CUDA_VOLTA_Q4_VEC_FP16", 0) & 1) != 0;
+    auto ** n = graph->nodes + i;
+    if (!vec || i + 2 >= graph->n_nodes || n[0]->ne[0] != 4096 || !ggml_is_vector(n[0]) ||
+            n[1]->op != GGML_OP_MUL_MAT || n[2]->op != GGML_OP_MUL_MAT) {
+        return false;
+    }
+    const auto * x = n[0]->src[1];
+    if (x->ne[0] != 2816 || !ggml_is_vector(x) || uintptr_t(x->data) % 16) {
+        return false;
+    }
+    for (int j = 0; j < 3; ++j) {
+        bool upper = false;
+        const auto * w = n[j]->src[0];
+        if (n[j]->src[1] != x || n[j]->ne[0] != (j == 0 ? 4096 : 2048) ||
+                !(n[j]->flags & GGML_TENSOR_FLAG_COMPUTE) || !packed_q4_supported(n[j], ctx.device) ||
+                !ggml_cuda_volta_q4_cached(w) || ggml_cuda_volta_q4_pair(w, upper) ||
+                ggml_cuda_internal_async_reads(ctx, n[j])) {
+            return false;
+        }
+        for (int k = 0; k < j; ++k) {
+            if (!volta_norm_input_ok(n[j], n[k], false)) { return false; }
+        }
+    }
+    const int outputs[] = { i, i+1, i+2 };
+    if (!ggml_cuda_check_fusion_memory_ranges(graph, i, 3, outputs, 3)) { return false; }
+    ggml_cuda_pool_alloc<half> tmp(ctx.pool(), 2816);
+    ggml_cuda_volta_q4_qkv(static_cast<const float *>(x->data), tmp.get(),
+        n[0]->src[0]->data, n[1]->src[0]->data, n[2]->src[0]->data,
+        static_cast<float *>(n[0]->data), static_cast<float *>(n[1]->data), static_cast<float *>(n[2]->data), ctx.stream());
+    CUDA_CHECK(cudaGetLastError());
+    return true;
+}
+
+static int volta_try_store_kv(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, int i) {
+    const auto * k = graph->nodes[i];
+    const auto * pool = k->view_src;
+    if (!pool || pool->ne[2] != 2 || k->view_offs != 0 || k->ne[0]%256 ||
+            pool->ne[0] != k->ne[0] || !ggml_is_contiguous(pool) ||
+            (k->type != GGML_TYPE_F16 && k->type != GGML_TYPE_F8_E4M3) ||
+            strncmp(pool->name, "paged_kv_l", 10) != 0) {
+        return 0;
+    }
+    int j = i+1;
+    while (j < graph->n_nodes && graph->nodes[j]->op == GGML_OP_VIEW) { ++j; }
+    if (j == graph->n_nodes) { return 0; }
+    const auto * v = graph->nodes[j];
+    const auto * rows = k->src[1];
+    if (v->op != GGML_OP_SET_ROWS || !(v->flags & GGML_TENSOR_FLAG_COMPUTE) || v->view_src != pool ||
+            v->view_offs != pool->nb[2] || v->type != k->type || !ggml_are_same_shape(k, v) ||
+            v->src[1] != rows || rows->type != GGML_TYPE_I32 || !ggml_is_vector(rows) ||
+            !ggml_is_contiguous(rows) || rows->ne[0] == 0 || rows->ne[0] > 65535 ||
+            k->ne[0] > 8192 || !volta_norm_input_ok(rows, pool, false) || ggml_cuda_internal_async_reads(ctx, v)) {
+        return 0;
+    }
+    for (const auto * op : {k, v}) {
+        const auto * data = op->src[0];
+        if (!ggml_is_matrix(op) || !ggml_is_contiguous(op) || data->type != GGML_TYPE_F32 ||
+                !ggml_is_contiguous(data) || !volta_norm_input_ok(data, pool, false)) { return 0; }
+    }
+    auto launch = [&](auto * keys, auto * values) {
+        volta_store_kv<<<dim3(k->ne[0]/256, rows->ne[0]),256,0,ctx.stream()>>>(
+            static_cast<const float *>(k->src[0]->data), static_cast<const float *>(v->src[0]->data),
+            static_cast<const int *>(rows->data), keys, values, int(k->ne[0]));
+    };
+    if (k->type == GGML_TYPE_F16) {
+        launch(static_cast<half *>(k->data), static_cast<half *>(v->data));
+    } else {
+        launch(static_cast<ggml_fp8_e4m3_t *>(k->data), static_cast<ggml_fp8_e4m3_t *>(v->data));
+    }
+    CUDA_CHECK(cudaGetLastError());
+    return j-i;
+}
+
 static int volta_try_residual_norm(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, int i) {
     const ggml_op ops[] = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_RMS_NORM, GGML_OP_MUL };
-    const int outputs[] = { i+3, i+5 };
+    const ggml_op router_ops[] = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_RMS_NORM, GGML_OP_SCALE, GGML_OP_MUL };
     auto ** n = graph->nodes + i;
     if (i+4 >= graph->n_nodes || n[0]->ne[0] != 2816 || !ggml_is_matrix(n[0]) || n[0]->ne[1] > 8192) {
         return 0;
@@ -5830,14 +5967,52 @@ static int volta_try_residual_norm(ggml_backend_cuda_context & ctx, ggml_cgraph 
                 }
             }
         }
-        volta_branch_norm<<<n[0]->ne[1],704,0,ctx.stream()>>>(static_cast<const float4 *>(n[0]->src[0]->data),
+        // Keep both normalized branches in registers through the next attention input.
+        const auto can_finish = [&]() {
+            const ggml_op chain[] = { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD,
+                                      GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_MUL, GGML_OP_RMS_NORM, GGML_OP_MUL };
+            const int results[] = { i+8, i+10 };
+            if (i+10 >= graph->n_nodes || !ggml_can_fuse_subgraph(graph, i, 11, chain, results, 2) ||
+                    !volta_norm_input_ok(n[8], n[10], false)) { return false; }
+            for (int k = 5; k <= 10; ++k) {
+                if (!aligned(n[k]) || !ggml_are_same_shape(n[0], n[k]) || n[k]->src[0] != n[k-1] ||
+                        ggml_cuda_internal_async_reads(ctx, n[k])) { return false; }
+            }
+            if (!ggml_is_scalar(n[8]->src[1]) || n[8]->src[1]->type != GGML_TYPE_F32 ||
+                    !ggml_are_same_shape(n[0], n[7]->src[1]) || ggml_nelements(n[6]->src[1]) != 2816 ||
+                    ggml_nelements(n[10]->src[1]) != 2816) { return false; }
+            for (int k : {0, 1, 2, 3, 6, 7, 8, 10}) {
+                const auto * src = n[k]->src[k == 0 || k == 2 ? 0 : 1];
+                const bool inplace = k == 0 || k == 2 || k == 7;
+                if ((k != 8 && !aligned(src)) || !volta_norm_input_ok(src, n[8], inplace) ||
+                        !volta_norm_input_ok(src, n[10], inplace)) { return false; }
+                for (int j = 0; j < k; ++j) {
+                    if (src == n[j]) { return false; }
+                }
+            }
+            return true;
+        };
+        const bool finish = can_finish();
+        auto kernel = finish ? volta_branch_norm<true> : volta_branch_norm<false>;
+        kernel<<<n[0]->ne[1],704,0,ctx.stream()>>>(static_cast<const float4 *>(n[0]->src[0]->data),
             static_cast<const float4 *>(n[1]->src[1]->data), static_cast<const float4 *>(n[2]->src[0]->data),
-            static_cast<const float4 *>(n[3]->src[1]->data), static_cast<float4 *>(n[4]->data),
-            ggml_get_op_params_f32(n[0], 0), ggml_get_op_params_f32(n[2], 0));
+            static_cast<const float4 *>(n[3]->src[1]->data), static_cast<float4 *>(n[finish ? 8 : 4]->data),
+            ggml_get_op_params_f32(n[0], 0), ggml_get_op_params_f32(n[2], 0),
+            finish ? static_cast<const float4 *>(n[6]->src[1]->data) : nullptr,
+            finish ? static_cast<const float4 *>(n[7]->src[1]->data) : nullptr,
+            finish ? static_cast<const float *>(n[8]->src[1]->data) : nullptr,
+            finish ? static_cast<const float4 *>(n[10]->src[1]->data) : nullptr,
+            finish ? static_cast<float4 *>(n[10]->data) : nullptr,
+            finish ? ggml_get_op_params_f32(n[5], 0) : 0.f, finish ? ggml_get_op_params_f32(n[9], 0) : 0.f);
         CUDA_CHECK(cudaGetLastError());
-        return 4;
+        return finish ? 10 : 4;
     }
-    if (!ggml_can_fuse_subgraph(graph, i, 6, ops, outputs, 2) || !volta_norm_input_ok(n[3], n[5], false)) {
+    const bool router = n[3]->op == GGML_OP_RMS_NORM;
+    const int residual_idx = router ? 2 : 3;
+    const int outputs[] = { i+residual_idx, i+5 };
+    if (i+5 >= graph->n_nodes || !ggml_can_fuse_subgraph(graph, i, 6, router ? router_ops : ops, outputs, 2) ||
+            !volta_norm_input_ok(n[residual_idx], n[5], false) ||
+            (router && ggml_get_op_params_f32(n[4], 1) != 0.0f)) {
         return 0;
     }
     for (int k = 0; k < 6; ++k) {
@@ -5849,16 +6024,17 @@ static int volta_try_residual_norm(ggml_backend_cuda_context & ctx, ggml_cgraph 
     const auto * x = n[0]->src[0];
     const auto * post = n[1]->src[1];
     const auto * residual = n[2]->src[1];
-    const auto * scale = n[3]->src[1];
+    const auto * scale = router ? nullptr : n[3]->src[1];
     const auto * pre = n[5]->src[1];
     if (!aligned(x) || !aligned(post) || !aligned(residual) || !aligned(pre) ||
             !ggml_are_same_shape(x, residual) || ggml_nelements(post) != 2816 || ggml_nelements(pre) != 2816 ||
-            !ggml_is_scalar(scale) || scale->type != GGML_TYPE_F32) {
+            (!router && (!ggml_is_scalar(scale) || scale->type != GGML_TYPE_F32))) {
         return 0;
     }
     for (const auto * src : {x, post, residual, scale, pre}) {
+        if (!src) { continue; }
         const bool inplace = src == x || src == residual;
-        if (!volta_norm_input_ok(src, n[3], inplace) || !volta_norm_input_ok(src, n[5], inplace)) {
+        if (!volta_norm_input_ok(src, n[residual_idx], inplace) || !volta_norm_input_ok(src, n[5], inplace)) {
             return 0;
         }
         for (int k = 0; k < 6; ++k) {
@@ -5867,11 +6043,13 @@ static int volta_try_residual_norm(ggml_backend_cuda_context & ctx, ggml_cgraph 
             }
         }
     }
-    volta_residual_norm<<<n[0]->ne[1],704,0,ctx.stream()>>>(static_cast<const float4 *>(x->data),
+    auto kernel = router ? volta_residual_norm<true> : volta_residual_norm<false>;
+    kernel<<<n[0]->ne[1],704,0,ctx.stream()>>>(static_cast<const float4 *>(x->data),
         static_cast<const float4 *>(post->data), static_cast<const float4 *>(residual->data),
-        static_cast<const float *>(scale->data), static_cast<const float4 *>(pre->data),
-        static_cast<float4 *>(n[3]->data), static_cast<float4 *>(n[5]->data),
-        ggml_get_op_params_f32(n[0], 0), ggml_get_op_params_f32(n[4], 0));
+        router ? nullptr : static_cast<const float *>(scale->data), static_cast<const float4 *>(pre->data),
+        static_cast<float4 *>(n[residual_idx]->data), static_cast<float4 *>(n[5]->data),
+        ggml_get_op_params_f32(n[0], 0), ggml_get_op_params_f32(n[residual_idx+1], 0),
+        router ? ggml_get_op_params_f32(n[4], 0) : 1.0f);
     CUDA_CHECK(cudaGetLastError());
     return 5;
 }
@@ -6084,6 +6262,10 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
 
     ggml_tensor * node = cgraph->nodes[i];
 #ifdef GGML_CUDA_VOLTA_FP16
+    if (!disable_volta_fusion && node->op == GGML_OP_SET_ROWS &&
+            ggml_cuda_info().devices[cuda_ctx->device].cc == GGML_CUDA_CC_VOLTA) {
+        if (int skip = volta_try_store_kv(*cuda_ctx, cgraph, i)) { return skip; }
+    }
     if (!disable_volta_fusion && node->op == GGML_OP_SUB &&
             ggml_cuda_info().devices[cuda_ctx->device].cc == GGML_CUDA_CC_VOLTA &&
             volta_try_recurrent_write(*cuda_ctx, cgraph, i)) {
@@ -6093,6 +6275,9 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
         if (int skip = volta_try_residual_norm(*cuda_ctx, cgraph, i)) {
             return skip;
         }
+    }
+    if (!disable_volta_fusion && node->op == GGML_OP_MUL_MAT && volta_try_qkv(*cuda_ctx, cgraph, i)) {
+        return 2;
     }
     const bool parallel_rank = node->op == GGML_OP_MUL_MAT && (node->src[0]->type == GGML_TYPE_Q4_0 ||
             (node->src[0]->type == GGML_TYPE_F32 && node->ne[0] == 128 && node->src[0]->ne[0] == 2816)) &&
@@ -6141,6 +6326,34 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
                 const int k = w->ne[0];
                 ggml_cuda_pool_alloc<half> tmp(cuda_ctx->pool(), k);
                 auto fn = k == 2816 ? volta_rank16_mul<2816,true> : k == 4096 ? volta_rank16_mul<4096,true> : volta_rank16_mul<8192,true>;
+                // Keep the rank vector private and add its projection before the Q4 result leaves the CTA.
+                const ggml_op chain[] = { GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_MUL, GGML_OP_MUL_MAT, GGML_OP_SCALE, GGML_OP_ADD };
+                const int result[] = { i+5 };
+                if (i+5 < cgraph->n_nodes && ggml_can_fuse_subgraph(cgraph, i, 6, chain, result, 1)) {
+                    const auto * expand = cgraph->nodes[i+3];
+                    const auto * b = expand->src[0];
+                    const auto * scale = cgraph->nodes[i+4];
+                    const auto * add = cgraph->nodes[i+5];
+                    if (expand->src[1] == mul && scale->src[0] == expand && add->src[0] == node && add->src[1] == scale &&
+                            b->type == GGML_TYPE_F32 && b->ne[0] == 16 && ggml_is_matrix(b) && ggml_is_contiguous(b) &&
+                            b->buffer && ggml_backend_buffer_is_cuda(b->buffer) && uintptr_t(b->data)%alignof(float2) == 0 &&
+                            !ggml_get_src_scale(expand, 0) && !ggml_get_src_scale(expand, 1) &&
+                            ggml_get_op_params_f32(scale, 1) == 0.0f && ggml_are_same_shape(node, expand) &&
+                            ggml_are_same_shape(node, add) && ggml_is_contiguous(add) && add->type == GGML_TYPE_F32 &&
+                            !ggml_cuda_internal_async_reads(*cuda_ctx, expand) && !ggml_cuda_internal_async_reads(*cuda_ctx, scale) &&
+                            !ggml_cuda_internal_async_reads(*cuda_ctx, add) && volta_norm_input_ok(b, add, false) &&
+                            volta_norm_input_ok(base, add, false)) {
+                        ggml_cuda_pool_alloc<float> latent(cuda_ctx->pool(), 16);
+                        fn<<<16+(k+511)/512, 256, 0, cuda_ctx->stream()>>>(static_cast<const float2 *>(w->data),
+                            static_cast<const float2 *>(x->data), static_cast<const float *>(mod->data), latent.get(),
+                            reinterpret_cast<half2 *>(tmp.get()), nullptr, nullptr);
+                        ggml_cuda_volta_q4_lora(base->data, tmp.get(), static_cast<float *>(add->data), node->ne[0], k,
+                            static_cast<const float2 *>(b->data), reinterpret_cast<const float2 *>(latent.get()),
+                            ggml_get_op_params_f32(scale, 0), cuda_ctx->stream());
+                        CUDA_CHECK(cudaGetLastError());
+                        return 5;
+                    }
+                }
                 fn<<<16+(k+511)/512, 256, 0, cuda_ctx->stream()>>>(static_cast<const float2 *>(w->data), static_cast<const float2 *>(x->data),
                     static_cast<const float *>(mod->data), static_cast<float *>(mul->data), reinterpret_cast<half2 *>(tmp.get()), nullptr, nullptr);
                 ggml_cuda_volta_q4_vec(node->src[0]->data, nullptr, tmp.get(), static_cast<float *>(node->data),
@@ -8383,7 +8596,8 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
     CUDA_CHECK(cudaGetDeviceProperties(&prop, ggml_cuda_get_physical_device(ctx->device)));
 
     // Check if UMA is explicitly enabled via environment variable
-    bool is_uma = prop.integrated > 0 || ggml_cuda_unified_memory_enabled();
+    // Device discovery can run before the server selects its allocation policy.
+    bool is_uma = prop.integrated > 0 || ggml_cuda_env_flag("GGML_CUDA_ENABLE_UNIFIED_MEMORY");
 
     if (is_uma) {
         // For UMA systems (like DGX Spark), use system memory info
@@ -9280,6 +9494,9 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
         }
         if (has_volta) {
             features.push_back({ "VOLTA_NVFP4", "1"});
+#if defined(GGML_CUDA_VOLTA_FP16) && defined(GGML_CUDA_VOLTA_FP8)
+            features.push_back({ "VOLTA_Q4_FP16", "1" });
+#endif
         }
         if (has_fp4) {
             features.push_back({ "BLACKWELL_NATIVE_FP4", "1"});

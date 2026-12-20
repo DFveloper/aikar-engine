@@ -175,6 +175,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `-cms, --checkpoint-min-step N` | minimum spacing between context checkpoints in tokens (default: 8192, 0 = no minimum)<br/>(env: LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT) |
 | `-cram, --cache-ram N` | set the maximum cache size in MiB (default: 8192, 0 for decision models, -1 - no limit, 0 - disable)[(more info)](https://github.com/ggml-org/llama.cpp/pull/16391)<br/>(env: LLAMA_ARG_CACHE_RAM) |
 | `--prefill-chunk-size N` | cap the total number of text prompt tokens added per batch. Paged KV defaults to 512 during decode. Set 0 to disable chunking. Image chunks remain atomic. |
+| `--kv-paged`, `--no-kv-paged` | enable or disable paged KV. The standalone server selects it automatically for supported single V100 configurations. |
 | `--cache-prefix-gpu` | retain compatible text prompt prefixes in the existing paged KV pool; requires `--kv-paged` (default: disabled) |
 | `--cache-prefix-gpu-mib N` | maximum unique retained KV page bytes in MiB (default: 256); metadata is capped at 16 MiB |
 | `-kvu, --kv-unified, -no-kvu, --no-kv-unified` | use single unified KV buffer shared across all sequences (default: enabled if number of slots is auto)<br/>(env: LLAMA_ARG_KV_UNIFIED) |
@@ -434,6 +435,10 @@ Related flags: `--cors-origins`, `--cors-methods`, `--cors-headers`, `--cors-cre
 If your host reaches the internet through a corporate proxy, export `HTTP_PROXY` and `HTTPS_PROXY` before running commands that download models (e.g. `export HTTPS_PROXY=http://proxy.example.com:8080`). Hosts listed in `NO_PROXY` and loopback addresses are contacted directly.
 
 ### Paged decode scheduling
+
+On CUDA builds with the Volta CUTLASS kernels, the standalone server recognizes Lumen 4 MoE and Gemma 4 Q4_0 by GGUF architecture and dimensions (30 layers, width 2816, 128 experts, top 8). With no device list it selects one V100 with at least 15 GiB free. The profile uses packed Q4 weights, FP16 activations, Flash Attention and a microbatch of up to 1152 tokens. It preserves the KV precision. Use `-ctk f8_e4m3 -ctv f8_e4m3` to select FP8.
+
+The profile enables paged KV for matching FP16 or FP8 caches. Use `--no-kv-paged` to compare with the regular cache. Explicit batch, fitting, checkpoint, cache and CUDA environment settings take precedence. CPU inference, explicit multi-device splits and speculative decoding keep their normal defaults. Bitwise comparisons must use the same activation and KV precision, weights, adapters and loop count.
 
 With `--kv-paged`, the server schedules decode tokens first and fills the remaining batch and microbatch capacity with text prompt chunks. An isolated prompt can use the full batch. With several text prompts and no decode, each prompt can contribute up to 512 tokens per microbatch. During decode all prompts share a 512-token budget. An explicit chunk size overrides the automatic policy. Without paged KV, chunking is off by default and an explicit limit applies while slots are generating.
 

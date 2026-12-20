@@ -638,6 +638,11 @@ struct common_params {
     bool ctx_shift         = false; // context shift on infinite text generation
     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
     bool kv_paged           = false;
+    bool kv_paged_set       = false;
+    bool kv_unified_set     = false;
+    bool ubatch_set         = false;
+    bool fit_set            = false;
+    bool checkpoints_set    = false;
     uint32_t kv_paged_block_size = 16;
     uint32_t kv_paged_n_blocks = 0;
     bool kv_unified        = false; // enable unified KV cache
@@ -1163,6 +1168,7 @@ common_decision_type common_get_decision_type(const struct llama_model * model);
 
 // metadata of a GGUF file, read without loading the model
 struct common_gguf_info {
+    bool gemma4_moe_q4 = false;
     common_decision_type decision_type = COMMON_DECISION_TYPE_UNKNOWN; // UNKNOWN if the file is missing, unreadable, or invalid
     uint32_t             n_ctx_train   = 0;                            // 0 if unknown
     bool                 has_chat_tmpl = false;                        // has the default tokenizer.chat_template

@@ -21,6 +21,10 @@ void ggml_cuda_volta_q4_experts(const float * x, const void * w, float * dst, ha
 void ggml_cuda_volta_q4_ffn(const float * x, const void * gate, const void * down, const float * scales,
         float * dst, half * input, half * hidden, const int * src, const int * out,
         const ggml_cuda_mm_id_tile_spec * tiles, int count, int tokens, cudaStream_t stream, bool tiled = false);
+void ggml_cuda_volta_q4_lora(const void * w, const half * x, float * dst, int n, int k,
+                              const float2 * adapter, const float2 * rank, float alpha, cudaStream_t stream);
+void ggml_cuda_volta_q4_qkv(const float * x, half * tmp, const void * q, const void * k, const void * v,
+                             float * qo, float * ko, float * vo, cudaStream_t stream);
 void ggml_cuda_volta_q4_vec(const void * w, const float * x, half * tmp, float * dst, int n, int k,
         const int * ids, const void * mate, bool upper, bool fuse, cudaStream_t stream);
 void ggml_cuda_volta_q4_down_vec(const void * w, const float * x, half * tmp, float * dst,

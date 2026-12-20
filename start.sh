@@ -87,7 +87,7 @@ fi
 ubatch=${UBATCH_SIZE:-$default_batch}
 batch=${BATCH_SIZE:-$ubatch}
 
-# Use managed KV on a single V100. Both V100s can hold all experts and KV in device memory.
+# Expert parallelism mirrors KV on both V100s. Keep long contexts demand-paged.
 n_cpu_moe=${N_CPU_MOE:-8}
 moe_cache_mib=${MOE_CACHE_MIB:-}
 if (( dual )); then
@@ -122,16 +122,28 @@ fi
 if (( batch < ubatch )); then
     batch=$ubatch
 fi
-options+=(-ctk "$kv_type" -ctv "$kv_type" --override-kv "gemma4.recurrent.default_passes=int:${LOOP_PASSES:-4}")
+options+=(-ctk "$kv_type" -ctv "$kv_type")
+case "${model##*/}" in
+    [Gg]emma-4-*|[Gg]emma4-*)
+        alias_name=Gemma-4
+        if [[ -n ${AIKAR_DECISION_LORA:-} ]]; then
+            options+=(--lora "$AIKAR_DECISION_LORA")
+        fi
+        ;;
+    *)
+        alias_name=Lumen-4-MoE
+        options+=(--lora "${AIKAR_DECISION_LORA:-$model}" --override-kv "gemma4.recurrent.default_passes=int:${LOOP_PASSES:-4}")
+        ;;
+esac
 
 case "${LUMEN_PAGED_KV:-1}" in
     1) options+=(--kv-paged) ;;
-    0) ;;
+    0) options+=(--no-kv-paged) ;;
     *) echo "LUMEN_PAGED_KV must be 0 or 1" >&2; exit 1 ;;
 esac
 
-exec "$bin/llama-server" -m "$model" --alias Lumen-4-MoE \
-    --lora "${AIKAR_DECISION_LORA:-$model}" --mmproj "${MMPROJ:-$dir/mmproj-F16-volta.gguf}" \
+exec "$bin/llama-server" -m "$model" --alias "$alias_name" \
+    --mmproj "${MMPROJ:-$dir/mmproj-F16-volta.gguf}" \
     --path "$root/ui/apps/chat/dist" --host "${HOST:-0.0.0.0}" --port "${PORT:-11435}" \
     -ngl "${GPU_LAYERS:-99}" "${options[@]}" -fit off -np "$slots" -c "${CTX_SIZE:-262144}" -kvu \
     -b "$batch" -ub "$ubatch" --ctx-checkpoints "${CTX_CHECKPOINTS:-0}" -fa on --no-warmup --logit-bias 20470-1.5,29202-1.25,68755-1.25,38403-1.25,6481-2.0,17667+0.25,101+1.4375 "$@"
