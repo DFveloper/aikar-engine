@@ -5,13 +5,8 @@ root=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
 dir=${LUMEN_DIR:-/mnt/openwebui/AIKAR/Lumen-4-Pulsar}
 model=${LUMEN_MODEL:-$dir/Lumen-4-MoE-Rocovite-Alpha-long01-GEV.gguf}
 primary=GPU-3eefa6e2-21d9-ff3b-d17f-2ba8626e8c92
-secondary=GPU-273978e4-75bc-9522-1b04-2f7314704d05
-if [[ -z ${CUDA_VISIBLE_DEVICES+x} ]]; then
-    CUDA_VISIBLE_DEVICES=$primary
-    if [[ ${LUMEN_FP8_KV:-1} == 1 ]] && nvidia-smi -i "$secondary" --query-gpu=uuid --format=csv,noheader 2>/dev/null | grep -Fxq "$secondary"; then
-        CUDA_VISIBLE_DEVICES+=",$secondary"
-    fi
-fi
+# Use one V100 by default. An explicit two-device list enables the dual profile.
+CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-$primary}
 export CUDA_VISIBLE_DEVICES
 case "$CUDA_VISIBLE_DEVICES" in
     ""|,*|*,|*,*,*) echo "Select one or two GPUs with CUDA_VISIBLE_DEVICES" >&2; exit 1 ;;
@@ -57,6 +52,9 @@ image_max_tokens=${IMAGE_MAX_TOKENS:-1120}
 options=(--no-mmproj-offload --image-max-tokens "$image_max_tokens")
 default_mmproj=none
 default_slots=1
+if [[ $kv_type == f8_e4m3 ]]; then
+    default_slots=4
+fi
 if (( dual )); then
     default_mmproj=CUDA1
     default_slots=16
