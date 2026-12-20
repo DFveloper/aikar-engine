@@ -92,6 +92,9 @@ static __global__ void rope_norm(const T *            x,
         } else if constexpr (std::is_same_v<half, D>) {
             half2 v = make_half2(x0, x1);
             ggml_cuda_memcpy_1<4>(dst + idst, &v);
+        } else if constexpr (std::is_same_v<ggml_fp8_e4m3_t, D>) {
+            const __align__(2) D v[2] = { ggml_cuda_cast<D>(x0), ggml_cuda_cast<D>(x1) };
+            ggml_cuda_memcpy_1<sizeof(v)>(dst + idst, v);
         } else if constexpr (std::is_same_v<nv_bfloat16, D>) {
             const __align__(4) nv_bfloat16 v[2] = { ggml_cuda_cast<nv_bfloat16>(x0), ggml_cuda_cast<nv_bfloat16>(x1) };
             ggml_cuda_memcpy_1<sizeof(v)>(dst + idst, v);
@@ -658,6 +661,11 @@ void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
                                                  s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
                                                  ext_factor, attn_factor, corr_dims, freq_factors, row_indices,
                                                  set_rows_stride, inplace, stream);
+        } else if (src0->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F8_E4M3) {
+            rope_neox_cuda<forward, float, ggml_fp8_e4m3_t>((const float *) src0_d, (ggml_fp8_e4m3_t *) dst_d, ne00, ne01, ne02, s01, s02,
+                                                 s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
+                                                 ext_factor, attn_factor, corr_dims, freq_factors, row_indices,
+                                                 set_rows_stride, inplace, stream);
         } else if (src0->type == GGML_TYPE_F16 && dst_type == GGML_TYPE_F16) {
             rope_neox_cuda<forward, half, half>((const half *) src0_d, (half *) dst_d, ne00, ne01, ne02, s01, s02,
                                                 s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
@@ -684,6 +692,11 @@ void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
                                                    row_indices, set_rows_stride, inplace, stream);
         } else if (src0->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F16) {
             rope_multi_cuda<forward, float, half>((const float *) src0_d, (half *) dst_d, ne00, ne01, ne02, s01, s02,
+                                                  s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
+                                                  ext_factor, attn_factor, corr_dims, freq_factors, sections, is_imrope,
+                                                  row_indices, set_rows_stride, inplace, stream);
+        } else if (src0->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F8_E4M3) {
+            rope_multi_cuda<forward, float, ggml_fp8_e4m3_t>((const float *) src0_d, (ggml_fp8_e4m3_t *) dst_d, ne00, ne01, ne02, s01, s02,
                                                   s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
                                                   ext_factor, attn_factor, corr_dims, freq_factors, sections, is_imrope,
                                                   row_indices, set_rows_stride, inplace, stream);
@@ -729,6 +742,11 @@ void ggml_cuda_op_rope_impl(ggml_backend_cuda_context & ctx,
                                                   set_rows_stride, inplace, stream);
         } else if (src0->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F16) {
             rope_norm_cuda<forward, float, half>((const float *) src0_d, (half *) dst_d, ne00, ne01, ne02, s01, s02,
+                                                 s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
+                                                 ext_factor, attn_factor, corr_dims, freq_factors, row_indices,
+                                                 set_rows_stride, inplace, stream);
+        } else if (src0->type == GGML_TYPE_F32 && dst_type == GGML_TYPE_F8_E4M3) {
+            rope_norm_cuda<forward, float, ggml_fp8_e4m3_t>((const float *) src0_d, (ggml_fp8_e4m3_t *) dst_d, ne00, ne01, ne02, s01, s02,
                                                  s03, s1, s2, s3, n_dims, n_offs, nr, pos, freq_scale, freq_base,
                                                  ext_factor, attn_factor, corr_dims, freq_factors, row_indices,
                                                  set_rows_stride, inplace, stream);
@@ -1014,6 +1032,13 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
             freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
     } else if (dst_type == GGML_TYPE_F16) {
         rms_norm_mul_rope_cuda((const float *) x->data, (half *) dst_d,
+            x->ne[0], x->ne[1], x->ne[2], x->ne[3], s01, s02, s03, s1, s2, s3, eps,
+            (const float *) mul_src->data, mul_s01, mul_s02, mul_s03,
+            mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],
+            n_dims, pos, freq_scale, freq_base, ext_factor, attn_factor, corr_dims,
+            freq_factors, sections, row_indices, set_rows_stride, is_neox, is_mrope, is_imrope, stream);
+    } else if (dst_type == GGML_TYPE_F8_E4M3) {
+        rms_norm_mul_rope_cuda((const float *) x->data, (ggml_fp8_e4m3_t *) dst_d,
             x->ne[0], x->ne[1], x->ne[2], x->ne[3], s01, s02, s03, s1, s2, s3, eps,
             (const float *) mul_src->data, mul_s01, mul_s02, mul_s03,
             mul_src->ne[0], mul_src->ne[1], mul_src->ne[2], mul_src->ne[3],

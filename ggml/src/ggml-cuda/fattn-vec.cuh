@@ -557,7 +557,7 @@ static __global__ void flash_attn_ext_vec(
                     }
                 }
                 if (gridDim.y == 1) {
-                    dst_val /= KQ_sum[j_VKQ];
+                    dst_val = KQ_sum[j_VKQ] == 0.0f ? 0.0f : dst_val / KQ_sum[j_VKQ];
                 }
                 dst[(((sequence*int(ne01.z) + col_j)*ne02 + head_j)*gridDim.y + blockIdx.y)*D + i0 + tid] = dst_val;
             }
@@ -757,6 +757,7 @@ EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q5_1)
 EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q8_0)
 EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_BF16)
 
+extern DECL_FATTN_VEC_CASE(512, GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3);
 extern DECL_FATTN_VEC_CASE(512, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
 extern DECL_FATTN_VEC_CASE( 64, GGML_TYPE_Q8_KV, GGML_TYPE_Q8_KV);
 extern DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q8_KV, GGML_TYPE_Q8_KV);

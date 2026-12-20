@@ -141,7 +141,7 @@ if (CUDAToolkit_FOUND)
         target_sources(ggml-cuda PRIVATE $<TARGET_OBJECTS:volta-fp4> volta-fp4/gemv.cu)
         set_property(SOURCE volta-fp4/gemv.cu mmvq.cu volta-nvfp4.cu ggml-cuda.cu APPEND PROPERTY COMPILE_DEFINITIONS GGML_CUDA_VOLTA_FP4)
         target_sources(ggml-cuda PRIVATE $<TARGET_OBJECTS:volta-fp8>)
-        set_property(SOURCE fp8.cu ggml-cuda.cu APPEND PROPERTY COMPILE_DEFINITIONS GGML_CUDA_VOLTA_FP8)
+        set_property(SOURCE fp8.cu ggml-cuda.cu fattn.cu template-instances/fattn-vec-instance-f8_e4m3-f8_e4m3.cu APPEND PROPERTY COMPILE_DEFINITIONS GGML_CUDA_VOLTA_FP8)
     endif()
 
     if (GGML_CUDA_GRAPHS)

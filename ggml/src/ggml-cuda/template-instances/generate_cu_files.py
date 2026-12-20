@@ -88,7 +88,7 @@ for type_k in TYPES_KV:
     for type_v in TYPES_KV:
         with open(f"fattn-vec-instance-{get_short_name(type_k)}-{get_short_name(type_v)}.cu", "w") as f:
             f.write(SOURCE_FATTN_VEC.format(type_k=type_k, type_v=type_v))
-            if type_k == "GGML_TYPE_Q8_0" and type_v == "GGML_TYPE_Q8_0":
+            if type_k == type_v and type_k in ("GGML_TYPE_Q8_0", "GGML_TYPE_F8_E4M3"):
                 f.write(f"DECL_FATTN_VEC_CASE(512, {type_k}, {type_v});\n")
 
 with open("fattn-vec-instance-q8_kv-q8_kv.cu", "w") as f:

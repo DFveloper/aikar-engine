@@ -721,6 +721,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
     FATTN_VEC_CASES_ALL_D(Q8_0, F8_E4M3)
     FATTN_VEC_CASES_ALL_D(BF16, F8_E4M3)
     FATTN_VEC_CASES_ALL_D(F8_E4M3, F8_E4M3)
+    FATTN_VEC_CASE(512, F8_E4M3, F8_E4M3)
 
     FATTN_VEC_CASES_ALL_D(Q8_KV, Q8_KV)
     FATTN_VEC_CASE(512, Q8_KV, Q8_KV)
@@ -749,6 +750,20 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];
 
+#if defined(GGML_CUDA_VOLTA_FP8) && GGML_CUDA_FA_F8_E4M3_F8_E4M3
+    if (dst->src[5] && K->type == GGML_TYPE_F8_E4M3 && V->type == K->type &&
+            ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_VOLTA && (Q->ne[0] == 256 || Q->ne[0] == 512)) {
+        constexpr ggml_type fp8 = GGML_TYPE_F8_E4M3;
+        if (Q->ne[0] == 256) {
+            auto kernel = flash_attn_ext_vec<256, 1, 1, fp8, fp8, false, 64, true>;
+            launch_fattn<256, 1, 1>(ctx, dst, kernel, 2, 0, 64, false, false, false, false, WARP_SIZE, 0, false, false);
+        } else {
+            auto kernel = flash_attn_ext_vec<512, 1, 1, fp8, fp8, false, 32, true>;
+            launch_fattn<512, 1, 1>(ctx, dst, kernel, 1, 0, 32, false, false, false, false, WARP_SIZE, 0, false, false);
+        }
+        return;
+    }
+#endif
     fattn_vec_case_t vec_case = ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type);
     if (vec_case == nullptr) {
         static bool warned = false;
@@ -1005,6 +1020,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         if (ggml_cuda_flash_attn_ext_mma_f16_should_use_sparse(device, dst)) {
             return BEST_FATTN_KERNEL_MMA_F16;
         }
+        if (cc == GGML_CUDA_CC_VOLTA && Q->ne[1] == 1 && (Q->ne[0] == 256 || Q->ne[0] == 512) &&
+                K->type == GGML_TYPE_F8_E4M3 && V->type == K->type && K->ne[1] % FATTN_KQ_STRIDE == 0 &&
+                logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type)) {
+            return BEST_FATTN_KERNEL_VEC;
+        }
         static const char * disable_volta_d512_q8_vec_env = getenv("GGML_CUDA_DISABLE_VOLTA_FATTN_D512_Q8_VEC");
         static const bool disable_volta_d512_q8_vec =
             disable_volta_d512_q8_vec_env != nullptr && std::atoi(disable_volta_d512_q8_vec_env) != 0;
@@ -1072,6 +1092,86 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
     return BEST_FATTN_KERNEL_TILE;
 }
 
+bool ggml_cuda_fattn_can_pack_fp8(const ggml_tensor * dst) {
+#ifdef GGML_CUDA_VOLTA_FP8
+    const ggml_tensor * k = dst->src[1];
+    const ggml_tensor * v = dst->src[2];
+    const ggml_tensor * rows = dst->src[5];
+    return k->type == GGML_TYPE_F8_E4M3 && v->type == k->type && ggml_are_same_shape(k, v) &&
+        k->ne[3] == 1 && rows->ne[1] == dst->src[0]->ne[3] && ggml_nelements(rows) <= k->ne[1] &&
+        k->ne[0] % 4 == 0 && k->nb[2] == size_t(k->ne[0]) && k->nb[1] == k->ne[2]*k->nb[2] &&
+        v->nb[2] == k->nb[2] && v->nb[1] == k->nb[1];
+#else
+    GGML_UNUSED(dst);
+    return false;
+#endif
+}
+
+#ifdef GGML_CUDA_VOLTA_FP8
+// Gather K and V in mask order. Each slice then uses a contiguous range of FP16 rows.
+static __global__ void volta_pack_fp8_kv(const uint8_t * k, const uint8_t * v, const int32_t * rows,
+        half * out_k, half * out_v, int64_t width, int64_t height) {
+    const int64_t row = rows[blockIdx.x];
+    const uint8_t * src = blockIdx.y == 0 ? k : v;
+    half * dst = (blockIdx.y == 0 ? out_k : out_v) + blockIdx.x*width;
+    for (int64_t col = 4*threadIdx.x; col < width; col += 4*blockDim.x) {
+        uint32_t packed = 0;
+        if (row >= 0 && row < height) {
+            ggml_cuda_memcpy_1<4, 1>(&packed, src + row*width + col);
+        }
+        alignas(8) half2 values[2];
+        volta_unpack_e4m3x4(packed, values[0], values[1]);
+        ggml_cuda_memcpy_1<8>(dst + col, values);
+    }
+}
+#endif
+
+void ggml_cuda_fattn_pack_fp8(const ggml_tensor * dst, half * k, half * v, cudaStream_t stream) {
+#ifdef GGML_CUDA_VOLTA_FP8
+    const ggml_tensor * src = dst->src[1];
+    const ggml_tensor * rows = dst->src[5];
+    const dim3 grid(ggml_nelements(rows), k == v ? 1 : 2);
+    volta_pack_fp8_kv<<<grid, 128, 0, stream>>>((const uint8_t *) src->data, (const uint8_t *) dst->src[2]->data,
+        (const int32_t *) rows->data, k, v, src->ne[0]*src->ne[2], src->ne[1]);
+    CUDA_CHECK(cudaGetLastError());
+#else
+    GGML_UNUSED_VARS(dst, k, v, stream);
+    GGML_ABORT("Volta FP8 kernels unavailable");
+#endif
+}
+
+static bool volta_fp8_prefill(int device, const ggml_tensor * dst) {
+    const auto * q = dst->src[0];
+    return ggml_cuda_info().devices[device].cc == GGML_CUDA_CC_VOLTA && dst->src[5] &&
+        q->ne[3] == 1 && (q->ne[0] == 256 || q->ne[0] == 512) && ggml_cuda_fattn_can_pack_fp8(dst);
+}
+
+static void volta_fp8_prefill_launch(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    // Allocate for the active rows at execution time. Graph reservation uses the full context.
+    ggml_tensor k = *dst->src[1];
+    k.type = GGML_TYPE_F16;
+    k.ne[1] = dst->src[5]->ne[0];
+    k.nb[0] = sizeof(half);
+    k.nb[2] = k.ne[0]*k.nb[0];
+    k.nb[1] = k.ne[2]*k.nb[2];
+    k.nb[3] = k.ne[1]*k.nb[1];
+    k.view_src = nullptr;
+    k.view_offs = 0;
+    const bool shared = dst->src[1]->data == dst->src[2]->data;
+    const size_t elements = ggml_nelements(&k);
+    ggml_cuda_pool_alloc<half> kv(ctx.pool(), elements*(shared ? 1 : 2));
+    k.data = kv.get();
+    ggml_tensor v = k;
+    v.data = kv.get() + (shared ? 0 : elements);
+    ggml_cuda_fattn_pack_fp8(dst, (half *) k.data, (half *) v.data, ctx.stream());
+
+    ggml_tensor packed = *dst;
+    packed.src[1] = &k;
+    packed.src[2] = &v;
+    packed.src[5] = nullptr;
+    ggml_cuda_flash_attn_ext_mma_f16(ctx, &packed);
+}
+
 size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * dst) {
     GGML_ASSERT(dst->op == GGML_OP_FLASH_ATTN_EXT);
     if (dst->src[8]) return ggml_nbytes(dst);
@@ -1084,6 +1184,10 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
     GGML_ASSERT(V != nullptr);
 
     const best_fattn_kernel kernel = ggml_cuda_get_best_fattn_kernel(device, dst);
+
+    if (kernel == BEST_FATTN_KERNEL_MMA_F16 && volta_fp8_prefill(device, dst)) {
+        return ggml_nbytes(dst);
+    }
 
     bool need_f16_K = false;
     bool need_f16_V = false;
@@ -1142,7 +1246,11 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
             ggml_cuda_flash_attn_ext_vec(ctx, dst);
             break;
         case BEST_FATTN_KERNEL_MMA_F16:
-            ggml_cuda_flash_attn_ext_mma_f16(ctx, dst);
+            if (volta_fp8_prefill(ctx.device, dst)) {
+                volta_fp8_prefill_launch(ctx, dst);
+            } else {
+                ggml_cuda_flash_attn_ext_mma_f16(ctx, dst);
+            }
             break;
     }
 }

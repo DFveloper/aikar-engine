@@ -1976,7 +1976,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
                         }
 
                         if (!needs_fixup && !is_fixup) {
-                            const float KQ_rowsum_j = meta_j[1];
+                            const float KQ_rowsum_j = meta_j[1] == 0.0f ? 1.0f : meta_j[1];
                             dstk_val.x /= KQ_rowsum_j;
                             dstk_val.y /= KQ_rowsum_j;
                         }

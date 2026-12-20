@@ -4,6 +4,9 @@
 #include "turbo-quant.cuh"
 #include "convert.cuh"
 #include "vecdotq.cuh"
+#if defined(GGML_CUDA_VOLTA_FP8)
+#include "volta-fp8/e4m3.cuh"
+#endif
 
 #include <cstdint>
 
@@ -59,7 +62,11 @@ struct ggml_cuda_flash_attn_ext_f16_extra_data {
     uintptr_t K;
     uintptr_t V;
     uintptr_t end;
+    bool compact;
 };
+
+bool ggml_cuda_fattn_can_pack_fp8(const ggml_tensor * dst);
+void ggml_cuda_fattn_pack_fp8(const ggml_tensor * dst, half * k, half * v, cudaStream_t stream);
 
 static inline ggml_cuda_flash_attn_ext_f16_extra_data ggml_cuda_flash_attn_ext_get_f16_extra_data(
         const ggml_tensor * dst, const bool need_f16_K, const bool need_f16_V) {
@@ -75,11 +82,13 @@ static inline ggml_cuda_flash_attn_ext_f16_extra_data ggml_cuda_flash_attn_ext_g
 
     ggml_cuda_flash_attn_ext_f16_extra_data data = {};
     data.end = (uintptr_t) dst->data + ggml_nbytes(dst);
+    data.compact = need_f16_K && need_f16_V && dst->src[5] && ggml_cuda_fattn_can_pack_fp8(dst);
+    const int64_t packed_elements = data.compact ? ggml_nelements(dst->src[5])*K->ne[0]*K->ne[2] : 0;
 
     if (need_f16_K && K->type != GGML_TYPE_F16) {
         data.end = GGML_PAD(data.end, 128);
         data.K   = data.end;
-        data.end += ggml_nelements(K)*ggml_type_size(GGML_TYPE_F16);
+        data.end += (data.compact ? packed_elements : ggml_nelements(K))*ggml_type_size(GGML_TYPE_F16);
     }
 
     if (need_f16_V && V->type != GGML_TYPE_F16) {
@@ -88,7 +97,7 @@ static inline ggml_cuda_flash_attn_ext_f16_extra_data ggml_cuda_flash_attn_ext_g
         } else {
             data.end = GGML_PAD(data.end, 128);
             data.V   = data.end;
-            data.end += ggml_nelements(V)*ggml_type_size(GGML_TYPE_F16);
+            data.end += (data.compact ? packed_elements : ggml_nelements(V))*ggml_type_size(GGML_TYPE_F16);
         }
     }
 
@@ -168,6 +177,24 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f8_e4m3(
 
 #pragma unroll
     for (int k_KQ_0 = 0; k_KQ_0 < D; k_KQ_0 += nthreads*4) {
+#if defined(GGML_CUDA_VOLTA_FP8) && __CUDA_ARCH__ == 700
+        uint32_t packed;
+        ggml_cuda_memcpy_1<4>(&packed, K_f8 + k_KQ_0 + (threadIdx.x % nthreads)*4);
+        half2 k[2];
+        volta_unpack_e4m3x4(packed, k[0], k[1]);
+#pragma unroll
+        for (int l = 0; l < 2; ++l) {
+            const int idx = k_KQ_0/(2*nthreads) + l;
+#ifdef V_DOT2_F32_F16_AVAILABLE
+            const float2 q = __half22float2(((const half2 *) Q_v)[idx]);
+#else
+            const float2 q = ((const float2 *) Q_v)[idx];
+#endif
+            const float2 f = __half22float2(k[l]);
+            sum += f.x * q.x;
+            sum += f.y * q.y;
+        }
+#else
         uint8_t tmp[4];
         ggml_cuda_memcpy_1<sizeof(tmp)>(tmp, K_f8 + k_KQ_0 + (threadIdx.x % nthreads)*4);
 #pragma unroll
@@ -179,6 +206,7 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f8_e4m3(
             sum += k * ((const float *) Q_v)[k_KQ_0/nthreads + k_KQ_1];
 #endif // V_DOT2_F32_F16_AVAILABLE
         }
+#endif
     }
 
     return sum;
@@ -547,6 +575,23 @@ template <typename T, int ne>
 static __device__ __forceinline__ void dequantize_V_f8_e4m3(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
     static_assert(ne == 2 || ne == 4, "bad ne");
     static_assert(std::is_same_v<T, half> || std::is_same_v<T, float>, "unsupported type");
+#if defined(GGML_CUDA_VOLTA_FP8) && __CUDA_ARCH__ == 700
+    if constexpr (ne == 4) {
+        uint32_t packed;
+        ggml_cuda_memcpy_1<4>(&packed, (const uint8_t *) vx + i0);
+        half2 v[2];
+        volta_unpack_e4m3x4(packed, v[0], v[1]);
+#pragma unroll
+        for (int l = 0; l < 2; ++l) {
+            if constexpr (std::is_same_v<T, half>) {
+                ((half2 *) dst)[l] = v[l];
+            } else {
+                ((float2 *) dst)[l] = __half22float2(v[l]);
+            }
+        }
+        return;
+    }
+#endif
     ggml_fp8_e4m3_t tmp[ne];
     ggml_cuda_memcpy_1<sizeof(tmp)>(tmp, (const ggml_fp8_e4m3_t *) vx + i0);
 
@@ -1057,7 +1102,7 @@ static __global__ void flash_attn_stream_k_fixup_uniform(
     }
 
     // Write back final result:
-    *dst = dst_val / rowsum;
+    *dst = rowsum == 0.0f ? 0.0f : dst_val / rowsum;
 }
 
 // General fixup kernel for the case where the number of blocks per tile is not uniform across tiles
@@ -1168,7 +1213,7 @@ static __global__ void flash_attn_stream_k_fixup_general(
     }
 
     // Write back final result:
-    *dst = dst_val / rowsum;
+    *dst = rowsum == 0.0f ? 0.0f : dst_val / rowsum;
 }
 
 template<int D> // D == head size
@@ -1226,14 +1271,15 @@ static __global__ void flash_attn_combine_results(
         VKQ_denominator += KQ_max_scale * meta[l].y;
     }
 
-    dst[tid] = VKQ_numerator / VKQ_denominator;
+    dst[tid] = VKQ_denominator == 0.0f ? 0.0f : VKQ_numerator / VKQ_denominator;
 }
 
 template <int DV, int ncols1, int ncols2>
 void launch_fattn(
     ggml_backend_cuda_context & ctx, ggml_tensor * dst, fattn_kernel_t fattn_kernel, const int nwarps, const size_t nbytes_shared,
     const int nbatch_fa, const bool need_f16_K, const bool need_f16_V, const bool stream_k, const bool use_sparse,
-    const int warp_size = WARP_SIZE, const int max_parallel_blocks = 0, const bool async_kv_preload = false
+    const int warp_size = WARP_SIZE, const int max_parallel_blocks = 0, const bool async_kv_preload = false,
+    const bool scan_rows = true
 ) {
     constexpr int ncols = ncols1 * ncols2;
 
@@ -1305,7 +1351,14 @@ void launch_fattn(
     const int32_t * rows   = kv_rows ? (const int32_t *) kv_rows->data : use_sparse ? KV_max.ptr : nullptr;
     const int64_t   n_rows = kv_rows ? ggml_nelements(kv_rows) : use_sparse ? int64_t(n_kv_max)*int64_t(n_lists) : 0;
 
-    if (need_f16_K && K->type != GGML_TYPE_F16) {
+    if (f16_extra.compact) {
+        ggml_cuda_fattn_pack_fp8(dst, (half *) f16_extra.K, (half *) f16_extra.V, main_stream);
+        K_data = (const char *) f16_extra.K;
+        V_data = (const char *) f16_extra.V;
+        nb12 = nb22 = K->ne[0]*sizeof(half);
+        nb11 = nb21 = K->ne[2]*nb12;
+        nb13 = nb23 = n_kv_cols*nb11;
+    } else if (need_f16_K && K->type != GGML_TYPE_F16) {
         const size_t bs = ggml_blck_size(K->type);
         const size_t ts = ggml_type_size(K->type);
 
@@ -1340,7 +1393,7 @@ void launch_fattn(
         K_data = (char *) K_f16;
     }
 
-    if (need_f16_V && V->type != GGML_TYPE_F16) {
+    if (!f16_extra.compact && need_f16_V && V->type != GGML_TYPE_F16) {
         if (V_is_K_view) {
             V_data = K_data;
             nb21   = nb11;
@@ -1390,7 +1443,7 @@ void launch_fattn(
     // Optional optimization where the mask is scanned to determine whether part of the calculation can be skipped.
     // Only worth the overhead if there is at lease one FATTN_KQ_STRIDE x FATTN_KQ_STRIDE square to be skipped or
     //     multiple sequences of possibly different lengths, or kv_rows lists that end with padding.
-    const bool scan_mask = !use_sparse && mask && mask->ne[2] == 1 && n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows);
+    const bool scan_mask = !use_sparse && mask && mask->ne[2] == 1 && n_kv_cols % FATTN_KQ_STRIDE == 0 && (Q->ne[1] >= 1024 || Q->ne[3] > 1 || (kv_rows && scan_rows));
     if (scan_mask) {
         const int64_t s31 = mask->nb[1] / sizeof(half2);
         const int64_t s33 = mask->nb[3] / sizeof(half2);
@@ -1409,7 +1462,7 @@ void launch_fattn(
     }
 
     // K/V are shared by all slices when read through kv_rows
-    if (kv_rows) {
+    if (kv_rows && !f16_extra.compact) {
         nb13 = 0;
         nb23 = 0;
     }
@@ -1541,7 +1594,7 @@ void launch_fattn(
         mask ? ((const char *) mask->data) : nullptr,
         sinks ? ((const char *) sinks->data) : nullptr,
         KV_max.ptr,
-        kv_rows ? (const int *) kv_rows->data : nullptr,
+        kv_rows && !f16_extra.compact ? (const int *) kv_rows->data : nullptr,
         !stream_k && parallel_blocks > 1 ? dst_tmp.ptr : (float *) KQV->data, dst_tmp_meta.ptr,
         scale, max_bias, m0, m1, n_head_log2, logit_softcap,
         Q->ne[0], ne01,     Q->ne[2], Q->ne[3], Q->nb[1], Q->nb[2], Q->nb[3],
