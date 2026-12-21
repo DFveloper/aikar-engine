@@ -133,16 +133,30 @@ void ggml_cuda_volta_packed_q4(const half * x, const void * weights, float * dst
         const half * b = static_cast<const half *>(weights);
         if (m == 128 && k == 2816 && n <= 2112) {
             launch<64,64,32,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
+        } else if (m == 1024 && k == 2816 && n == 512) {
+            launch<64,64,32,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
+        } else if (m == 1024 && n == 2816 && k == 4096) {
+            launch<128,64,64,32,2,Weight::packed_q4,true>(x, b, dst, m, stream, n, k);
+        } else if (m == 1024 && n == 2816 && (k == 2816 || k == 8192)) {
+            launch<64,128,32,64,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
+        } else if (m >= 1024 && k == 2816 && (n == 4096 || n == 8192)) {
+            launch<128,128,64,64,2,Weight::packed_q4,true>(x, b, dst, m, stream, n, k);
         } else if (m == 512 && k == 2816 && n == 1024) {
             launch<128,64,32,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
-        } else if (m >= 1024 && ((k == 2816 && n == 2048) || (n == 2816 && (k == 4096 || k == 8192)))) {
-            launch<128,128,64,64,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
+        } else if (m >= 1024 && n == 2816 && (k == 4096 || k == 8192)) {
+            launch<128,128,64,64,8,Weight::packed_q4,true>(x, b, dst, m, stream, n, k);
+        } else if (m >= 1024 && k == 2816 && n == 2048) {
+            launch<128,128,64,64,8,Weight::packed_q4,true>(x, b, dst, m, stream, n, k);
+        } else if (m >= 512 && k == 2816 && n == 2048) {
+            launch<128,64,64,32,8,Weight::packed_q4,true>(x, b, dst, m, stream, n, k);
         } else if (m >= 512 && (n == 2816 || (k == 2816 && n <= 2112))) {
             launch<128,64,64,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
         } else if (m >= 512 && k == 2816 && n % 128 == 0) {
             launch<128,128,64,64,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
         } else if (m >= 512 && n % 256 == 0) {
             launch<128,256,64,64,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
+        } else if (m == 256 && k == 2816 && (n == 4096 || n == 2048)) {
+            launch<128,64,32,32,8,Weight::packed_q4,true>(x, b, dst, m, stream, n, k);
         } else {
             launch<128,64,32,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
         }

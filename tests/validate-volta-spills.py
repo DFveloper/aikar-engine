@@ -6,6 +6,10 @@ from pathlib import Path
 
 
 def group(symbol):
+    if "q4_lora_singleI" in symbol:
+        return "Q4 single-launch LoRA"
+    if "topk_moe_cudaILi128ELb0ELb1E" in symbol:
+        return "MoE top-8"
     if "q4_lora_vecI" in symbol:
         return "Q4 LoRA"
     if "volta_gqa_decodeI" in symbol:
@@ -22,6 +26,8 @@ def group(symbol):
         return "Fused RMSNorm"
     if "q4_mma_vecI" in symbol:
         return "Q4 GEMV"
+    if "expert_vec_warp" in symbol:
+        return "MoE warp GEMV"
     if "expert_kernelI" in symbol:
         return "MoE"
     if "flash_attn_ext_vecI" in symbol and "type43ELS0_43" in symbol and "ELb1EEv" in symbol:
@@ -47,7 +53,8 @@ def check(paths):
                 kernels.setdefault(name, {})[symbol] = int(regs)
 
     expected = {"FP8 decode": 2, "FP8 prefill": 2, "Q4 GEMV": 8, "MoE": 6, "MoE combine": 2, "Fused RMSNorm": 4, "KV store": 2,
-                "QKV decode": 1, "Q4 repack": 4, "Q4 LoRA": 3, "GQA decode": 2}
+                "QKV decode": 1, "Q4 repack": 4, "Q4 LoRA": 3, "GQA decode": 2,
+                "Q4 single-launch LoRA": 3, "MoE top-8": 1, "MoE warp GEMV": 1}
     for name, minimum in expected.items():
         found = kernels.get(name, {})
         if name.startswith("FP8"):
@@ -57,6 +64,8 @@ def check(paths):
         if len(found) < minimum:
             raise SystemExit(f"Expected at least {minimum} {name} kernels, found {len(found)}")
         regs = found.values()
+        if name == "Q4 single-launch LoRA" and max(regs) > 48:
+            raise SystemExit(f"{name} exceeded 48 registers")
         print(f"{name}  {len(found)} kernels  {min(regs)}-{max(regs)} registers  zero spills")
 
 

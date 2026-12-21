@@ -54,7 +54,8 @@ int main(int argc, char ** argv) {
         require(teacher || std::strcmp(argv[5], "prefill") == 0, "invalid execution mode");
         const int chunks = std::stoi(argv[6]);
         const int context = argc == 8 ? std::stoi(argv[7]) : 1024;
-        require(context >= 4 && context <= 1024 && context%2 == 0, "invalid context");
+        constexpr int batch_size = 2048;
+        require(context >= 4 && context <= batch_size && context%2 == 0, "invalid context");
         const int first = context/2;
         require(chunks > 0 && chunks <= INT_MAX/context, "invalid chunk count");
 
@@ -127,7 +128,7 @@ int main(int argc, char ** argv) {
             cp.type_k = cp.type_v = *fp8 == '1' ? GGML_TYPE_F8_E4M3 : GGML_TYPE_F16;
             cp.type_k_explicit = cp.type_v_explicit = true;
         }
-        cp.n_batch = 2048;
+        cp.n_batch = batch_size;
         cp.n_ubatch = 1024;
         cp.n_outputs_max = context/2;
         cp.n_threads = 18;

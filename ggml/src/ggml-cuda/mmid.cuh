@@ -5,7 +5,7 @@ struct ggml_cuda_mm_id_tile_spec {
     int32_t col_low;
     int32_t col_high;
 
-    int32_t padding;
+    int32_t expert_begin;
 };
 static_assert(sizeof(ggml_cuda_mm_id_tile_spec) == 16, "bad ggml_cuda_mm_id_tile_spec size");
 

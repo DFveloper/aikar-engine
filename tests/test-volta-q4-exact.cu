@@ -86,6 +86,68 @@ static __global__ void reference_adapter(const float2 * w, const float2 * x, con
     }
 }
 
+static __global__ void reference_rank(const float2 * a, const float2 * x, const float * mod, float * rank, int k) {
+    const int t = threadIdx.x;
+    float sum = 0.f;
+    for (int i = t; i < k/2; i += 256) {
+        ggml_cuda_mad(sum, a[blockIdx.x*(k/2)+i], x[i]);
+    }
+    __shared__ float partial[8];
+    sum = warp_reduce_sum<32, true>(sum);
+    if (t%32 == 0) {
+        partial[t/32] = sum;
+    }
+    __syncthreads();
+    if (t < 32) {
+        sum = warp_reduce_sum<32, true>(t < 8 ? partial[t] : 0.f);
+        if (t == 0) {
+            rank[blockIdx.x] = sum*mod[blockIdx.x];
+        }
+    }
+}
+
+static void check_single_adapter(int k, int n, int sms) {
+    std::mt19937 gen(321);
+    std::uniform_real_distribution<float> dist(-1.f, 1.f);
+    auto x = allocate<float2>(k/2);
+    auto a = allocate<float2>(8*k);
+    auto b = allocate<float2>(8*n);
+    auto mod = allocate<float>(16);
+    auto rank = allocate<float>(16);
+    auto tmp = allocate<half>(k);
+    auto ref = allocate<float>(n);
+    auto dst = allocate<float>(n);
+    const int blocks = n*(k/32);
+    auto w = allocate<uint4>(blocks + blocks/8);
+    for (int i = 0; i < blocks; ++i) {
+        w[i] = make_uint4(gen(), gen(), gen(), gen());
+        reinterpret_cast<half *>(w + blocks)[i] = __float2half(0.025f*dist(gen));
+    }
+    for (int i = 0; i < 8*k; ++i) {
+        a[i] = make_float2(dist(gen), dist(gen));
+        if (i < k/2) {
+            x[i] = make_float2(dist(gen), dist(gen));
+        }
+        if (i < 16) {
+            mod[i] = dist(gen);
+        }
+    }
+    for (int i = 0; i < 8*n; ++i) {
+        b[i] = make_float2(dist(gen), dist(gen));
+    }
+    ggml_cuda_volta_q4_vec(w, reinterpret_cast<float *>(x), tmp, ref, n, k, nullptr, nullptr, false, false, nullptr);
+    reference_rank<<<16, 256>>>(a, x, mod, rank, k);
+    reference_adapter<<<n/16, 128>>>(b, reinterpret_cast<float2 *>(rank), ref, ref, -0.75f);
+    GGML_ASSERT(cudaMemset(tmp, 0, k*sizeof(half)) == cudaSuccess);
+    GGML_ASSERT(cudaMemset(rank, 0, 16*sizeof(float)) == cudaSuccess);
+    GGML_ASSERT(ggml_cuda_volta_q4_lora_single(w, x, a, mod, b, -0.75f, dst, n, k, tmp, rank, sms, nullptr));
+    GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+    GGML_ASSERT(std::memcmp(ref, dst, n*sizeof(float)) == 0);
+    for (void * ptr : std::vector<void *>{w, x, a, b, mod, rank, tmp, ref, dst}) {
+        GGML_ASSERT(cudaFree(ptr) == cudaSuccess);
+    }
+}
+
 static void check_qkv_decode() {
     std::mt19937 gen(123);
     auto x = allocate<float>(2816);
@@ -197,6 +259,53 @@ static void check_expert_mma(bool gate) {
     ggml_cuda_volta_q4_experts(x, tiled, check, compact, src, out, tiles, 4, rows, gate, nullptr, gate ? nullptr : scales, true);
     GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
     GGML_ASSERT(!std::memcmp(check, y, rows*n*sizeof(float)));
+    if (gate) {
+        // Use the same packed bytes for both projections, with independent expert strides.
+        auto reference = allocate<float>(rows*2816);
+        auto fused = allocate<float>(rows*2816);
+        auto hidden = allocate<half>((rows+63)*704);
+        ggml_cuda_volta_q4_experts(y, tiled, reference, hidden, out, out, tiles, 4, rows, false, nullptr, scales, true);
+        ggml_cuda_volta_q4_ffn(x, tiled, tiled, scales, fused, compact, hidden, src, out, tiles, 4, rows, nullptr, true);
+        GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+        GGML_ASSERT(std::memcmp(reference, fused, rows*2816*sizeof(float)) == 0);
+
+        constexpr int tile_count = (rows + 63)/64 + 128;
+        auto grouped_tiles = allocate<ggml_cuda_mm_id_tile_spec>(tile_count);
+        auto ordered_tiles = allocate<ggml_cuda_mm_id_tile_spec>(tile_count + 1);
+        auto routes = allocate<int>(rows);
+        auto grouped_src = allocate<int>(rows);
+        auto grouped_out = allocate<int>(rows);
+        for (int route_stride : {4, 25}) {
+            for (int r = 0; r < rows; ++r) {
+                routes[r] = r%19 == 0 ? -1 : (r%route_stride == 0 ? 1 : 0);
+            }
+            GGML_ASSERT(cudaMemsetAsync(grouped_tiles, 0, tile_count*sizeof(*grouped_tiles)) == cudaSuccess);
+            ggml_cuda_launch_mm_ids_helper(routes, grouped_src, grouped_out, grouped_tiles, 128, rows, 1, 1, 64, 1, 1, false,
+                reference, 2816, 2816, 2816, nullptr);
+            ggml_cuda_volta_q4_ffn(x, tiled, tiled, scales, reference, compact, hidden, grouped_src, grouped_out, grouped_tiles, tile_count, rows, nullptr, true);
+            for (bool tall : {false, true}) {
+                ggml_cuda_launch_mm_ids_helper(routes, grouped_src, grouped_out, grouped_tiles, 128, rows, 1, 1, 64, 1, 1, false,
+                    fused, 2816, 2816, 2816, nullptr);
+                ggml_cuda_volta_q4_ffn(x, tiled, tiled, scales, fused, compact, hidden, grouped_src, grouped_out, grouped_tiles,
+                    tile_count, rows, nullptr, true, ordered_tiles, tall);
+                GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+                GGML_ASSERT(std::memcmp(reference, fused, rows*2816*sizeof(float)) == 0);
+            }
+        }
+
+        auto ids = allocate<int>(8);
+        for (int i = 0; i < 8; ++i) {
+            ids[i] = i == 3 ? -1 : i%2;
+        }
+        ggml_cuda_volta_q4_vec(tiled, x, compact, check, 704, 2816, ids, nullptr, false, true, nullptr);
+        ggml_cuda_volta_q4_down_vec(tiled, check, hidden, reference, ids, scales, nullptr);
+        ggml_cuda_volta_q4_ffn_vec(x, tiled, tiled, scales, fused, compact, hidden, ids, nullptr);
+        GGML_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+        GGML_ASSERT(std::memcmp(reference, fused, 8*2816*sizeof(float)) == 0);
+        for (void * p : std::vector<void *>{ids, hidden, reference, fused, routes, grouped_src, grouped_out, grouped_tiles, ordered_tiles}) {
+            GGML_ASSERT(cudaFree(p) == cudaSuccess);
+        }
+    }
     GGML_ASSERT(cudaFree(tiled) == cudaSuccess);
     GGML_ASSERT(cudaFree(check) == cudaSuccess);
     if (gate) {
@@ -224,6 +333,12 @@ int main() {
     check_upload(false);
     check_upload(true);
     check_qkv_decode();
+    if (prop.cooperativeLaunch && prop.multiProcessorCount >= 80) {
+        check_single_adapter(2816, 4096, prop.multiProcessorCount);
+        check_single_adapter(2816, 8192, prop.multiProcessorCount);
+        check_single_adapter(4096, 2816, prop.multiProcessorCount);
+        check_single_adapter(8192, 2816, prop.multiProcessorCount);
+    }
     check_expert_mma(true);
     check_expert_mma(false);
     std::mt19937 gen(48);

@@ -6186,11 +6186,11 @@ static bool volta_try_recurrent_write(ggml_backend_cuda_context & ctx, ggml_cgra
 static bool ggml_cuda_try_volta_q4_ffn(ggml_backend_cuda_context & ctx, ggml_cgraph * cgraph, int i) {
     const auto * mm = cgraph->nodes[i];
     const auto * packed = mm->src[0];
-    const auto * glu = cgraph->nodes[i+3];
     static const bool vec = (ggml_cuda_env_int("GGML_CUDA_VOLTA_Q4_VEC_FP16", 0) & 2) != 0;
     if ((mm->ne[2] < 256 && !(vec && mm->ne[2] == 1)) || mm->ne[2] > 8192 || i+4 >= cgraph->n_nodes || !ggml_cuda_volta_q4_experts_enabled()) {
         return false;
     }
+    const auto * glu = cgraph->nodes[i+3];
     ggml_tensor * down = cgraph->nodes[i+4];
     const ggml_op chain[] = { GGML_OP_MUL_MAT_ID, GGML_OP_VIEW, GGML_OP_VIEW, GGML_OP_GLU, GGML_OP_MUL_MAT_ID };
     const int outputs[] = { i+4 };
@@ -6240,12 +6240,20 @@ static bool ggml_cuda_try_volta_q4_ffn(ggml_backend_cuda_context & ctx, ggml_cgr
     ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> tiles(ctx.pool(), count);
     ggml_cuda_pool_alloc<half> input(ctx.pool(), tokens*2816);
     ggml_cuda_pool_alloc<half> hidden(ctx.pool(), (rows+63)*704);
-    CUDA_CHECK(cudaMemsetAsync(tiles.get(), 0, count*sizeof(ggml_cuda_mm_id_tile_spec), stream));
+    ggml_cuda_pool_alloc<ggml_cuda_mm_id_tile_spec> ordered(ctx.pool());
+    static const bool compact_tiles = ggml_cuda_env_flag("GGML_CUDA_VOLTA_Q4_COMPACT_TILES");
+    static const bool tall_tiles = ggml_cuda_env_flag("GGML_CUDA_VOLTA_Q4_TALL_TILES");
+    const bool tall = tiled && tall_tiles && tokens >= 1536;
+    if (tiled && (compact_tiles || tall)) {
+        ordered.alloc(count + 1);
+    } else {
+        CUDA_CHECK(cudaMemsetAsync(tiles.get(), 0, count*sizeof(ggml_cuda_mm_id_tile_spec), stream));
+    }
     ggml_cuda_launch_mm_ids_helper(static_cast<const int *>(ids->data), src.get(), out.get(), tiles.get(),
         128, tokens, 8, 1, tile_width, ids->nb[1]/sizeof(int), 1, false, static_cast<float *>(down->data), 2816, 2816, 8*2816, stream);
     ggml_cuda_volta_q4_ffn(static_cast<const float *>(x->data), packed->data, w->data,
         static_cast<const float *>(scale->data), static_cast<float *>(down->data), input.get(), hidden.get(),
-        src.get(), out.get(), tiles.get(), count, tokens, stream, tiled);
+        src.get(), out.get(), tiles.get(), count, tokens, stream, tiled, ordered.get(), tall);
     CUDA_CHECK(cudaGetLastError());
     return true;
 }
@@ -6344,6 +6352,14 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
                             !ggml_cuda_internal_async_reads(*cuda_ctx, add) && volta_norm_input_ok(b, add, false) &&
                             volta_norm_input_ok(base, add, false)) {
                         ggml_cuda_pool_alloc<float> latent(cuda_ctx->pool(), 16);
+                        const auto & dev = ggml_cuda_info().devices[cuda_ctx->device];
+                        if (dev.supports_cooperative_launch && ggml_cuda_volta_q4_lora_single(base->data,
+                                static_cast<const float2 *>(x->data), static_cast<const float2 *>(w->data),
+                                static_cast<const float *>(mod->data), static_cast<const float2 *>(b->data),
+                                ggml_get_op_params_f32(scale, 0), static_cast<float *>(add->data), node->ne[0], k,
+                                tmp.get(), latent.get(), dev.nsm, cuda_ctx->stream())) {
+                            return 5;
+                        }
                         fn<<<16+(k+511)/512, 256, 0, cuda_ctx->stream()>>>(static_cast<const float2 *>(w->data),
                             static_cast<const float2 *>(x->data), static_cast<const float *>(mod->data), latent.get(),
                             reinterpret_cast<half2 *>(tmp.get()), nullptr, nullptr);
@@ -6441,6 +6457,23 @@ static int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cg
             ggml_get_to_fp16_cuda(a->type)(a->data, x.get(), ggml_nelements(a), cuda_ctx->stream());
             if (rows > a->ne[1]) {
                 CUDA_CHECK(cudaMemsetAsync(x.get() + ggml_nelements(a), 0, (rows-a->ne[1])*a->ne[0]*sizeof(half), cuda_ctx->stream()));
+            }
+            if (mate && a->ne[1] >= 256 && glu->ne[0] % 64 == 0 && i + 3 < cgraph->n_nodes) {
+                auto * down = cgraph->nodes[i+3];
+                const ggml_op ffn_ops[] = { GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_GLU, GGML_OP_MUL_MAT };
+                const int ffn_outputs[] = { i+3 };
+                bool down_upper = false;
+                if (down->src[1] == glu && down->ne[0] % 64 == 0 &&
+                        ggml_can_fuse_subgraph(cgraph, i, 4, ffn_ops, ffn_outputs, 1) &&
+                        packed_q4_supported(down, cuda_ctx->device) && ggml_cuda_volta_q4_cached(down->src[0]) &&
+                        !ggml_cuda_volta_q4_pair(down->src[0], down_upper) && !ggml_cuda_internal_async_reads(*cuda_ctx, down) &&
+                        ggml_cuda_check_fusion_memory_ranges(cgraph, i, 4, ffn_outputs, 1)) {
+                    ggml_cuda_pool_alloc<half> hidden(cuda_ctx->pool(), rows*glu->ne[0]);
+                    ggml_cuda_volta_q4_dense_ffn(x.get(), node->src[0]->data, up->src[0]->data, down->src[0]->data,
+                        hidden.get(), static_cast<float *>(down->data), a->ne[1], glu->ne[0], a->ne[0], down->ne[0], cuda_ctx->stream());
+                    CUDA_CHECK(cudaGetLastError());
+                    return 3;
+                }
             }
             ggml_cuda_volta_q4_geglu(x.get(), node->src[0]->data, up->src[0]->data, static_cast<float *>(glu->data),
                     a->ne[1], glu->ne[0], a->ne[0], cuda_ctx->stream(), mate != nullptr);
@@ -9496,6 +9529,9 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
             features.push_back({ "VOLTA_NVFP4", "1"});
 #if defined(GGML_CUDA_VOLTA_FP16) && defined(GGML_CUDA_VOLTA_FP8)
             features.push_back({ "VOLTA_Q4_FP16", "1" });
+#endif
+#if defined(GGML_CUDA_VOLTA_FP8) && !defined(GGML_CUDA_NO_FA) && GGML_CUDA_FA_F8_E4M3_F8_E4M3
+            features.push_back({ "VOLTA_FA_FP8", "1" });
 #endif
         }
         if (has_fp4) {

@@ -545,6 +545,10 @@ static __device__ __forceinline__ void volta_fa_512_consume(
 #endif
 }
 
+constexpr int volta_fa_512_combine_stride = 100;
+constexpr int volta_fa_512_combine_size = 4*32*volta_fa_512_combine_stride;
+constexpr int volta_fa_512_meta_size = 4*32*sizeof(float2);
+
 // Separate QK producers and VKQ consumers use double-buffered probabilities and
 // named barriers so producer state and consumer accumulators do not overlap in registers.
 template<bool contiguous, bool packed = false, bool paged = false, bool fp8 = false>
@@ -578,9 +582,10 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
     half2 * tile_V0 = tile_K + nbatch_fa*stride_K;
     half2 * tile_V1 = tile_V0 + nbatch_fa*100;
     half2 * tile_V2 = tile_V1 + nbatch_fa*100;
-    uint4 * shared_B = reinterpret_cast<uint4 *>(tile_V2 + nbatch_fa*100);
+    uint4 * shared_B = reinterpret_cast<uint4 *>(packed ? tile_Q + ncols*stride_Q : tile_V2 + nbatch_fa*100);
     half2 * shared_scale = reinterpret_cast<half2 *>(shared_B + 2*4*32);
-    float2 * shared_meta = reinterpret_cast<float2 *>(shared_scale + 2*4*32);
+    // Keep the softmax metadata out of the region reused for the output combine.
+    float2 * shared_meta = reinterpret_cast<float2 *>(packed ? smem + volta_fa_512_combine_size : shared_scale + 2*4*32);
 
     const float2 * const Q_f2 = a.q + h*G*a.q2;
     const half2 * const K_h2 = reinterpret_cast<const half2 *>(a.k + int64_t(h)*a.k2);
@@ -844,7 +849,7 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
     asm volatile("bar.sync 2, 512;" ::: "memory");
 
     half2 * const tile_C = smem;
-    constexpr int combine_stride = 100;
+    constexpr int combine_stride = volta_fa_512_combine_stride;
 #pragma unroll
     for (int slice = 0; slice < 3; ++slice) {
         if (!is_qk && v_slice == slice) {
@@ -946,6 +951,7 @@ static void volta_fa_launch(ggml_backend_cuda_context & ctx, ggml_tensor * dst) 
         }
     }
     constexpr int smem_512_ws = sizeof(half2)*23936;
+    constexpr int smem_512_packed = sizeof(half2)*volta_fa_512_combine_size + volta_fa_512_meta_size;
     if constexpr (use_512_16w) {
         ggml_cuda_pool_alloc<uint4> kv(ctx.pool());
         if (!paged && a.rows && nk <= 16384 && n >= 128) {
@@ -961,11 +967,12 @@ static void volta_fa_launch(ggml_backend_cuda_context & ctx, ggml_tensor * dst) 
         static thread_local bool configured[GGML_CUDA_MAX_DEVICES] = {};
         if (!configured[ctx.device]) {
             CUDA_CHECK(cudaFuncSetAttribute(volta_fa_tile_512_ws<false, false, paged, fp8>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_512_ws));
-            CUDA_CHECK(cudaFuncSetAttribute(volta_fa_tile_512_ws<true, packed>, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_512_ws));
+            CUDA_CHECK(cudaFuncSetAttribute(volta_fa_tile_512_ws<true, packed>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                packed ? smem_512_packed : smem_512_ws));
             configured[ctx.device] = true;
         }
         auto kernel = packed || kv.get() ? volta_fa_tile_512_ws<true, packed> : volta_fa_tile_512_ws<false, false, paged, fp8>;
-        kernel<<<n*(16/G), dim3(32, 16), smem_512_ws, ctx.stream()>>>(a);
+        kernel<<<n*(16/G), dim3(32, 16), packed ? smem_512_packed : smem_512_ws, ctx.stream()>>>(a);
     } else {
         // Match the padded Q, KV, mask and warp combine tiles in flash_attn_ext_f16_process_tile.
         constexpr auto cfg = ggml_cuda_fattn_mma_get_config_volta(D, S, NCOLS);
@@ -1960,12 +1967,12 @@ bool ggml_cuda_fattn_can_pack_fp8(const ggml_tensor * dst) {
 #ifdef GGML_CUDA_VOLTA_FP8
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 // Gather and convert directly into the layout consumed by the Volta prefill tiles.
-template<int D>
+template<int D, bool paged, bool fp8>
 static __global__ void volta_pack_fa(const uint8_t * k, const uint8_t * v, const int32_t * rows,
         half * out_k, half * out_v, int height) {
     constexpr int heads = D == 512 ? 2 : 8;
     const int token = blockIdx.x;
-    const int row = rows[token];
+    const int row = paged ? fattn_block_row(rows, token) : rows[token];
     const bool value = blockIdx.y != 0;
     const uint8_t * src = value ? v : k;
 #pragma unroll
@@ -1973,13 +1980,18 @@ static __global__ void volta_pack_fa(const uint8_t * k, const uint8_t * v, const
         const int pos = (i*128 + threadIdx.x)*8;
         const int head = pos/D;
         const int col = pos%D;
-        uint2 bits = {};
-        if (row >= 0 && row < height) {
-            ggml_cuda_memcpy_1<8, 1>(&bits, src + int64_t(row)*heads*D + pos);
-        }
         alignas(16) half2 frag[4];
-        volta_unpack_e4m3x4(bits.x, frag[0], frag[1]);
-        volta_unpack_e4m3x4(bits.y, frag[2], frag[3]);
+        const int64_t offset = int64_t(row)*heads*D + pos;
+        const bool valid = row >= 0 && row < height;
+        if constexpr (fp8) {
+            uint2 bits = {};
+            if (valid) { ggml_cuda_memcpy_1<8, 1>(&bits, src + offset); }
+            volta_unpack_e4m3x4(bits.x, frag[0], frag[1]);
+            volta_unpack_e4m3x4(bits.y, frag[2], frag[3]);
+        } else {
+            const uint4 bits = valid ? fattn_load_8<false>((const char *) src, offset/2) : uint4{};
+            ggml_cuda_memcpy_1<16>(frag, &bits);
+        }
         half * dst = (value ? out_v : out_k) + head*gridDim.x*D;
         if constexpr (D == 512) {
             // K holds one row per lane. V pairs four columns from rows four tokens apart.
@@ -1997,28 +2009,47 @@ static __global__ void volta_pack_fa(const uint8_t * k, const uint8_t * v, const
     }
 }
 
-template<int D>
-static bool volta_try_pack_fa(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor & packed) {
+template<int D, bool paged = false, bool fp8 = true>
+static bool volta_try_pack_fa(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const auto * q = dst->src[0], * k = dst->src[1], * v = dst->src[2], * m = dst->src[3], * rows = dst->src[5];
+    const auto * table = paged ? dst->src[9] : rows;
     constexpr int heads = D == 512 ? 2 : 8;
+    constexpr size_t element_size = fp8 ? 1 : sizeof(half);
     const int64_t nk = rows->ne[0];
     if (q->ne[1] < 128 || q->ne[1] > 65535*4 || q->ne[2] != 16 || q->type != GGML_TYPE_F32 ||
         q->nb[0] != sizeof(float) || q->nb[1]%8 || q->nb[2]%8 || uintptr_t(q->data)%8 || k->ne[0] != D || k->ne[2] != heads ||
-        v->nb[0] != 1 || k->nb[0] != 1 || k->ne[1] > INT_MAX || k->data == v->data || nk <= 0 || nk > 16384 || nk%FATTN_KQ_STRIDE ||
-        rows->type != GGML_TYPE_I32 || !ggml_is_contiguous(rows) || ggml_nelements(rows) != nk ||
+        v->nb[0] != element_size || k->nb[0] != element_size || k->ne[1] > INT_MAX || (!paged && k->data == v->data) ||
+        (!fp8 && ((uintptr_t(k->data) | uintptr_t(v->data))%16)) ||
+        k->nb[2] != D*element_size || v->nb[2] != D*element_size ||
+        k->nb[1] != heads*D*element_size || v->nb[1] != heads*D*element_size ||
+        nk <= 0 || nk > 16384 || nk%FATTN_KQ_STRIDE ||
+        table->type != GGML_TYPE_I32 || !ggml_is_contiguous(table) || (!paged && ggml_nelements(rows) != nk) ||
         !m || m->ne[1] < q->ne[1] || m->ne[2] != 1 || m->nb[1]%16 || uintptr_t(m->data)%16 ||
         (m->type != GGML_TYPE_F16 && m->type != GGML_TYPE_I32) ||
         dst->src[4] || dst->src[6] || dst->src[7] || dst->src[8] || ggml_get_op_params_f32(dst, 1) != 0 ||
         ggml_get_op_params_f32(dst, 2) != 0 || dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst)) {
         return false;
     }
-    for (int i : {1, 2}) {
-        packed.src[i]->nb[1] = D*sizeof(half);
-        packed.src[i]->nb[2] = nk*D*sizeof(half);
-    }
-    volta_pack_fa<D><<<dim3(nk, 2), 128, 0, ctx.stream()>>>((const uint8_t *) k->data,
-        (const uint8_t *) v->data, (const int32_t *) rows->data, (half *) packed.src[1]->data,
-        (half *) packed.src[2]->data, int(k->ne[1]));
+    const size_t elements = size_t(nk)*heads*D;
+    ggml_cuda_pool_alloc<half> kv(ctx.pool(), 2*elements);
+    ggml_tensor packed_k = *k;
+    packed_k.type = GGML_TYPE_F16;
+    packed_k.ne[1] = nk;
+    packed_k.nb[0] = sizeof(half);
+    packed_k.nb[1] = D*sizeof(half);
+    packed_k.nb[2] = nk*packed_k.nb[1];
+    packed_k.nb[3] = heads*packed_k.nb[2];
+    packed_k.view_src = nullptr;
+    packed_k.view_offs = 0;
+    packed_k.data = kv.get();
+    ggml_tensor packed_v = packed_k;
+    packed_v.data = kv.get() + elements;
+    ggml_tensor packed = *dst;
+    packed.src[1] = &packed_k;
+    packed.src[2] = &packed_v;
+    packed.src[5] = packed.src[9] = nullptr;
+    volta_pack_fa<D, paged, fp8><<<dim3(nk, 2), 128, 0, ctx.stream()>>>((const uint8_t *) k->data,
+        (const uint8_t *) v->data, (const int32_t *) table->data, kv.get(), kv.get() + elements, int(k->ne[1]));
     CUDA_CHECK(cudaGetLastError());
     if constexpr (D == 512) {
         volta_fa_launch<512, 8, 256, 64, true, true>(ctx, &packed);
@@ -2068,6 +2099,11 @@ static bool volta_fp8_prefill(int device, const ggml_tensor * dst) {
 }
 
 static void volta_fp8_prefill_launch(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+#if defined(GGML_CUDA_VOLTA_FP8) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (dst->src[1]->ne[0] == 512 ? volta_try_pack_fa<512>(ctx, dst) : volta_try_pack_fa<256>(ctx, dst)) {
+        return;
+    }
+#endif
     // Allocate for the active rows at execution time. Graph reservation uses the full context.
     ggml_tensor k = *dst->src[1];
     k.type = GGML_TYPE_F16;
@@ -2089,11 +2125,6 @@ static void volta_fp8_prefill_launch(ggml_backend_cuda_context & ctx, ggml_tenso
     packed.src[1] = &k;
     packed.src[2] = &v;
     packed.src[5] = nullptr;
-#if defined(GGML_CUDA_VOLTA_FP8) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    if (k.ne[0] == 512 ? volta_try_pack_fa<512>(ctx, dst, packed) : volta_try_pack_fa<256>(ctx, dst, packed)) {
-        return;
-    }
-#endif
     ggml_cuda_fattn_pack_fp8(dst, (half *) k.data, (half *) v.data, ctx.stream());
     ggml_cuda_flash_attn_ext_mma_f16(ctx, &packed);
 }
@@ -2180,12 +2211,28 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
                         !dst->src[4] && !dst->src[6] && !dst->src[7] && ggml_are_same_shape(k, dst->src[2])) {
                     if (k->type == GGML_TYPE_F16) {
                         if (k->ne[0] == 256 && k->ne[2] == 8) { return volta_fa_launch<256, 2, 256, 128, false, false, true>(ctx, dst); }
-                        if (k->ne[0] == 512 && k->ne[2] == 2) { return volta_fa_launch<512, 8, 256, 64, true, false, true>(ctx, dst); }
+                        if (k->ne[0] == 512 && k->ne[2] == 2) {
+#ifdef GGML_CUDA_VOLTA_FP8
+                            static const bool pack_paged = [] {
+                                const char * value = std::getenv("GGML_CUDA_VOLTA_PAGED_F16_PACK");
+                                return value && std::atoi(value) != 0;
+                            }();
+                            if (pack_paged && volta_try_pack_fa<512, true, false>(ctx, dst)) { return; }
+#endif
+                            return volta_fa_launch<512, 8, 256, 64, true, false, true>(ctx, dst);
+                        }
                     }
 #ifdef GGML_CUDA_VOLTA_FP8
                     if (k->type == GGML_TYPE_F8_E4M3) {
                         if (k->ne[0] == 256 && k->ne[2] == 8) { return volta_fa_launch<256, 2, 256, 128, false, false, true, true>(ctx, dst); }
-                        if (k->ne[0] == 512 && k->ne[2] == 2) { return volta_fa_launch<512, 8, 256, 64, true, false, true, true>(ctx, dst); }
+                        if (k->ne[0] == 512 && k->ne[2] == 2) {
+                            static const bool pack_paged = [] {
+                                const char * value = std::getenv("GGML_CUDA_VOLTA_PAGED_FP8_PACK");
+                                return value && std::atoi(value) != 0;
+                            }();
+                            if (pack_paged && volta_try_pack_fa<512, true>(ctx, dst)) { return; }
+                            return volta_fa_launch<512, 8, 256, 64, true, false, true, true>(ctx, dst);
+                        }
                     }
 #endif
                 }

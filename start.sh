@@ -80,9 +80,33 @@ if (( dual )); then
     export LLAMA_EXPERT_MIRROR_SHARED_FFN=1
     options+=(-dev CUDA0,CUDA1 -sm expert)
 fi
+
+loop_passes=${LOOP_PASSES:-4}
+case "${model##*/}" in
+    [Gg]emma-4-*|[Gg]emma4-*)
+        alias_name=Gemma-4
+        if [[ -n ${AIKAR_DECISION_LORA:-} ]]; then
+            options+=(--lora "$AIKAR_DECISION_LORA")
+        fi
+        ;;
+    *)
+        alias_name=Lumen-4-MoE
+        options+=(--lora "${AIKAR_DECISION_LORA:-$model}" --override-kv "gemma4.recurrent.default_passes=int:$loop_passes")
+        ;;
+esac
+
 default_batch=2048
 if [[ $dual == 1 || ( $mmproj_device == none && ${LUMEN_PRECISION:-fp16} == fp16 && -z ${BATCH_SIZE:-} ) ]] && (( image_max_tokens <= 1152 )); then
     default_batch=1152
+fi
+single_gpu_prefill=0
+if (( ! dual )) && [[ $mmproj_device == none &&
+        ${LUMEN_PRECISION:-fp16} == fp16 && ${LUMEN_PAGED_KV:-1} == 1 &&
+        ${GGML_CUDA_ENABLE_UNIFIED_MEMORY:-1} == 1 && -z ${N_CPU_MOE:-} && -z ${MOE_CACHE_MIB:-} ]]; then
+    single_gpu_prefill=1
+    if [[ -z ${BATCH_SIZE:-} ]]; then
+        default_batch=2048
+    fi
 fi
 ubatch=${UBATCH_SIZE:-$default_batch}
 batch=${BATCH_SIZE:-$ubatch}
@@ -93,7 +117,8 @@ moe_cache_mib=${MOE_CACHE_MIB:-}
 if (( dual )); then
     n_cpu_moe=${N_CPU_MOE:-0}
 elif [[ $mmproj_device == none && -z ${N_CPU_MOE:-} && -z $moe_cache_mib ]]; then
-    if (( ubatch == 1152 )) && [[ ${LUMEN_PRECISION:-fp16} == fp16 && ${GGML_CUDA_ENABLE_UNIFIED_MEMORY:-1} == 1 ]]; then
+    if (( ubatch == 1152 || (single_gpu_prefill && ubatch == 2048) )) &&
+            [[ ${LUMEN_PRECISION:-fp16} == fp16 && ${GGML_CUDA_ENABLE_UNIFIED_MEMORY:-1} == 1 ]]; then
         export GGML_CUDA_ENABLE_UNIFIED_MEMORY=1
         # Keep the global KV pools demand-paged on a single V100.
         prefetch_mib=512
@@ -123,18 +148,6 @@ if (( batch < ubatch )); then
     batch=$ubatch
 fi
 options+=(-ctk "$kv_type" -ctv "$kv_type")
-case "${model##*/}" in
-    [Gg]emma-4-*|[Gg]emma4-*)
-        alias_name=Gemma-4
-        if [[ -n ${AIKAR_DECISION_LORA:-} ]]; then
-            options+=(--lora "$AIKAR_DECISION_LORA")
-        fi
-        ;;
-    *)
-        alias_name=Lumen-4-MoE
-        options+=(--lora "${AIKAR_DECISION_LORA:-$model}" --override-kv "gemma4.recurrent.default_passes=int:${LOOP_PASSES:-4}")
-        ;;
-esac
 
 case "${LUMEN_PAGED_KV:-1}" in
     1) options+=(--kv-paged) ;;

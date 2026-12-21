@@ -152,14 +152,14 @@ static __device__ constexpr int calc_experts_per_thread(int n_experts, int warp_
 
     It is intended as fusion of softmax->top-k->get_rows pipeline for MoE models
 */
-template <int n_experts, bool has_bias>
+template <int n_experts, bool has_bias, bool top8 = false>
 __launch_bounds__(TOPK_MOE_ROWS_PER_BLOCK * ggml_cuda_get_physical_warp_size(), 1)
 __global__ void topk_moe_cuda(const float *         logits,
                               float *               weights,
                               int32_t *             ids,
                               float *               bias,
                               const int             n_rows,
-                              const int             n_expert_used,
+                              const int             used,
                               const float           clamp_val,
                               const float           scale_val,
                               const topk_moe_config config) {
@@ -175,6 +175,7 @@ __global__ void topk_moe_cuda(const float *         logits,
         return;
     }
 
+    const int n_expert_used = top8 ? 8 : used;
     logits += n_experts * row;
     weights += n_expert_used * row;
     ids += n_experts * row;
@@ -256,10 +257,12 @@ __global__ void topk_moe_cuda(const float *         logits,
 
     float wt_sum = 0.f;
 
-    float output_weights[experts_per_thread];
+    // As in vllm.cpp's warp router, avoid runtime indexing of register slots.
+    constexpr int outputs = top8 ? 1 : experts_per_thread;
+    float output_weights[outputs];
 
 #pragma unroll
-    for (int i = 0; i < experts_per_thread; i++) {
+    for (int i = 0; i < outputs; i++) {
         output_weights[i] = 0.f;
     }
 
@@ -341,7 +344,7 @@ __global__ void topk_moe_cuda(const float *         logits,
         }
 
         if ((k & (warp_size - 1)) == threadIdx.x) {
-            output_weights[k / warp_size] = max_val;
+            output_weights[top8 ? 0 : k / warp_size] = max_val;
         }
 
         if ((max_expert & (warp_size - 1)) == threadIdx.x) {
@@ -357,17 +360,17 @@ __global__ void topk_moe_cuda(const float *         logits,
         wt_sum              = max(wt_sum, clamp_val) + config.norm_bias;
         const float inv_sum = 1.0f / wt_sum;
 
-        for (int i = 0; i < experts_per_thread; i++) {
+        for (int i = 0; i < outputs; i++) {
             output_weights[i] *= inv_sum;
         }
     }
 
     if (config.delayed_softmax) {
-        softmax_warp_inplace<experts_per_thread, true>(output_weights, n_expert_used, threadIdx.x);
+        softmax_warp_inplace<outputs, true>(output_weights, n_expert_used, threadIdx.x);
     }
 
 #pragma unroll
-    for (int i = 0; i < experts_per_thread; i++) {
+    for (int i = 0; i < outputs; i++) {
         const int idx = i * warp_size + threadIdx.x;
         if (idx < n_expert_used) {
             weights[idx] = output_weights[i] * scale_val;
@@ -430,6 +433,15 @@ static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
                 logits, weights, ids, bias, n_rows, n_expert_used, clamp_val, scale_val, config);
             break;
         case 128:
+#if defined(__CUDACC__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+            if (!has_bias && n_expert_used == 8 && ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_VOLTA) {
+                const dim3 block(32, std::min(n_rows, rows_per_block), 1);
+                const ggml_cuda_kernel_launch_params params(grid_dims, block, 0, stream);
+                ggml_cuda_kernel_launch(topk_moe_cuda<128, false, true>, params,
+                    logits, weights, ids, bias, n_rows, n_expert_used, clamp_val, scale_val, config);
+                break;
+            }
+#endif
             ggml_cuda_kernel_launch(topk_moe_cuda<128, has_bias>, launch_params,
                 logits, weights, ids, bias, n_rows, n_expert_used, clamp_val, scale_val, config);
             break;

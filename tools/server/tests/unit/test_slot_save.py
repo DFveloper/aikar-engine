@@ -76,7 +76,8 @@ def test_paged_decode_with_chunked_prompt(kv_type):
     assert response.body["timings"]["prompt_n"] == 32
 
 
-def test_resident_prefix_repeated_cross_slot_restore():
+@pytest.mark.parametrize("reuse_intermediate", [False, True], ids=["complete", "intermediate"])
+def test_resident_prefix_repeated_cross_slot_restore(reuse_intermediate):
     model = os.environ.get("PAGED_TEST_MODEL")
     if not model:
         pytest.skip("PAGED_TEST_MODEL must name a compatible Gemma4 model")
@@ -89,15 +90,28 @@ def test_resident_prefix_repeated_cross_slot_restore():
     server.kv_paged = True
     server.cache_prompt = True
     server.server_metrics = True
-    server.n_ctx = 8192
-    server.n_batch = 128
-    server.n_ubatch = 128
-    server.ctk = "iq4_nl"
-    server.ctv = "iq4_nl"
+    server.n_ctx = 262144 if reuse_intermediate else 8192
+    server.n_slots = 4 if reuse_intermediate else 2
+    server.n_batch = server.n_ubatch = 2048 if reuse_intermediate else 128
+    server.ctk = server.ctv = os.environ.get("PAGED_TEST_KV_TYPE", "f8_e4m3" if reuse_intermediate else "iq4_nl")
+    if reuse_intermediate:
+        server.override_kv = "gemma4.recurrent.default_passes=int:1"
     server.start()
-    prompt = "Inventory records preserve dates, quantities, and source locations. " * 400
-    base_tokens = server.make_request("POST", "/tokenize", data={"content": prompt, "add_special": True}).body["tokens"][:2048]
-    assert len(base_tokens) == 2048
+    prompt = "Inventory records preserve dates, quantities, and source locations. " * (1200 if reuse_intermediate else 400)
+    length = 10000 if reuse_intermediate else 2048
+    base_tokens = server.make_request("POST", "/tokenize", data={"content": prompt, "add_special": True}).body["tokens"][:length]
+    assert len(base_tokens) == length
+    if reuse_intermediate:
+        warm = server.make_request("POST", "/completion", data={"prompt": base_tokens, "id_slot": 0, "n_predict": 1})
+        assert warm.status_code == 200
+        branch_at = 8500
+        divergent = base_tokens.copy()
+        divergent[branch_at] = 1000 if base_tokens[branch_at] != 1000 else 1001
+        intermediate = server.make_request("POST", "/completion", data={"prompt": divergent, "id_slot": 1, "n_predict": 1})
+        assert intermediate.status_code == 200
+        assert length - branch_at <= intermediate.body["timings"]["prompt_n"] <= length - 8192
+        return
+
     seed = server.make_request("POST", "/completion", data={
         "prompt": base_tokens[:96], "id_slot": 0, "n_predict": 1,
     })

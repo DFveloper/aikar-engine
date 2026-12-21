@@ -15,7 +15,9 @@ LUMEN_GPUS=2 ./start.sh
 LUMEN_GPUS=1 LUMEN_FP8_KV=0 LOOP_PASSES=1 PARALLEL=1 ./start.sh
 ```
 
-Lumen defaults to four passes. Gemma files named `gemma-4-*` or `gemma4-*` use their native pass count and load a decision LoRA only when `AIKAR_DECISION_LORA` is set. Both profiles default to FP8 paged KV. Set `LUMEN_FP8_KV=0` for FP16 or `LUMEN_PAGED_KV=0` for Unified KV. Use `--cache-prefix-gpu` to retain compatible text prefixes with paged KV. The single-card profile uses managed memory and limits paged KV prefetch to allocations up to 32 MiB by default. Adjust `GGML_CUDA_VOLTA_KV_PREFETCH_MIB` to change this threshold.
+Lumen defaults to four passes. Gemma files named `gemma-4-*` or `gemma4-*` use their native pass count and load a decision LoRA only when `AIKAR_DECISION_LORA` is set. Both launcher profiles default to FP8 paged KV. Set `LUMEN_FP8_KV=0` for FP16 or `LUMEN_PAGED_KV=0` for Unified KV.
+
+Standalone `llama-server` selects FP8 paged KV, a microbatch of 2048, and a 512 MiB GPU prefix cache for compatible Gemma 4 MoE Q4_0 models on one V100 with the FP8 CUDA backend. F16 paged KV also uses a 2048 microbatch and packed D512 prefill, with one slot by default to limit KV memory pressure across slots. The prefix cache retains completed text prompts and, in the FP8 profile, intermediate microbatch boundaries within its budget. Use `--no-cache-prefix-gpu` to disable it or `--cache-prefix-gpu-mib N` to change its budget. The single-card profile uses managed memory and limits paged KV prefetch to allocations up to 32 MiB. Use `GGML_CUDA_VOLTA_KV_PREFETCH_MIB` to change this threshold.
 
 For a fresh build, put the CUDA backend and server in the same bin directory. Set `LUMEN_BIN_DIR` to use a different location. The launcher requires the local model, projector and UI assets.
 
@@ -30,13 +32,59 @@ The Gemma 4 graph groups independent Q, K and V projections during single-token 
 
 For packed Q4 with input width 2816, the QKV grid unrolls six blocks per iteration. The expert grids keep their own unroll factor. The weight layout is shared across these paths.
 
-For eligible rank-16 decision adapters, the activation pack kernel also computes the modulated low-rank vector. The packed Q4 GEMV reads this 64-byte FP32 vector and the adapter output weights directly. It scales the adapter contribution before adding it to the base result. This saves one launch and a full-width base result round trip. The adapter weights remain separate because modulation depends on the input.
+For eligible single-token rank-16 decision adapters, one cooperative grid packs the activation, computes the modulated FP32 rank vector, runs Q4 GEMV and adds the scaled adapter output. Each 256-thread block processes two independent eight-row tiles. The rank reduction keeps the original 256-thread summation order. A grid barrier makes the packed input and 64-byte rank vector visible to all blocks. Wide projections reuse the same resident blocks. Devices without cooperative launch and incompatible output widths use the two-kernel path.
+
+The SM70 router specializes the bias-free 128-expert top-8 case using the [vllm.cpp register slot strategy](https://github.com/localai-org/vllm.cpp/blob/d6a5a409d2f30f696466babc8516d2216e885c51/src/vt/cuda/cuda_moe.cu#L237-L331). Each lane keeps one output slot. The existing ballot tie break and warp normalization order stay unchanged.
 
 For single-token paged FP8 decode with 16 query heads, SM70 can share K and V between pairs of queries at D256 with eight KV heads or D512 with two KV heads. Both grids must support one partition per tile to preserve reduction order. Other lengths and FP16 KV use the existing vector kernel.
 
 The SM70 expert loader transposes 32 rows by 22 Q4 blocks in 12,672 bytes of shared memory. This changes the transfer pattern at load and readback time. It preserves the packed representation, the scratch allocation and the inference kernels. Time this operation separately from token generation.
 
-Run `ctest --test-dir build-paged -R '^test-volta-q4-exact$' --output-on-failure` with a single V100 visible after building the test target. It compares all 8192 QKV elements byte for byte, checks the fused adapter against a separate rank-16 reduction and checks expert upload, readback and partial writes. For a server trace, count `q4_qkv_vec` and `pack_vector` launches during decode and `volta_repack_experts` during model load.
+Run `ctest --test-dir build-paged -R '^test-volta-q4-exact$' --output-on-failure` with a single V100 visible after building the test target. It compares all 8192 QKV elements byte for byte, checks the cooperative adapter at input widths 2816, 4096 and 8192 against separate rank-16 reductions and checks expert upload, readback and partial writes. For a server trace, count `q4_qkv_vec` and `pack_vector` launches during decode and `volta_repack_experts` during model load.
+
+### Packed Q4 dense prefill on SM70
+
+The paired shared FFN gate/up GEMM and selected dense projections load compressed Q4 weights and FP16 scales ahead of the next K iteration. The iterator expands each tile immediately before writing it to shared memory. The tile shapes, FP16 weight values, FP32 MMA order and GEGLU epilogue match the existing path. The standalone server selects this pipeline through its existing V100 packed Q4 defaults.
+
+For a paired gate/up followed directly by an eligible Q4_0 down projection, the gate/up epilogue writes FP16 activations to the buffer consumed by the down GEMM. This skips the FP32 GEGLU buffer write and the following FP32-to-FP16 conversion kernel. The conversion takes place after the same FP32 GEGLU calculation.
+
+On one V100-SXM2-16GB with Gemma 4 26B A4B Q4_0 and paged FP8 KV, `llama-server` processed prompts with one output token, one slot, a microbatch of 1152 and prompt caching disabled. Two processes per variant ran in baseline, new, new, baseline order. The table uses the median of 20 measured prompt evaluations per variant after discarding the first evaluation of each size in each process.
+
+| Input | Existing pipeline | Delayed unpacking | Change |
+|---|---:|---:|---:|
+| 512 tokens | 4771 tok/s | 4840 tok/s | +1.45% |
+| 1152 tokens | 5750 tok/s | 5828 tok/s | +1.36% |
+
+An isolated paired 4224-by-2816 gate/up GEMM improved by 14.6% at 1152 rows. The raw FP32 model logit comparison used paged FP8 KV at 256, 512, 1024, 1152 and 2048 tokens, paged F16 KV at 512 tokens and a 34-token teacher-forced decode. All scored vectors matched byte for byte.
+
+### Routed Q4 down projections on SM70
+
+The single-token fused FFN uses the [grouped quantized dot warp mapping](https://github.com/localai-org/vllm.cpp/blob/d6a5a409d2f30f696466babc8516d2216e885c51/src/vt/cuda/cuda_quant_dot.cu#L1983-L2018) adapted to SM70 MMA. Four warps share a block, each computing eight outputs for one selected expert. Two FP32 accumulator fragments per lane preserve the old eight-part reduction order without a shared-memory exchange. The last two missing Q4 blocks use zero operands so all lanes execute the same MMA instructions.
+
+### Gemma 4 routed Q4 prefill on SM70
+
+For batches using 128-row expert tiles, compact dispatch builds separate lists for 128-row tiles and 32- or 64-row tails. Gate/up and down share those lists. The maximum launch size for the 128-row list comes from the routed row count, since every tile in that list covers at least 97 rows.
+
+For tiled Q4_0 experts, `GGML_CUDA_VOLTA_Q4_COMPACT_TILES=1` builds a dense tile list from the expert ranges and shares it between gate/up and down. CTAs visit a group of row tiles for each output column tile. The tile boundaries, K iteration order, GEGLU conversion, expert scale and output slots follow the existing kernels. vLLM's Triton MoE uses the same grouped M traversal over its block-aligned expert assignments. [vLLM expert alignment](https://github.com/vllm-project/vllm/blob/81668ca6e597e03ca6c495f215aabd0dbdcc3017/vllm/model_executor/layers/fused_moe/moe_align_block_size.py#L55-L156), [vLLM grouped traversal](https://github.com/vllm-project/vllm/blob/81668ca6e597e03ca6c495f215aabd0dbdcc3017/vllm/model_executor/layers/fused_moe/fused_moe.py#L484-L489)
+
+On one V100-SXM2-16GB with Gemma 4 26B A4B Q4_0, FP16 activations and paged FP8 KV, a 1024-token run requesting one logit vector spent 69.0 ms in routed expert GEMMs, 67.4 ms in dense CUTLASS and shared gate/up GEMMs, and 13.7 ms in D256/D512 Flash Attention. The trace records 175.0 ms of GPU kernel time. Building the original expert tile map took 0.95 ms. These timings measure the local engine. Upstream vLLM's current CUDA installation requires SM75 or later, so a direct V100 comparison needs a compatible fork and matching weights, batch and KV settings. [vLLM GPU requirements](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/)
+
+Median prefill rate over ten warm runs with one logit vector, resetting KV before each run.
+
+| Input | Existing dispatch | Compact dispatch |
+|---|---:|---:|
+| 256 tokens | 3525 tok/s | 3501 tok/s |
+| 512 tokens | 4848 tok/s | 4857 tok/s |
+| 1024 tokens | 5583 tok/s | 5572 tok/s |
+
+The differences fall within run variation, so dispatch stays opt-in. Raw FP32 reference comparisons used paged FP8 KV at 256, 512, 1024 and 2048 input tokens, paged F16 KV at 512, and teacher-forced decode at 34 with paged FP8 KV. All scored vectors matched byte for byte. The 2048-token case uses 1024-token microbatches. The CUDA unit test also exercises skipped slots, empty experts and partial tiles.
+
+To compare against a saved run, use the same Volta environment in both commands.
+
+```bash
+GGML_CUDA_VOLTA_Q4_COMPACT_TILES=0 build-paged/bin/test-volta-q4-raw-logits "$model" README.md prefill.raw record prefill 1 1024
+GGML_CUDA_VOLTA_Q4_COMPACT_TILES=1 build-paged/bin/test-volta-q4-raw-logits "$model" README.md prefill.raw exact prefill 1 1024
+```
 
 ### Volta MoE output reduction
 
@@ -44,7 +92,7 @@ For contiguous FP32 expert outputs with width 2816 and eight selected experts, S
 
 ### Paged FP8 and Q4 resource checks
 
-For SM70, compile the CUDA objects with `-Xptxas=-v` and save the compiler output. Run `python3 tests/validate-volta-spills.py fattn.log kernel.log ggml-cuda.log combine.log` on the logs for `fattn.cu`, `volta-fp16/kernel.cu`, `ggml-cuda.cu` and `moe-weighted-reduction.cu`. The check covers the D256 and D512 paged FP8 kernels, Q4 MMA vector kernels, grouped expert kernels, both MoE combine variants, fused RMSNorm kernels, paired KV writes, QKV decode, rank-16 Q4 fusion, paired GQA decode and the four expert repack variants. Dynamic shared memory is separate from the compiler's static allocation. The D512 prefill kernel requests 95,744 bytes per block and the grouped expert kernels request 24,576 bytes.
+For SM70, compile the CUDA objects with `-Xptxas=-v` and save the compiler output. Run `python3 tests/validate-volta-spills.py fattn.log kernel.log ggml-cuda.log combine.log topk.log` on the logs for `fattn.cu`, `volta-fp16/kernel.cu`, `ggml-cuda.cu`, `moe-weighted-reduction.cu` and `topk-moe.cu`. The check covers the D256 and D512 paged FP8 kernels, Q4 MMA vector kernels, warp-level expert GEMV, grouped expert kernels, both MoE combine variants, fused RMSNorm kernels, paired KV writes, QKV decode, both rank-16 Q4 paths, top-8 routing, paired GQA decode and the four expert repack variants. Dynamic shared memory is separate from the compiler's static allocation. The D512 prefill kernel requests 52,224 bytes per block for packed KV and 95,744 bytes for direct paged KV. The grouped expert kernels request 24,576 bytes for 32- and 64-row tiles and 32,768 bytes for 128-row tiles.
 
 The expert profile mirrors shared FFN activations for the decision LoRA. Both devices hold KV, with managed allocations for long contexts on supported V100s.
 

@@ -103,6 +103,11 @@ int main(int argc, char ** argv) {
                 std::printf("%s %s D=%d Q=%d KV=%d %s\n", ggml_backend_name(backend.get()), ggml_type_name(type), dim, nq, width, ok ? "PASS" : "FAIL");
                 passed &= ok;
             }
+            if (dim == 512) {
+                const bool ok = check(backend.get(), type, dim, 256, 10240);
+                std::printf("%s %s D=%d Q=256 KV=10240 %s\n", ggml_backend_name(backend.get()), ggml_type_name(type), dim, ok ? "PASS" : "FAIL");
+                passed &= ok;
+            }
         }
     }
     return passed ? 0 : 1;

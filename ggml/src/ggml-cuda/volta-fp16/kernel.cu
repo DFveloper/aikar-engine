@@ -2,6 +2,8 @@
 #include "../mmid.cuh"
 
 #include <cutlass/gemm/device/gemm.h>
+#include <cub/block/block_scan.cuh>
+#include <cooperative_groups.h>
 #include <cstdlib>
 #include <cstring>
 
@@ -9,6 +11,9 @@ namespace {
 using H = cutlass::half_t;
 constexpr int dim = 4096;
 enum class Weight { fp16, q4, packed_q4, gated_q4, paired_q4, activation, routed, tiled_gate, tiled_down, expert_gate, expert_down };
+
+template<Weight Format>
+constexpr bool is_packed_dense = Format == Weight::packed_q4 || Format == Weight::gated_q4 || Format == Weight::paired_q4;
 
 __device__ __forceinline__ uint4 decode_q4(unsigned q, half2 scale) {
     uint4 result;
@@ -42,6 +47,8 @@ struct Iterator : Base {
     const half * up_scales;
     int start;
     bool live = true;
+    static constexpr int routed_iters = Format == Weight::routed ? Map::Iterations::kStrided : 1;
+    int routed_offsets[routed_iters];
 
     CUTLASS_DEVICE Iterator(const typename Base::Params & params, H * data, cutlass::MatrixCoord extent,
                             int tid, cutlass::MatrixCoord offset, const int * indices)
@@ -49,14 +56,13 @@ struct Iterator : Base {
         auto t = Map::initial_offset(tid);
         int row = (A ? offset.row() : offset.column()) + t.strided();
         if constexpr (Format == Weight::routed) {
-            static_assert(Map::Iterations::kStrided <= 2);
             const int first = indices[row < extent.row() ? row : 0];
             ptr = data + first * extent.column() + t.contiguous();
-            if constexpr (Map::Iterations::kStrided == 2) {
-                row += Map::Delta::kStrided;
-                stride = (indices[row < extent.row() ? row : 0] - first) * extent.column();
-            } else {
-                stride = 0;
+            routed_offsets[0] = 0;
+            CUTLASS_PRAGMA_UNROLL
+            for (int i = 1; i < routed_iters; ++i) {
+                const int ri = row + i*Map::Delta::kStrided;
+                routed_offsets[i] = (indices[ri < extent.row() ? ri : 0] - first)*extent.column();
             }
         } else if constexpr (Format == Weight::activation) {
             stride = extent.column();
@@ -106,37 +112,34 @@ struct Iterator : Base {
         }
     }
 
+    CUTLASS_DEVICE void load_packed(int i, unsigned & q, unsigned short & scale) {
+        if constexpr (is_packed_dense<Format>) {
+            int row = i*Map::Delta::kStrided;
+            bool upper = false;
+            if constexpr (Format == Weight::paired_q4 || Format == Weight::gated_q4) {
+                constexpr int group = Format == Weight::paired_q4 ? 32 : 16;
+                row += start;
+                upper = row & group;
+                row = (row/(2*group))*group + row%group;
+            }
+            q = reinterpret_cast<const unsigned *>(upper ? up : ptr)[row*4];
+            scale = __half_as_ushort((upper ? up_scales : scales)[row]);
+        } else {
+            static_assert(Map::Iterations::kStrided == 4 && Map::Delta::kStrided == 8);
+            q = __ldg(reinterpret_cast<const unsigned *>(ptr + i*64));
+            scale = __ldg(reinterpret_cast<const unsigned short *>(scales + i*8));
+        }
+    }
+
     CUTLASS_DEVICE void load(typename Base::Fragment & fragment) {
         static_assert(Map::kElementsPerAccess == 8 && Map::Iterations::kContiguous == 1);
         CUTLASS_PRAGMA_UNROLL
         for (int i = 0; i < Map::Iterations::kStrided; ++i) {
             if (live) {
-                if constexpr (Format == Weight::packed_q4 || (Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
-                    int r = i * Map::Delta::kStrided;
-                    bool upper = false;
-                    if constexpr ((Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
-                        // Pair columns separated by 16 in one SM70 accumulator fragment.
-                        r += start;
-                        if constexpr (Format == Weight::paired_q4) {
-                            upper = r & 32;
-                            r = (r/64)*32 + r%32;
-                        } else {
-                            upper = r & 16;
-                            r = (r/32)*16 + r%16;
-                        }
-                    }
-                    unsigned q = reinterpret_cast<const unsigned *>(upper ? up : ptr)[r * 4];
-                    half2 scale = __half2half2((upper ? up_scales : scales)[r]);
-                    reinterpret_cast<uint4 *>(&fragment)[i] = decode_q4(q, scale);
-                    continue;
-                }
-                if constexpr (Format == Weight::tiled_gate || Format == Weight::tiled_down) {
-                    // Each warp starts in rows 0..7 of one group and covers its 32 rows in four loads.
-                    static_assert(Map::Iterations::kStrided == 4 && Map::Delta::kStrided == 8);
-                    const unsigned * qptr = reinterpret_cast<const unsigned *>(ptr + i*64);
-                    const unsigned short * sptr = reinterpret_cast<const unsigned short *>(scales + i*8);
-                    const unsigned q = __ldg(qptr);
-                    const unsigned short s = __ldg(sptr);
+                if constexpr (is_packed_dense<Format> || Format == Weight::tiled_gate || Format == Weight::tiled_down) {
+                    unsigned q;
+                    unsigned short s;
+                    load_packed(i, q, s);
                     reinterpret_cast<uint4 *>(&fragment)[i] = decode_q4(q, __half2half2(__ushort_as_half(s)));
                     continue;
                 }
@@ -173,7 +176,7 @@ struct Iterator : Base {
                     }
                     continue;
                 }
-                const H * p = ptr + i * (Format == Weight::routed ? stride : Map::Delta::kStrided * (Format == Weight::activation ? stride : dim));
+                const H * p = ptr + (Format == Weight::routed ? routed_offsets[i] : i * Map::Delta::kStrided * (Format == Weight::activation ? stride : dim));
                 auto & v = reinterpret_cast<uint4 *>(&fragment)[i];
                 if constexpr (CacheL1) {
                     asm volatile("ld.global.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
@@ -182,6 +185,41 @@ struct Iterator : Base {
                 }
             }
         }
+    }
+};
+
+// Fetch packed weights for the next K tile. Decode just before the shared store.
+template<class Base, Weight Format>
+struct PackedWeightIterator : Iterator<Base, false, true, Format> {
+    using Parent = Iterator<Base, false, true, Format>;
+    using Map = typename Parent::Map;
+    using Fragment = cutlass::Array<unsigned, 2 * Map::Iterations::kStrided>;
+    using Parent::Parent;
+
+    CUTLASS_DEVICE void load(Fragment & fragment) {
+        static_assert(Map::kElementsPerAccess == 8 && Map::Iterations::kContiguous == 1);
+        if (!this->live) {
+            return;
+        }
+        CUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < Map::Iterations::kStrided; ++i) {
+            unsigned short scale;
+            this->load_packed(i, fragment[2*i], scale);
+            fragment[2*i+1] = scale;
+        }
+    }
+};
+
+template<class Packed, class Unpacked>
+struct DequantWeightFragment {
+    CUTLASS_DEVICE Unpacked operator()(const Packed & packed) const {
+        Unpacked unpacked;
+        CUTLASS_PRAGMA_UNROLL
+        for (int i = 0; i < Packed::kElements / 2; ++i) {
+            const half scale = __ushort_as_half(static_cast<unsigned short>(packed[2*i+1]));
+            reinterpret_cast<uint4 *>(&unpacked)[i] = decode_q4(packed[2*i], __half2half2(scale));
+        }
+        return unpacked;
     }
 };
 
@@ -275,7 +313,7 @@ static __device__ __forceinline__ void expert_mma(const H * x, const H * w, floa
     }
 }
 
-template<bool Gate, int M, bool Chain, bool Tiled>
+template<bool Gate, int M, bool Chain, bool Tiled, bool Delayed = false>
 static __device__ __forceinline__ void expert_tile(const H * x, const H * w, float * dst, const int * src, const int * out, const ggml_cuda_mm_id_tile_spec * tiles, const float * scales, int col_block, int tile_index) {
     using namespace cutlass;
     using Device = gemm::device::Gemm<H, layout::RowMajor, H, layout::ColumnMajor, float, layout::RowMajor,
@@ -283,33 +321,98 @@ static __device__ __forceinline__ void expert_tile(const H * x, const H * w, flo
             gemm::GemmShape<8,8,4>, epilogue::thread::LinearCombination<float,4,float,float>,
             gemm::threadblock::GemmIdentityThreadblockSwizzle<>, 2, 8, 8, false>;
     using Op = typename Device::GemmKernel::Mma;
-    using Mma = gemm::threadblock::MmaPipelined<typename Op::Shape,
-            Iterator<typename Op::IteratorA, true, true, Gate ? Weight::routed : Weight::activation>, typename Op::SmemIteratorA,
-            Iterator<typename Op::IteratorB, false, true, Tiled ? (Gate ? Weight::tiled_gate : Weight::tiled_down) : (Gate ? Weight::expert_gate : Weight::expert_down)>, typename Op::SmemIteratorB,
-            float, layout::RowMajor, typename Op::Policy>;
-    static_assert(sizeof(typename Mma::SharedStorage) <= 24576);
+    using A = Iterator<typename Op::IteratorA, true, true, Gate ? Weight::routed : Weight::activation>;
+    constexpr Weight format = Tiled ? (Gate ? Weight::tiled_gate : Weight::tiled_down) : (Gate ? Weight::expert_gate : Weight::expert_down);
+    using B = std::conditional_t<Delayed,
+            PackedWeightIterator<typename Op::IteratorB, format>,
+            Iterator<typename Op::IteratorB, false, true, format>>;
+    using IdentityA = NumericArrayConverter<H, H, A::Fragment::kElements>;
+    using TransformB = std::conditional_t<Delayed,
+            DequantWeightFragment<typename B::Fragment, typename Op::IteratorB::Fragment>,
+            NumericArrayConverter<H, H, B::Fragment::kElements>>;
+    using Mma = gemm::threadblock::MmaPipelined<typename Op::Shape, A, typename Op::SmemIteratorA, B,
+            typename Op::SmemIteratorB, float, layout::RowMajor, typename Op::Policy, IdentityA, TransformB>;
+    static_assert(sizeof(typename Mma::SharedStorage) <= (M == 128 ? 32768 : 24576));
     expert_mma<Mma,Gate,M,Chain>(x,w,dst,src,out,tiles,scales,col_block,tile_index);
 }
 
-template<bool Gate, bool Chain, bool Tiled>
-static __global__ void expert_kernel(const H * x, const H * w, float * dst, const int * src, const int * out, const ggml_cuda_mm_id_tile_spec * tiles, const float * scales, int count) {
-    // Pair adjacent row tiles to share each weight tile through L2.
-    const int tile_index = blockIdx.y*2 + blockIdx.x%2;
-    if (tile_index >= count) {
-        return;
+constexpr int expert_count = 128;
+constexpr int expert_tile_rows = 64;
+constexpr int expert_tall_rows = 128;
+constexpr int expert_tall_min = 97;
+constexpr int expert_tile_group_size = 4;
+
+template<bool Tall>
+static __global__ void compact_expert_tiles(const ggml_cuda_mm_id_tile_spec * tails,
+        ggml_cuda_mm_id_tile_spec * tiles, int capacity) {
+    using Scan = cub::BlockScan<int, expert_count>;
+    __shared__ Scan::TempStorage scan;
+    const int expert = threadIdx.x;
+    const int begin = tails[expert].expert_begin;
+    const int end = tails[expert].col_high;
+    const int rows = end - begin;
+    int tall_count = 0;
+    if constexpr (Tall) {
+        tall_count = rows/expert_tall_rows + (rows%expert_tall_rows >= expert_tall_min);
     }
-    const auto t = tiles[tile_index];
-    if (t.col_low >= t.col_high) { return; }
-    const int col_block = blockIdx.x/2;
-    if (t.col_high - t.col_low > 32) {
-        expert_tile<Gate,64,Chain,Tiled>(x,w,dst,src,out,tiles,scales,col_block,tile_index);
-    } else {
-        expert_tile<Gate,32,Chain,Tiled>(x,w,dst,src,out,tiles,scales,col_block,tile_index);
+    const int short_rows = max(0, rows - tall_count*expert_tall_rows);
+    const int short_count = (short_rows + expert_tile_rows - 1)/expert_tile_rows;
+    int offset, total;
+    Scan(scan).ExclusiveSum(short_count, offset, total);
+    if (expert == 0) {
+        tiles[capacity].col_high = total;
+    }
+    for (int i = 0; i < short_count; ++i) {
+        const int row = begin + tall_count*expert_tall_rows + i*expert_tile_rows;
+        tiles[offset+i] = {expert, row, min(row + expert_tile_rows, end), 0};
+    }
+    if constexpr (Tall) {
+        __syncthreads();
+        Scan(scan).ExclusiveSum(tall_count, offset, total);
+        if (expert == 0) {
+            tiles[capacity].expert_begin = total;
+        }
+        // Grow the tall list from the opposite end of the same allocation.
+        for (int i = 0; i < tall_count; ++i) {
+            const int row = begin + i*expert_tall_rows;
+            tiles[capacity-1-offset-i] = {expert, row, min(row + expert_tall_rows, end), 0};
+        }
     }
 }
 
-template<class Mma, int M, int N, int WM>
-__global__ void gated_mma(const H * x, const H * gate, const H * up, float * dst, int m, int n, int k) {
+template<bool Gate, bool Chain, bool Tiled, bool Delayed = false, bool Compact = false, bool Tall = false>
+static __global__ void expert_kernel(const H * x, const H * w, float * dst, const int * src, const int * out, const ggml_cuda_mm_id_tile_spec * tiles, const float * scales, int count, const int * compact_count) {
+    const auto run = [&](int col, int index) {
+        const auto t = tiles[index];
+        const int rows = t.col_high - t.col_low;
+        if (rows <= 0) { return; }
+        if constexpr (Tall) {
+            expert_tile<Gate,expert_tall_rows,Chain,Tiled,Delayed>(x,w,dst,src,out,tiles,scales,col,index);
+        } else if (rows > 32) {
+            expert_tile<Gate,64,Chain,Tiled,Delayed>(x,w,dst,src,out,tiles,scales,col,index);
+        } else {
+            expert_tile<Gate,32,Chain,Tiled,Delayed>(x,w,dst,src,out,tiles,scales,col,index);
+        }
+    };
+    if constexpr (Compact) {
+        constexpr int columns = Gate ? 11 : 22;
+        const int total = *compact_count;
+        const int id = blockIdx.x;
+        if (id >= total*columns) { return; }
+        const int group = id/(expert_tile_group_size*columns);
+        const int first = group*expert_tile_group_size;
+        const int size = min(total - first, expert_tile_group_size);
+        const int within = id % (expert_tile_group_size*columns);
+        const int index = first + within%size;
+        run(within/size, Tall ? count-1-index : index);
+    } else {
+        const int index = blockIdx.y*2 + blockIdx.x%2;
+        if (index < count) { run(blockIdx.x/2, index); }
+    }
+}
+
+template<class Mma, int M, int N, int WM, class Output>
+__global__ void gated_mma(const H * x, const H * gate, const H * up, Output * dst, int m, int n, int k) {
     extern __shared__ __align__(16) unsigned char storage[];
     int warp = threadIdx.x / 32;
     int lane = threadIdx.x % 32;
@@ -335,15 +438,18 @@ __global__ void gated_mma(const H * x, const H * gate, const H * up, float * dst
             int c = col + (i & 2)*2 + (j & 1);
             float g = acc[i*8+j];
             float u = acc[i*8+j+4];
-            if (r < m) {
+            if constexpr (std::is_same_v<Output, half>) {
+                const float value = r < m ? u * (0.5f*g*(1.f+tanhf(0.7978845608028654f*g*(1.f+0.044715f*g*g)))) : 0.0f;
+                dst[r*n+c] = __float2half_rn(value);
+            } else if (r < m) {
                 dst[r*n+c] = u * (0.5f*g*(1.f+tanhf(0.7978845608028654f*g*(1.f+0.044715f*g*g))));
             }
         }
     }
 }
 
-template<int M, int N, int WM, int WN, int Width = 8, Weight Format = Weight::fp16>
-void launch(const half * x, const half * w, float * dst, int rows, cudaStream_t stream, int n = dim, int k = dim, const half * up = nullptr) {
+template<int M, int N, int WM, int WN, int Width = 8, Weight Format = Weight::fp16, bool Delayed = false, class Output = float>
+void launch(const half * x, const half * w, Output * dst, int rows, cudaStream_t stream, int n = dim, int k = dim, const half * up = nullptr) {
     using namespace cutlass;
     using Swizzle = gemm::threadblock::GemmIdentityThreadblockSwizzle<Width>;
     using Device = gemm::device::Gemm<H, layout::RowMajor, H, layout::ColumnMajor, float, layout::RowMajor,
@@ -351,10 +457,14 @@ void launch(const half * x, const half * w, float * dst, int rows, cudaStream_t 
             gemm::GemmShape<8,8,4>, epilogue::thread::LinearCombination<float,4,float,float>, Swizzle, 2, 8, 8, false>;
     using Base = typename Device::GemmKernel;
     using Op = typename Base::Mma;
-    using Mma = gemm::threadblock::MmaPipelined<typename Op::Shape,
-            Iterator<typename Op::IteratorA, true, M == 64, Format == Weight::packed_q4 || (Format == Weight::gated_q4 || Format == Weight::paired_q4) ? Weight::activation : Weight::fp16>, typename Op::SmemIteratorA,
-            Iterator<typename Op::IteratorB, false, M == 64, Format>, typename Op::SmemIteratorB,
-            float, layout::RowMajor, typename Op::Policy>;
+    using A = Iterator<typename Op::IteratorA, true, M == 64, is_packed_dense<Format> ? Weight::activation : Weight::fp16>;
+    using B = std::conditional_t<Delayed, PackedWeightIterator<typename Op::IteratorB, Format>,
+            Iterator<typename Op::IteratorB, false, M == 64, Format>>;
+    using TransformA = NumericArrayConverter<H, H, A::Fragment::kElements>;
+    using TransformB = std::conditional_t<Delayed, DequantWeightFragment<typename B::Fragment, typename Op::IteratorB::Fragment>,
+            NumericArrayConverter<H, H, B::Fragment::kElements>>;
+    using Mma = gemm::threadblock::MmaPipelined<typename Op::Shape, A, typename Op::SmemIteratorA, B, typename Op::SmemIteratorB,
+            float, layout::RowMajor, typename Op::Policy, TransformA, TransformB>;
     using Kernel = gemm::kernel::Gemm<Mma, typename Base::Epilogue, Swizzle, false>;
     static_assert(sizeof(typename Kernel::SharedStorage) <= 48 * 1024);
     if constexpr ((Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
@@ -460,7 +570,7 @@ void ggml_cuda_volta_q4_fp16(const half * x, const void * weights, float * dst, 
 
 void ggml_cuda_volta_q4_geglu(const half * x, const void * gate, const void * up, float * dst, int m, int n, int k, cudaStream_t stream, bool paired) {
     if (paired && m >= 256) {
-        launch<128,128,64,32,8,Weight::paired_q4>(x, static_cast<const half *>(gate), dst, m, stream, n, k, static_cast<const half *>(up));
+        launch<128,128,64,32,8,Weight::paired_q4,true>(x, static_cast<const half *>(gate), dst, m, stream, n, k, static_cast<const half *>(up));
     } else if (paired) {
         launch<64,64,32,32,8,Weight::paired_q4>(x, static_cast<const half *>(gate), dst, m, stream, n, k, static_cast<const half *>(up));
     } else if (m == 128) {
@@ -472,24 +582,54 @@ void ggml_cuda_volta_q4_geglu(const half * x, const void * gate, const void * up
 
 #include "packed-q4.cuh"
 
+void ggml_cuda_volta_q4_dense_ffn(const half * x, const void * gate, const void * up, const void * down,
+        half * hidden, float * dst, int m, int n, int k, int output, cudaStream_t stream) {
+    launch<128,128,64,32,8,Weight::paired_q4,true>(x, static_cast<const half *>(gate), hidden, m, stream, n, k,
+        static_cast<const half *>(up));
+    ggml_cuda_volta_packed_q4(hidden, down, dst, m, output, n, nullptr, stream);
+}
+
 void ggml_cuda_volta_q4_experts(const float * x, const void * w, float * dst, half * compact,
         const int * src, const int * out, const ggml_cuda_mm_id_tile_spec * tiles, int count, int rows, bool gate, cudaStream_t stream, const float * scales, bool tiled) {
     gather_half<<<rows,256,0,stream>>>(x, compact, gate ? nullptr : src, gate ? 2816 : 704);
     auto fn = gate ? (tiled ? expert_kernel<true,false,true> : expert_kernel<true,false,false>) :
                      (tiled ? expert_kernel<false,false,true> : expert_kernel<false,false,false>);
-    fn<<<dim3(2*(gate ? 11 : 22),(count+1)/2),128,24576,stream>>>(reinterpret_cast<const H *>(compact), static_cast<const H *>(w), dst, src, out, tiles, scales, count);
+    fn<<<dim3(2*(gate ? 11 : 22),(count+1)/2),128,24576,stream>>>(reinterpret_cast<const H *>(compact), static_cast<const H *>(w), dst, src, out, tiles, scales, count, nullptr);
 }
 
 void ggml_cuda_volta_q4_ffn(const float * x, const void * gate, const void * down, const float * scales,
         float * dst, half * input, half * hidden, const int * src, const int * out,
-        const ggml_cuda_mm_id_tile_spec * tiles, int count, int tokens, cudaStream_t stream, bool tiled) {
+        const ggml_cuda_mm_id_tile_spec * tiles, int count, int tokens, cudaStream_t stream, bool tiled,
+        ggml_cuda_mm_id_tile_spec * ordered, bool tall) {
     gather_half<<<tokens,256,0,stream>>>(x, input, nullptr, 2816);
-    auto first = tiled ? expert_kernel<true,true,true> : expert_kernel<true,true,false>;
-    auto second = tiled ? expert_kernel<false,false,true> : expert_kernel<false,false,false>;
+    if (ordered) {
+        const int * total = &ordered[count].col_high;
+        const int * tall_total = &ordered[count].expert_begin;
+        const int tall_capacity = std::min(count, tokens*8/expert_tall_min);
+        const bool schedule_tall = tall && tall_capacity > 0;
+        if (schedule_tall) {
+            compact_expert_tiles<true><<<1,expert_count,0,stream>>>(tiles + count - expert_count, ordered, count);
+            expert_kernel<true,true,true,true,true,true><<<11*tall_capacity,128,32768,stream>>>(reinterpret_cast<const H *>(input),
+                static_cast<const H *>(gate), reinterpret_cast<float *>(hidden), src, out, ordered, nullptr, count, tall_total);
+        } else {
+            compact_expert_tiles<false><<<1,expert_count,0,stream>>>(tiles + count - expert_count, ordered, count);
+        }
+        expert_kernel<true,true,true,true,true><<<11*count,128,24576,stream>>>(reinterpret_cast<const H *>(input),
+            static_cast<const H *>(gate), reinterpret_cast<float *>(hidden), src, out, ordered, nullptr, count, total);
+        if (schedule_tall) {
+            expert_kernel<false,false,true,true,true,true><<<22*tall_capacity,128,32768,stream>>>(reinterpret_cast<const H *>(hidden),
+                static_cast<const H *>(down), dst, src, out, ordered, scales, count, tall_total);
+        }
+        expert_kernel<false,false,true,true,true><<<22*count,128,24576,stream>>>(reinterpret_cast<const H *>(hidden),
+            static_cast<const H *>(down), dst, src, out, ordered, scales, count, total);
+        return;
+    }
+    auto first = tiled ? expert_kernel<true,true,true,true> : expert_kernel<true,true,false>;
+    auto second = tiled ? expert_kernel<false,false,true,true> : expert_kernel<false,false,false>;
     first<<<dim3(22,(count+1)/2),128,24576,stream>>>(reinterpret_cast<const H *>(input),
-        static_cast<const H *>(gate), reinterpret_cast<float *>(hidden), src, out, tiles, nullptr, count);
+        static_cast<const H *>(gate), reinterpret_cast<float *>(hidden), src, out, tiles, nullptr, count, nullptr);
     second<<<dim3(44,(count+1)/2),128,24576,stream>>>(reinterpret_cast<const H *>(hidden),
-        static_cast<const H *>(down), dst, src, out, tiles, scales, count);
+        static_cast<const H *>(down), dst, src, out, tiles, scales, count, nullptr);
 }
 
 namespace {
@@ -515,15 +655,16 @@ __global__ void pack_vector(const float4 * x, uint4 * dst, int n) {
     dst[i] = data;
 }
 
-template<bool Expert, bool Fuse, int K, bool Chain = false, bool Adapter = false, int Unroll = 4>
+template<bool Expert, bool Fuse, int K, bool Chain = false, bool Adapter = false, int Unroll = 4, bool paired = false>
 __device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const uint4 * x, float * dst, int n, int size, const int * ids, const uint4 * mate, bool upper, const float * expert_scales,
         const float2 * adapter = nullptr, const float2 * rank = nullptr, float alpha = 0.0f) {
     constexpr int groups = K == 22 ? 8 : 16;
     constexpr int parts = Fuse ? groups/2 : groups;
     const int blocks = K ? K : size;
-    const int lane = threadIdx.x % 32;
+    const unsigned tid = paired ? threadIdx.x%128 : threadIdx.x;
+    const int lane = tid % 32;
     // Each eight-lane group handles one K block for eight output channels.
-    const int group = threadIdx.x/32*4 + lane/4%4;
+    const int group = tid/32*4 + lane/4%4;
     const int col = tile*8 + lane%4 + (lane & 16)/4;
     const int side = Fuse ? group/parts : 0;
     int row = col;
@@ -533,7 +674,7 @@ __device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const
     if constexpr (Expert) {
         const int id = ids[blockIdx.y];
         if (id < 0) {
-            if (!Chain && threadIdx.x < 8) dst[blockIdx.y*n+tile*8+threadIdx.x] = 0;
+            if (!Chain && tid < 8) dst[blockIdx.y*n+tile*8+tid] = 0;
             return;
         }
         if (blocks == 88) {
@@ -559,8 +700,8 @@ __device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const
     float delta = 0.0f;
     if constexpr (Adapter) {
         static_assert(!Expert && !Fuse && !Chain);
-        const int r = tile*8 + threadIdx.x/16;
-        const int lane8 = threadIdx.x%8;
+        const int r = tile*8 + tid/16;
+        const int lane8 = tid%8;
         const float2 a = adapter[r*8 + lane8];
         const float2 b = rank[lane8];
         delta += a.x*b.x;
@@ -579,7 +720,7 @@ __device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const
         const half2 d = p < blocks ? __half2half2(__ldg(scales + p*(Expert ? 288 : n))) : __float2half2_rn(0);
 #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            const uint4 a = p < blocks ? __ldg(x + p*4+i) : uint4{};
+            const uint4 a = p < blocks ? (paired ? x[p*4+i] : __ldg(x + p*4+i)) : uint4{};
             const uint4 b = decode_q4(reinterpret_cast<const unsigned *>(&words)[i], d);
             mma884(acc, {a.x,a.y}, {b.x,b.y});
             mma884(acc, {a.z,a.w}, {b.z,b.w});
@@ -587,12 +728,13 @@ __device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const
     }
 
     // The input vector is replicated across the MMA rows. Each lane keeps one column.
-    __shared__ float sums[8][groups+1];
+    __shared__ float workspace[paired ? 2 : 1][8][groups+1];
+    auto & sums = workspace[paired ? threadIdx.x/128 : 0];
     const float2 pair = lane & 16 ? make_float2(acc[4], acc[5]) : make_float2(acc[0], acc[1]);
     sums[col%8][group] = lane & 1 ? pair.y : pair.x;
     __syncthreads();
-    const int i = threadIdx.x/groups;
-    float v = sums[i][threadIdx.x%groups];
+    const int i = tid/groups;
+    float v = sums[i][tid%groups];
 #pragma unroll
     for (int offset = parts/2; offset > 0; offset /= 2) {
         v += __shfl_xor_sync(0xffffffff, v, offset);
@@ -608,7 +750,7 @@ __device__ __forceinline__ void q4_mma_vec_tile(int tile, const uint4 * w, const
         }
         v += __fmul_rn(delta, alpha);
     }
-    if (threadIdx.x%groups == 0) {
+    if (tid%groups == 0) {
         if constexpr (Chain) {
             static_assert(Expert && Fuse && K == 88);
             // Store the gate result in the FP16 order consumed by the down projection.
@@ -626,6 +768,111 @@ __global__ void q4_mma_vec(const uint4 * w, const uint4 * x, float * dst, int n,
     q4_mma_vec_tile<Expert,Fuse,K,Chain>(blockIdx.x, w, x, dst, n, size, ids, mate, upper, expert_scales);
 }
 
+// One warp owns eight outputs. Two independent accumulators preserve the original eight-way K reduction.
+static __global__ void expert_vec_warp(const uint4 * w, const uint4 * x, float * dst, const int * ids, const float * scales) {
+    constexpr int blocks = 22;
+    constexpr int n = 2816;
+    const int warp = threadIdx.x/32;
+    const int lane = threadIdx.x%32;
+    const int tile = blockIdx.x*4 + warp;
+    const int channel = tile*8 + lane%4 + (lane & 16)/4;
+    const int id = ids[blockIdx.y];
+    if (id < 0) {
+        if (lane/4%4 == 0) {
+            dst[blockIdx.y*n + channel] = 0.f;
+        }
+        return;
+    }
+    const int row = channel%32;
+    const int group = (id*n + channel)/32;
+    w += group*blocks*36;
+    x += blockIdx.y*blocks*4;
+    float acc[2][8] = {};
+#pragma unroll 2
+    for (int p = lane/4%4; p < 24; p += 8) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            const int b = p + j*4;
+            const uint4 * base = b < blocks ? w + b*36 : w;
+            uint4 q{};
+            if (b < blocks) {
+                asm("ld.global.cg.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(q.x), "=r"(q.y), "=r"(q.z), "=r"(q.w) : "l"(base+row));
+            }
+            const half2 d = b < blocks ? __half2half2(__ldg(reinterpret_cast<const half *>(base+32)+row)) : __float2half2_rn(0);
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const uint4 a = b < blocks ? __ldg(x + b*4+i) : uint4{};
+                const uint4 u = decode_q4(reinterpret_cast<const unsigned *>(&q)[i], d);
+                mma884(acc[j], {a.x,a.y}, {u.x,u.y});
+                mma884(acc[j], {a.z,a.w}, {u.z,u.w});
+            }
+        }
+    }
+    float value[2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const float a = lane & 1 ? acc[j][1] : acc[j][0];
+        const float b = lane & 1 ? acc[j][5] : acc[j][4];
+        value[j] = lane & 16 ? b : a;
+    }
+    float sum = value[0] + value[1];
+    sum += __shfl_xor_sync(0xffffffff, sum, 8);
+    sum += __shfl_xor_sync(0xffffffff, sum, 4);
+    if (lane/4%4 == 0) {
+        dst[blockIdx.y*n + channel] = sum*(scales ? scales[id] : 1.f);
+    }
+}
+
+// Two eight-row tiles share a CTA. The first 16 CTAs also compute one adapter row each.
+template<int K>
+static __global__ void __launch_bounds__(256, 5) q4_lora_single(const uint4 * w, const float2 * x, const float2 * a,
+        const float * mod, const float2 * b, float alpha, float * dst, int n, half2 * packed, float * rank) {
+    const int t = threadIdx.x;
+    const int row = blockIdx.x;
+    __shared__ float partial[8];
+    if (row < 16) {
+        float sum = 0.f;
+#pragma unroll 2
+        for (int i = t; i < K*16; i += 256) {
+            const float2 u = a[row*K*16 + i];
+            const float2 v = x[i];
+            sum = __fmaf_rn(u.x, v.x, sum);
+            sum = __fmaf_rn(u.y, v.y, sum);
+        }
+#pragma unroll
+        for (int d = 16; d; d /= 2) {
+            sum += __shfl_xor_sync(0xffffffff, sum, d);
+        }
+        if (t%32 == 0) {
+            partial[t/32] = sum;
+        }
+        __syncthreads();
+        if (t < 32) {
+            sum = t < 8 ? partial[t] : 0.f;
+#pragma unroll
+            for (int d = 16; d; d /= 2) {
+                sum += __shfl_xor_sync(0xffffffff, sum, d);
+            }
+            if (t == 0) {
+                rank[row] = sum*mod[row];
+            }
+        }
+    } else {
+        const int i = (row-16)*256 + t;
+        if (i < K*16) {
+            packed[i] = __float22half2_rn(x[i]);
+        }
+    }
+    cooperative_groups::this_grid().sync();
+    for (int i = row; i < n/16; i += gridDim.x) {
+        if (i != row) {
+            __syncthreads();
+        }
+        q4_mma_vec_tile<false,false,K,false,true,(K == 88 ? 4 : 2),true>(2*i + t/128, w, reinterpret_cast<const uint4 *>(packed),
+            dst, n, K, nullptr, nullptr, false, nullptr, b, reinterpret_cast<const float2 *>(rank), alpha);
+    }
+}
+
 template<int K>
 static __global__ void q4_lora_vec(const uint4 * w, const uint4 * x, float * dst, int n,
                                    const float2 * adapter, const float2 * rank, float alpha) {
@@ -641,6 +888,18 @@ static __global__ void q4_qkv_vec(const uint4 * x, const uint4 * q, const uint4 
     q4_mma_vec_tile<false,false,88,false,false,6>(tile - (query ? 0 : key ? 512 : 768), query ? q : key ? k : v, x,
             query ? qo : key ? ko : vo, query ? 4096 : 2048, 88, nullptr, nullptr, false, nullptr);
 }
+}
+
+bool ggml_cuda_volta_q4_lora_single(const void * w, const float2 * x, const float2 * a, const float * mod,
+        const float2 * b, float alpha, float * dst, int n, int k, half * packed, float * rank, int sms, cudaStream_t stream) {
+    auto fn = k == 2816 ? q4_lora_single<88> : k == 4096 ? q4_lora_single<128> : q4_lora_single<256>;
+    // Launch bounds guarantee five resident CTAs per SM on SM70. Use a second pass for wide outputs.
+    const int blocks = n/16 < sms*4 ? n/16 : sms*4;
+    if (n%16 || blocks < 16 + (k+511)/512) {
+        return false;
+    }
+    void * args[] = { &w, &x, &a, &mod, &b, &alpha, &dst, &n, &packed, &rank };
+    return cudaLaunchCooperativeKernel(reinterpret_cast<void *>(fn), blocks, 256, args, 0, stream) == cudaSuccess;
 }
 
 void ggml_cuda_volta_q4_lora(const void * w, const half * x, float * dst, int n, int k,
@@ -690,6 +949,6 @@ void ggml_cuda_volta_q4_ffn_vec(const float * x, const void * gate, const void *
     pack_vector<true><<<6,64,0,stream>>>(reinterpret_cast<const float4 *>(x), reinterpret_cast<uint4 *>(input), 352);
     q4_mma_vec<true,true,88,true><<<dim3(88,8),128,0,stream>>>(static_cast<const uint4 *>(gate),
         reinterpret_cast<const uint4 *>(input), reinterpret_cast<float *>(hidden), 704, 88, ids, nullptr, false, nullptr);
-    q4_mma_vec<true,false,22><<<dim3(352,8),64,0,stream>>>(static_cast<const uint4 *>(down),
-        reinterpret_cast<const uint4 *>(hidden), dst, 2816, 22, ids, nullptr, false, scales);
+    expert_vec_warp<<<dim3(88,8),128,0,stream>>>(static_cast<const uint4 *>(down),
+        reinterpret_cast<const uint4 *>(hidden), dst, ids, scales);
 }

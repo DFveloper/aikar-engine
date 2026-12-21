@@ -142,6 +142,7 @@ static void server_volta_defaults(common_params & params) {
     }
     ggml_backend_dev_t device = nullptr;
     size_t best_free = 0;
+    bool fp8_kv = false;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         auto * dev = ggml_backend_dev_get(i);
         if ((!params.devices.empty() && params.devices.front() != dev) ||
@@ -153,14 +154,17 @@ static void server_volta_defaults(common_params & params) {
         auto * reg = ggml_backend_dev_backend_reg(dev);
         auto features = (ggml_backend_get_features_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_get_features");
         bool supported = false;
+        bool device_fp8_kv = false;
         for (auto * f = features ? features(reg) : nullptr; f && f->name; ++f) {
             supported |= std::strcmp(f->name, "VOLTA_Q4_FP16") == 0;
+            device_fp8_kv |= std::strcmp(f->name, "VOLTA_FA_FP8") == 0;
         }
         size_t free, total;
         ggml_backend_dev_memory(dev, &free, &total);
         if (supported && std::min(free, total) >= (size_t(15) << 30) && free > best_free) {
             device = dev;
             best_free = free;
+            fp8_kv = device_fp8_kv;
         }
     }
     if (!device) { return; }
@@ -190,15 +194,35 @@ static void server_volta_defaults(common_params & params) {
         if (!params.checkpoints_set) { params.n_ctx_checkpoints = 0; }
         params.kv_unified = true;
         set_default("GGML_CUDA_VOLTA_KV_PREFETCH_MIB", "32");
+        if (fp8_kv && !params.cache_type_k_set && !params.cache_type_v_set &&
+                params.cache_type_k == GGML_TYPE_F16 && params.cache_type_v == GGML_TYPE_F16 &&
+                params.cache_type_k_local == GGML_TYPE_COUNT && params.cache_type_v_local == GGML_TYPE_COUNT &&
+                params.cache_type_k_global == GGML_TYPE_COUNT && params.cache_type_v_global == GGML_TYPE_COUNT) {
+            params.cache_type_k = params.cache_type_v = GGML_TYPE_F8_E4M3;
+        }
+        if (!params.cache_prefix_gpu_set && params.cache_prompt) { params.cache_prefix_gpu = true; }
     }
+    const bool paged_fp8 = params.kv_paged && fp8_kv &&
+        params.cache_type_k == GGML_TYPE_F8_E4M3 && params.cache_type_v == GGML_TYPE_F8_E4M3;
+    const bool paged_f16 = params.kv_paged &&
+        params.cache_type_k == GGML_TYPE_F16 && params.cache_type_v == GGML_TYPE_F16;
+    if (paged_f16 && params.n_parallel < 0) { params.n_parallel = 1; }
     params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    if (!params.ubatch_set && params.n_ubatch == 512) { params.n_ubatch = std::min(params.n_batch, 1152); }
+    if (!params.ubatch_set && params.n_ubatch == 512) {
+        params.n_ubatch = std::min(params.n_batch, paged_fp8 || paged_f16 ? 2048 : 1152);
+    }
+    if ((paged_fp8 || paged_f16) && params.n_ubatch >= 1024) {
+        set_default(paged_fp8 ? "GGML_CUDA_VOLTA_PAGED_FP8_PACK" : "GGML_CUDA_VOLTA_PAGED_F16_PACK", "1");
+        set_default("GGML_CUDA_VOLTA_Q4_TALL_TILES", "1");
+        if (paged_fp8 && params.cache_prefix_gpu && params.cache_prefix_gpu_mib == 0) { params.cache_prefix_gpu_mib = 512; }
+    }
     if (!params.fit_set && params.n_gpu_layers == -1 && params.kv_paged && !params.fit_params_print) {
         params.n_gpu_layers = -2;
         params.fit_params = false;
     }
-    SRV_INF("Gemma 4 MoE Q4_0 on %s, paged KV = %d, ubatch = %d\n",
-            ggml_backend_dev_name(device), params.kv_paged, params.n_ubatch);
+    SRV_INF("Gemma 4 MoE Q4_0 on %s, paged KV = %d, K/V = %s/%s, ubatch = %d, GPU prefix cache = %d\n",
+            ggml_backend_dev_name(device), params.kv_paged, ggml_type_name(params.cache_type_k),
+            ggml_type_name(params.cache_type_v), params.n_ubatch, params.cache_prefix_gpu);
 }
 
 // adjust the params for the role; returns false on a configuration error

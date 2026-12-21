@@ -813,7 +813,8 @@ struct common_params {
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
     bool    cache_prefix_gpu = false;
-    int32_t cache_prefix_gpu_mib = 256;
+    bool    cache_prefix_gpu_set = false;
+    int32_t cache_prefix_gpu_mib = 0; // 0 = server default
     bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
 
     // llama-connect params

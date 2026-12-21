@@ -1847,7 +1847,8 @@ private:
                 SRV_ERR("%s", "--cache-prefix-gpu requires --kv-paged\n");
                 return false;
             }
-            resident_prefix_cache = std::make_unique<server_resident_prefix_cache>(llama_get_memory(ctx_tgt), size_t(params_base.cache_prefix_gpu_mib)*1024*1024);
+            const auto cache_mib = params_base.cache_prefix_gpu_mib > 0 ? params_base.cache_prefix_gpu_mib : 256;
+            resident_prefix_cache = std::make_unique<server_resident_prefix_cache>(llama_get_memory(ctx_tgt), size_t(cache_mib)*1024*1024);
         }
         if (params_base.cache_ram_mib != 0) {
             if (params_base.cache_ram_mib < 0) {
@@ -5390,7 +5391,9 @@ private:
                 if (end > slot.resident_chunk_end && size_t(end) < slot.task->tokens.size() && size_t(end) <= slot.prompt.tokens.size()) {
                     llama_synchronize(ctx_tgt);
                     const auto handle = llama_memory_prefix_retain(llama_get_memory(ctx_tgt), slot.id, end);
-                    resident_prefix_cache->publish(prefix_cache_epoch, slot.prompt.tokens.get_tokens(), end, handle, slot.id);
+                    // Keep a single intermediate snapshot per slot when microbatches are small.
+                    const auto chunk_slot = params_base.n_ubatch >= 1024 && params_base.cache_prefix_gpu_mib >= 512 ? -1 : slot.id;
+                    resident_prefix_cache->publish(prefix_cache_epoch, slot.prompt.tokens.get_tokens(), end, handle, chunk_slot);
                     update_prefix_usage();
                     slot.resident_chunk_end = end;
                 }
