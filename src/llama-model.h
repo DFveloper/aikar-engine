@@ -1022,6 +1022,7 @@ struct llama_model {
     std::unordered_set<llama_adapter_lora *> loras;
     llama_adapter_lora * recurrent_embedded = nullptr;
     std::string recurrent_adapter_path;
+    std::shared_ptr<struct llama_decision_head> decision_head;
 
     // which tensors can be prefetched - driven by TENSOR_READ_LAZY
     std::unordered_set<const ggml_tensor *> can_prefetch;

@@ -391,6 +391,7 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
 
     // must come after gguf_init_from_file_ptr, the llama_file constructor moves the file position
     llama_file gguf_file(file);
+    bool embedded_gev = false;
 
     // check metadata
     {
@@ -430,7 +431,9 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
         LLM_KV llm_kv = LLM_KV(LLM_ARCH_UNKNOWN);
 
         auto general_type = get_kv_str(llm_kv(LLM_KV_GENERAL_TYPE));
-        if (general_type != "adapter") {
+        embedded_gev = get_kv_str("general.architecture") == "lumen4moe" &&
+                       get_kv_str("adapter.lora.task_name") == "gev-decision";
+        if (!embedded_gev && general_type != "adapter") {
             throw std::runtime_error("expect general.type to be 'adapter', but got: " + general_type);
         }
 
@@ -506,6 +509,12 @@ static void llama_adapter_lora_init_impl(llama_model & model, FILE * file, llama
 
     for (ggml_tensor * cur = ggml_get_first_tensor(ctx.get()); cur; cur = ggml_get_next_tensor(ctx.get(), cur)) {
         std::string name(cur->name);
+        if (embedded_gev) {
+            if (name.compare(0, 4, "gev.") != 0) {
+                continue;
+            }
+            name.erase(0, 4);
+        }
         if (str_endswith(name, ".lora_a")) {
             replace_all(name, ".lora_a", "");
             if (ab_map.find(name) == ab_map.end()) {

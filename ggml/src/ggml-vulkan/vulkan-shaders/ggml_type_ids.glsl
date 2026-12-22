@@ -30,8 +30,9 @@
 #define GGML_TYPE_NVFP4   40u
 #define GGML_TYPE_Q1_0    41u
 #define GGML_TYPE_Q2_0    42u
-#define GGML_TYPE_TURBO3_0 43u
-#define GGML_TYPE_TURBO4_0 44u
+#define GGML_TYPE_F8_E4M3 43u
+#define GGML_TYPE_TURBO3_0 152u
+#define GGML_TYPE_TURBO4_0 153u
 #define GGML_TYPE_Q8_KV   151u
 
 #endif // !defined(GGML_TYPE_IDS_COMP)

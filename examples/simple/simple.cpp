@@ -1,4 +1,5 @@
 #include "llama.h"
+#include "decision.h"
 #include <clocale>
 #include <cstdio>
 #include <cstring>
@@ -19,12 +20,14 @@ static void batch_set_tokens(llama_batch_ext * batch, const llama_token * tokens
 static void print_usage(int, char ** argv) {
     printf("\nexample usage:\n");
     printf("\n    %s -m model.gguf [-n n_predict] [-ngl n_gpu_layers] [prompt]\n", argv[0]);
+    printf("    %s -m model.gguf [-ngl layers] --decision choice|score|noul STATE QUESTION [OPTION ...]\n", argv[0]);
     printf("\n");
 }
 
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
 
+    std::vector<std::string> decision;
     // path to the model gguf file
     std::string model_path;
     // prompt to generate text from
@@ -71,6 +74,14 @@ int main(int argc, char ** argv) {
                     return 1;
                 }
             } else {
+                if (strcmp(argv[i], "--decision") == 0) {
+                    if (argc - i < 4) {
+                        print_usage(argc, argv);
+                        return 1;
+                    }
+                    decision.assign(argv + i + 1, argv + argc);
+                    i = argc;
+                }
                 // prompt starts here
                 break;
             }
@@ -103,6 +114,17 @@ int main(int argc, char ** argv) {
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
+    if (!decision.empty()) {
+        int result = 1;
+        try {
+            result = run_decision(model, decision);
+        } catch (const std::exception & error) {
+            fprintf(stderr, "%s\n", error.what());
+        }
+        llama_model_free(model);
+        llama_backend_free();
+        return result;
+    }
     // tokenize the prompt
 
     // find the number of tokens in the prompt

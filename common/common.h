@@ -514,7 +514,7 @@ struct common_params {
     int32_t n_ctx                 =     0; // context size, 0 == context the model was trained with
     int32_t n_batch               =  2048; // logical batch size for prompt processing (must be >=32 to use BLAS)
     int32_t n_ubatch              =   512; // physical batch size for prompt processing (must be >=32 to use BLAS)
-    int32_t n_prefill_chunk_size   =     0;
+    int32_t n_prefill_chunk_size   =    -1; // auto, 512 during paged decode
     int32_t n_keep                =     0; // number of tokens to keep from initial prompt
     int32_t n_chunks              =    -1; // max number of chunks to process (-1 = unlimited)
     int32_t n_parallel            =     1; // number of parallel sequences to decode
@@ -638,6 +638,11 @@ struct common_params {
     bool ctx_shift         = false; // context shift on infinite text generation
     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
     bool kv_paged           = false;
+    bool kv_paged_set       = false;
+    bool kv_unified_set     = false;
+    bool ubatch_set         = false;
+    bool fit_set            = false;
+    bool checkpoints_set    = false;
     uint32_t kv_paged_block_size = 16;
     uint32_t kv_paged_n_blocks = 0;
     bool kv_unified        = false; // enable unified KV cache
@@ -808,7 +813,8 @@ struct common_params {
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
     bool    cache_prefix_gpu = false;
-    int32_t cache_prefix_gpu_mib = 256;
+    bool    cache_prefix_gpu_set = false;
+    int32_t cache_prefix_gpu_mib = 0; // 0 = server default
     bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
 
     // llama-connect params
@@ -1152,6 +1158,7 @@ enum common_decision_type {
     COMMON_DECISION_TYPE_LFM3_D1_OMNI,  // same as lfm3-d1
     COMMON_DECISION_TYPE_CLEF_OMNI,     // same as clef, with audio input and no video input
     COMMON_DECISION_TYPE_NEMOTRON_DECISION, // option logits at the final mask of a bidirectional read
+    COMMON_DECISION_TYPE_GEMMA_DECIDE,
     COMMON_DECISION_TYPE_UNKNOWN, // a decision model of a type that is not supported
 };
 
@@ -1162,6 +1169,8 @@ common_decision_type common_get_decision_type(const struct llama_model * model);
 
 // metadata of a GGUF file, read without loading the model
 struct common_gguf_info {
+    bool gemma4_moe_q4 = false;
+    bool tied_q4_embeddings = false;
     common_decision_type decision_type = COMMON_DECISION_TYPE_UNKNOWN; // UNKNOWN if the file is missing, unreadable, or invalid
     uint32_t             n_ctx_train   = 0;                            // 0 if unknown
     bool                 has_chat_tmpl = false;                        // has the default tokenizer.chat_template

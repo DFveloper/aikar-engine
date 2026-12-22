@@ -67,6 +67,9 @@ struct llama_sampler * common_sampler_get(const struct common_sampler * gsmpl);
 //
 llama_token common_sampler_sample(struct common_sampler * gsmpl, struct llama_context * ctx, int idx, bool grammar_first = false);
 
+// CPU-only sampling on an already synchronized logit row. Each worker must own its sampler.
+llama_token common_sampler_sample_logits(common_sampler * gsmpl, const float * logits, int n_vocab);
+
 // generalized version of common_sampler_sample
 //
 // will cross-reference the sampled tokens with a batch of draft tokens and accept those that match

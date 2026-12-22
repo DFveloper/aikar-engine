@@ -124,6 +124,7 @@ struct llama_context {
 
     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
 
+    bool set_loop_passes(uint32_t passes);
     void set_embeddings (bool value);
     void set_warmup(bool value);
     void set_ream_calibration_layer(int32_t layer);

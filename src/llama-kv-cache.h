@@ -208,6 +208,8 @@ public:
     // graph_build API
     //
 
+    static ggml_backend_buffer_type_t buffer_type(ggml_backend_dev_t dev, bool lazy);
+
     uint32_t get_n_kv(const slot_info & sinfo) const;
 
     // attention over the cells of each sequence of the ubatch instead of the whole cache (see ggml_flash_attn_ext_rows)

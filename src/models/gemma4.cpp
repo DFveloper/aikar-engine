@@ -1,21 +1,30 @@
 #include "models.h"
+#include <algorithm>
 #include <cstdlib>
 #include <sstream>
 #include "llama-impl.h"
 #include "llama-adapter.h"
+#include "llama-decision.h"
 
 void llama_model_gemma4::load_arch_hparams(llama_model_loader & ml) {
     if (split_mode() == LLAMA_SPLIT_MODE_EXPERT && hparams.n_expert == 0) {
         throw std::runtime_error("expert split mode requires a routed-expert model");
     }
     hparams.recurrent_core_end = hparams.n_layer_all;
-    hparams.recurrent_loop = ml.arch_name == "looped_gemma4";
-    if (hparams.recurrent_loop) {
+    const bool lumen = ml.arch_name == "lumen4moe";
+    if (lumen && !hparams.n_expert) {
+        throw std::runtime_error("Lumen 4 MoE requires a Gemma 4 MoE base");
+    }
+    hparams.recurrent_loop = ml.arch_name == "looped_gemma4" ||
+        (lumen && gguf_find_key(ml.metadata, "gemma4.recurrent.adapter.version") >= 0);
+    if (lumen || hparams.recurrent_loop) {
         std::string base_arch;
-        ml.get_key("looped_gemma4.base_architecture", base_arch);
+        ml.get_key(ml.arch_name + ".base_architecture", base_arch);
         if (base_arch != "gemma4") {
-            throw std::runtime_error("unsupported looped_gemma4 base architecture");
+            throw std::runtime_error("unsupported Gemma 4 base architecture");
         }
+    }
+    if (hparams.recurrent_loop) {
         ml.get_key("gemma4.recurrent.core_start", hparams.recurrent_core_start);
         ml.get_key("gemma4.recurrent.core_end", hparams.recurrent_core_end);
         ml.get_key("gemma4.recurrent.default_passes", hparams.recurrent_passes);
@@ -233,11 +242,12 @@ void llama_model_gemma4::load_arch_tensors(llama_model_loader & ml) {
             layer.per_layer_post_norm  = create_tensor(tn(LLM_TENSOR_PER_LAYER_POST_NORM, "weight", i), {n_embd}, 0);
         }
     }
-    if (ml.arch_name == "looped_gemma4") {
+    if (hparams.recurrent_loop && recurrent_adapter_path.empty()) {
         llama_load_embedded_recurrent_adapter(*this, ml);
     } else if (!recurrent_adapter_path.empty()) {
         llama_load_external_recurrent_adapter(*this, ml.no_alloc);
     }
+    llama_load_decision_head(*this, ml);
 }
 
 std::unique_ptr<llm_graph_context> llama_model_gemma4::build_arch_graph(const llm_graph_params & params) const {
@@ -396,6 +406,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     if (full_sequence) { inp_attn = build_attn_inp_no_cache(); }
     else if (cparams.kv_paged) { inp_attn = build_attn_inp_kv_paged(); }
     else { inp_attn = build_attn_inp_kv_iswa(); }
+    const auto * paged = cparams.kv_paged && !full_sequence ? static_cast<llm_graph_input_attn_kv_paged *>(inp_attn) : nullptr;
+    const bool packed_mask = paged && paged->mask[0] && paged->mask[0]->type == GGML_TYPE_I32;
 
     std::vector<ggml_tensor *> sequence_k(n_layer, nullptr), sequence_v(n_layer, nullptr);
 
@@ -412,7 +424,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         inp_per_layer = project_per_layer_inputs(inpL, inp_per_layer);
     }
 
-    const int passes = hparams.recurrent_passes;
+    const int passes = cparams.loop_passes ? cparams.loop_passes : hparams.recurrent_passes;
     const int core_start = hparams.recurrent_core_start;
     const int core_end = hparams.recurrent_core_end;
     const int core_width = core_end - core_start;
@@ -434,8 +446,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     if (hparams.recurrent_loop && !adapter) {
         throw std::runtime_error("Gemma 4 Loop requires a trained recurrent adapter");
     }
-    if (adapter && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 || cparams.kv_paged || core_end > n_layer)) {
-        throw std::runtime_error("Gemma 4 Loop requires standard KV replay and a complete inference graph");
+    if (adapter && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 || core_end > n_layer)) {
+        throw std::runtime_error("Gemma 4 Loop requires KV replay and a complete inference graph");
     }
     ggml_tensor * anchor = nullptr;
     ggml_tensor * workspace = nullptr;
@@ -554,6 +566,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         } else {
             Qcur = build_lora_mm(model.layers[il].wq, cur);
         }
+        ggml_tensor * q_proj = Qcur;
         {
             if (adapt) {
                 const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
@@ -591,6 +604,14 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
                 Vcur = model.layers[il].wv
                        ? build_lora_mm(model.layers[il].wv, cur)
                        : Kcur; // if v_proj is not present, use Kcur as Vcur
+                // Keep projections adjacent to share the input conversion on packed Q4.
+                if (!training && (n_tokens == 1 || (packed_mask && n_tokens >= 1024)) && q_proj->op == GGML_OP_MUL_MAT && q_proj->src[0]->type == GGML_TYPE_Q4_0 &&
+                        q_proj->ne[0] == 4096 && Kcur->ne[0] == 2048 && Vcur != Kcur &&
+                        Kcur->op == GGML_OP_MUL_MAT && Vcur->op == GGML_OP_MUL_MAT) {
+                    ggml_build_forward_expand(gf, q_proj);
+                    ggml_build_forward_expand(gf, Kcur);
+                    ggml_build_forward_expand(gf, Vcur);
+                }
                 Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
                 Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
             }
@@ -649,6 +670,15 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
         // keep all rows when extracting unmasked nextn embeddings (MTP target needs the hidden state for every token)
         if (!prune_shared && last_layer && crop_before_nextn(inp_out_ids)) {
+            // Prompt chunks without output rows only need the final layer's cache writes.
+            if (n_outputs == 0 && hparams.recurrent_loop && packed_mask &&
+                    cparams.flash_attn && cparams.causal_attn && !training &&
+                    !cparams.embeddings && !cparams.embeddings_nextn && !cparams.pipeline_parallel &&
+                    !cparams.cb_eval && params.samplers.empty() &&
+                    std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool enabled) { return enabled; })) {
+                ggml_build_forward_order(gf, cur);
+                cur = inpL;
+            }
             cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
         }
@@ -835,6 +865,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
+
+    if (model.decision_head && cparams.embeddings && cparams.pooling_type == LLAMA_POOLING_TYPE_NONE && !training) {
+        return;
+    }
 
     // lm_head
     const char * fused_head = std::getenv("GGML_DISTILL_FUSED_HEAD");

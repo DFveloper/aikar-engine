@@ -182,6 +182,13 @@ static bool test_retained_prefix(struct llama_model * model, const common_params
     auto mem = llama_get_memory(ctx.get());
     const auto prefix = llama_memory_prefix_retain(mem, 0, tokens.size() - 1);
     if (!prefix) { LOG_ERR("prefix retain failed\n"); return false; }
+    llama_memory_prefix_usage before = {}, after = {};
+    if (!llama_memory_prefix_get_usage(mem, &before) || !llama_memory_prefix_attach(mem, prefix, 1) ||
+            !llama_memory_prefix_get_usage(mem, &after) || before.full_free_pages != after.full_free_pages ||
+            before.swa_free_pages != after.swa_free_pages || !llama_memory_seq_rm(mem, 1, -1, -1)) {
+        LOG_ERR("prefix sharing consumed physical pages or failed\n");
+        return false;
+    }
     const int window = llama_model_n_swa(model);
     if (window && tokens.size() > size_t(window + 64) && llama_memory_prefix_retain(mem, 0, 32)) { return false; }
     llama_memory_seq_rm(mem, 0, -1, -1);
@@ -195,7 +202,13 @@ static bool test_retained_prefix(struct llama_model * model, const common_params
         batch.add(tokens.back(), tokens.size() - 1, {1}, true);
         if (llama_process(ctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) { return false; }
         std::vector<float> actual;
-        if (!get_current_logits(ctx.get(), actual) || nmse(expected, actual) > NMSE_THRESHOLD) { LOG_ERR("prefix continuation mismatch at repeat %d: %.9f\n", repeat, nmse(expected, actual)); return false; }
+        if (!get_current_logits(ctx.get(), actual)) { return false; }
+        const bool exact = cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_ENABLED &&
+                (cparams.type_k == GGML_TYPE_F16 || cparams.type_k == GGML_TYPE_F8_E4M3);
+        if (exact ? std::memcmp(expected.data(), actual.data(), actual.size()*sizeof(float)) != 0 : nmse(expected, actual) > NMSE_THRESHOLD) {
+            LOG_ERR("prefix continuation mismatch at repeat %d: %.9f\n", repeat, nmse(expected, actual));
+            return false;
+        }
         if (repeat < 4) { llama_memory_seq_rm(mem, 1, -1, -1); }
     }
     llama_memory_prefix_usage usage = {};
@@ -775,7 +788,7 @@ static bool test_state_restore_failure(struct llama_model * model, const struct 
     params_ctx.kv_unified = true;
 
     // without flash attention, corrupted data left behind by the restore shows up as NaN logits on the other sequences
-    params_ctx.flash_attn_type = params_ctx.kv_turboquant_bits || params_ctx.kv_turboquant_bits_swa
+    params_ctx.flash_attn_type = params_ctx.kv_paged || params_ctx.kv_turboquant_bits || params_ctx.kv_turboquant_bits_swa
             ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED;
 
     auto ctx = llama_context_ptr{llama_init_from_model(model, params_ctx)};
@@ -877,8 +890,8 @@ static bool test_state_restore_failure(struct llama_model * model, const struct 
             uint32_t header[3];
             GGML_ASSERT(state.size() >= 8 + sizeof(header));
             memcpy(header, state.data() + 8, sizeof(header));
-            if (header[0] != 0x504b5634u) {
-                LOG_ERR("%s: expected PKV4 state, got %08x\n", __func__, header[0]);
+            if (header[0] != 0x504b5634u && header[0] != 0x504b5635u) {
+                LOG_ERR("%s: expected PKV4 or PKV5 state, got %08x\n", __func__, header[0]);
                 return false;
             }
             const size_t records_end = 8 + sizeof(header) + size_t(header[2])*6*sizeof(uint32_t);

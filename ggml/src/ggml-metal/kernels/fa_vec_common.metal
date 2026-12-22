@@ -208,7 +208,7 @@ kernel void kernel_flash_attn_ext_vec(
         // with kv_rows, the loop below runs over the mask columns (args.ne11) and the K/V cache rows
         // are read indirectly through the list. negative entries are padding, their mask is -INF
         device const int * rows_list = FC_flash_attn_ext_vec_has_rows ?
-            (device const int *) idx + (int64_t)(iq3%args.ne33)*args.ne11 : nullptr;
+            (device const int *) idx + (int64_t)(iq3%args.ne33)*(args.block_stride ? args.block_stride : args.ne11) : nullptr;
 
         float slope = 1.0f;
 
@@ -275,7 +275,13 @@ kernel void kernel_flash_attn_ext_vec(
                 FOR_UNROLL (short ii = 0; ii < C/NW; ++ii) {
                     const short i = ii*NW + tiisg;
 
-                    spidx[i] = FC_flash_attn_ext_vec_has_rows ? rows_list[ic + i] : pidx[ic + i];
+                    if (args.block_stride) {
+                        const int index = ic + i + rows_list[2];
+                        const int pos = rows_list[0] + (index >= rows_list[1] ? index - rows_list[1] : index);
+                        spidx[i] = ic + i < rows_list[1] ? rows_list[3 + pos/16] + pos%16 : -1;
+                    } else {
+                        spidx[i] = FC_flash_attn_ext_vec_has_rows ? rows_list[ic + i] : pidx[ic + i];
+                    }
                 }
                 simdgroup_barrier(mem_flags::mem_threadgroup);
             }

@@ -12,4 +12,5 @@ cudaError_t volta_fp4_launch(fp4_layout    layout,
                              int           m,
                              int           n,
                              int           k,
-                             cudaStream_t  stream);
+                             cudaStream_t  stream,
+                             int           bits = 4);

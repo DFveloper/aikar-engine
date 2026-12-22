@@ -30,6 +30,8 @@ bool ggml_cuda_volta_nvfp4_opt_in();
 void ggml_cuda_volta_fp4_gemv(const void * w, const void * y, float * dst, int n, int k, ggml_cuda_mm_fusion_args_device f,
                                bool native_x, bool native_gate, cudaStream_t stream);
 bool ggml_cuda_volta_fp4_convert(void * data, int n, int k, bool reverse, cudaStream_t stream);
+const void * ggml_cuda_volta_q4_pair(const ggml_tensor * w, bool & up);
+const void * ggml_cuda_volta_q4_cached(const ggml_tensor * w);
 const void * ggml_cuda_volta_fp4_cached(const ggml_tensor * w, bool warp);
 inline int volta_fp4_stride(int n) { return (n + 127)/128*128; }
 void ggml_cuda_volta_fp4_prepare(const void * raw, void * dst, int n, int k, int stride, bool warp, cudaStream_t stream);

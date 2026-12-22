@@ -1,3 +1,4 @@
+import { serverStore } from '#lib/stores/llama-server.svelte.ts';
 /**
  * ChatService - Stateless chat completion and streaming API layer
  *
@@ -1283,6 +1284,8 @@ export class ChatService {
 			requestBody.continue_final_message = true;
 			requestBody.add_generation_prompt = false;
 		}
+
+		if (serverStore.loopPasses) requestBody.loop_passes = serverStore.loopPasses;
 
 		if (temperature !== undefined) requestBody.temperature = temperature;
 

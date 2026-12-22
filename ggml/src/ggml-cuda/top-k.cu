@@ -140,6 +140,46 @@ static __global__ void top_k_radix_histogram(
     block_histograms[histogram_offset + tid] = histogram[tid];
 }
 
+#if defined(GGML_CUDA_VOLTA_FP16)
+static __global__ void top_k_radix_select_64(const int * histograms, top_k_radix_state * states, int shift) {
+    const int bin = threadIdx.x;
+    const int lane = bin % 32;
+    const int warp = bin / 32;
+    top_k_radix_state state = states[blockIdx.x];
+    __shared__ int totals[8];
+    int count = 0;
+#pragma unroll 8
+    for (int b = 0; b < 64; ++b) {
+        count += histograms[(size_t(blockIdx.x)*64+b)*256+bin];
+    }
+    // Count higher bins in parallel instead of walking up to 255 bins on one lane.
+    int suffix = count;
+#pragma unroll
+    for (int offset = 1; offset < 32; offset *= 2) {
+        const int other = __shfl_down_sync(0xffffffff, suffix, offset);
+        if (lane + offset < 32) {
+            suffix += other;
+        }
+    }
+    if (lane == 0) {
+        totals[warp] = suffix;
+    }
+    __syncthreads();
+#pragma unroll
+    for (int w = 1; w < 8; ++w) {
+        if (warp < w) {
+            suffix += totals[w];
+        }
+    }
+    if (suffix >= state.rank && suffix - count < state.rank) {
+        state.rank -= suffix - count;
+        state.prefix |= uint32_t(bin) << shift;
+        state.prefix_mask |= 255u << shift;
+        states[blockIdx.x] = state;
+    }
+}
+#endif
+
 template<int BLOCK_SIZE, int RADIX_BITS>
 static __global__ void top_k_radix_select(
         const int * __restrict__ block_histograms,
@@ -277,6 +317,12 @@ static void top_k_radix_cuda(
             top_k_radix_histogram<BLOCK_SIZE, RADIX_BITS>
                 <<<row_grid, BLOCK_SIZE, 0, stream>>>(
                     src, states, histograms, ncols, block_cols, blocks_per_row, shift);
+#if defined(GGML_CUDA_VOLTA_FP16)
+            if (blocks_per_row == 64 && NBINS == 256 && iter_nrows == 1) {
+                top_k_radix_select_64<<<1, 256, 0, stream>>>(histograms, states, shift);
+                continue;
+            }
+#endif
             top_k_radix_select<BLOCK_SIZE, RADIX_BITS>
                 <<<iter_nrows, BLOCK_SIZE, 0, stream>>>(histograms, states, blocks_per_row, shift);
         }

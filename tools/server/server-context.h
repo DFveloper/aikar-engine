@@ -58,6 +58,7 @@ struct server_context_meta {
     uint64_t model_n_params;
     uint64_t model_size;
     std::string model_ftype;
+    uint32_t loop_passes = 0;
 };
 
 using server_state_callback_t = std::function<void(server_state, json /* payload */)>;

@@ -255,9 +255,9 @@ static __global__ void mm_ids_helper(
         return;
     }
 
-    // Finally, at most one extra tile_spec between the seams per expert.
+    // The tail also records the start of this expert's range after skipped slots.
     tile_spec[fastdiv(n_tokens*n_expert_used + tile_width.z - 1, tile_width) + expert]
-        = {expert, col_low, col_high, /*padding =*/ 0};
+        = {expert, col_low, col_high, nex_prev};
 }
 
 template <int n_expert_used_template>

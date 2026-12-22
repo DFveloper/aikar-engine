@@ -2,6 +2,7 @@
 
 #include "json-schema-to-grammar.h"
 
+#include <cstdlib>
 #include <unordered_set>
 
 namespace server_schema {
@@ -521,8 +522,19 @@ task_params eval_llama_cmpl_schema(
         f->eval(ctx, data);
     }
 
-    if (params_base.cache_prompt) {
-        params.cache_prompt = true;
+    // Keep the multi-output startup probe and constrained requests on the default sampler.
+    static const bool backend_greedy = [] {
+        const char * value = std::getenv("LLAMA_SERVER_BACKEND_GREEDY");
+        return value && std::string(value) == "1";
+    }();
+    auto & sampling = params.sampling;
+    if (backend_greedy && !data.contains("backend_sampling") && sampling.temp == 0.0f &&
+            sampling.dynatemp_range == 0.0f && sampling.mirostat == 0 && sampling.n_probs == 0 &&
+            sampling.grammar.type == COMMON_GRAMMAR_TYPE_NONE && !sampling.grammar_lazy &&
+            sampling.reasoning_budget_tokens < 0 && !sampling.reasoning_control &&
+            params.speculative.types.size() == 1 && params.speculative.types.front() == COMMON_SPECULATIVE_TYPE_NONE &&
+            !params.speculative.has_dft() && !params.speculative.has_synth()) {
+        sampling.backend_sampling = true;
     }
 
     // debugging

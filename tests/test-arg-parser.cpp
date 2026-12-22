@@ -387,6 +387,14 @@ static void test(void) {
         assert(context_params.kv_paged_n_blocks == 4096);
         assert(paged_params.n_prefill_chunk_size == 64);
     }
+    {
+        common_params defaults;
+        assert(!defaults.kv_paged_set && !defaults.kv_unified_set && !defaults.ubatch_set && !defaults.fit_set && !defaults.checkpoints_set);
+        argv = {"binary_name", "-m", "model.gguf", "--no-kv-paged", "--no-kv-unified", "-ub", "512", "-fit", "on", "--ctx-checkpoints", "32"};
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), defaults, LLAMA_EXAMPLE_SERVER));
+        assert(defaults.kv_paged_set && !defaults.kv_paged && defaults.kv_unified_set && !defaults.kv_unified);
+        assert(defaults.ubatch_set && defaults.fit_set && defaults.checkpoints_set);
+    }
     for (const std::string & block_size : {"0", "33", "63", "129"}) {
         common_params paged_params;
         argv = {"binary_name", "--kv-block-size", block_size};

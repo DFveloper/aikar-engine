@@ -163,9 +163,17 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
     return FLOAT_TYPE(norm)*FLOAT_TYPEV4(c[q0 & 15u], c[q0 >> 4u], c[q1 & 15u], c[q1 >> 4u]);     \
 }
 
+layout (binding = 1) readonly buffer K_FP8 { uint data[]; } k_fp8;
+layout (binding = 2) readonly buffer V_FP8 { uint data[]; } v_fp8;
+
+FLOAT_TYPEV4 fa_e4m3(uint x) {
+    return FLOAT_TYPEV4(e4m3_to_fp32(x), e4m3_to_fp32(x >> 8), e4m3_to_fp32(x >> 16), e4m3_to_fp32(x >> 24));
+}
+
 FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
     if (binding_idx == BINDING_IDX_K) {
         switch (FaTypeK) {
+            case GGML_TYPE_F8_E4M3: return fa_e4m3(k_fp8.data[(a_offset + ib)/4]);
             case GGML_TYPE_F32:  FA_DEQUANT4_F32 (k_packed_f32)
             case GGML_TYPE_Q4_0: FA_DEQUANT4_Q4_0(k_packed_q4_0)
             case GGML_TYPE_Q4_1: FA_DEQUANT4_Q4_1(k_packed_q4_1)
@@ -180,6 +188,7 @@ FLOAT_TYPEV4 dequantize4(uint ib, uint iqs, uint a_offset, uint binding_idx) {
         }
     } else {
         switch (FaTypeV) {
+            case GGML_TYPE_F8_E4M3: return fa_e4m3(v_fp8.data[(a_offset + ib)/4]);
             case GGML_TYPE_F32:  FA_DEQUANT4_F32 (v_packed_f32)
             case GGML_TYPE_Q4_0: FA_DEQUANT4_Q4_0(v_packed_q4_0)
             case GGML_TYPE_Q4_1: FA_DEQUANT4_Q4_1(v_packed_q4_1)

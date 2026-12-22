@@ -15,7 +15,7 @@ import { toast } from 'svelte-sonner';
  * @param file - The file to read
  * @returns Promise resolving to the data URL string
  */
-function readFileAsDataUrl(file: File): Promise<string> {
+export function readFileAsDataUrl(file: File): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
 

@@ -13,6 +13,7 @@ fi
 out=$(mktemp -d "$build/volta-validation.XXXXXX")
 echo "$out"
 exec > >(tee "$out/results.log") 2>&1
+unset GGML_CUDA_NVFP4_ACTIVATION
 export GGML_CUDA_NVFP4_VOLTA=1
 select_fp4_mode() {
     if [[ $1 == default ]]; then

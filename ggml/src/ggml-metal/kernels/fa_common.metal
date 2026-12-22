@@ -14,6 +14,31 @@ constant int32_t FC_flash_attn_ext_ns10 [[function_constant(FC_FLASH_ATTN_EXT + 
 constant int32_t FC_flash_attn_ext_ns20 [[function_constant(FC_FLASH_ATTN_EXT + 21)]];
 constant int32_t FC_flash_attn_ext_nsg  [[function_constant(FC_FLASH_ATTN_EXT + 22)]];
 
+inline int fa_physical_row(device const int * table, int col) {
+    if (!table) { return col; }
+    const int index = col + table[2];
+    const int pos = table[0] + (index >= table[1] ? index - table[1] : index);
+    return col < table[1] ? table[3 + pos/16] + pos%16 : 0;
+}
+
+template<typename M, typename T>
+inline void fa_load_matrix(thread M & matrix, device const T * data, int stride, int col,
+        device const int * table, threadgroup T * scratch, ushort lane, bool transpose) {
+    const int first = fa_physical_row(table, col);
+    if (!table || (col + 8 <= table[1] && first%16 <= 8 && fa_physical_row(table, col + 7) == first + 7)) {
+        simdgroup_load(matrix, data + (uint64_t)first*stride, stride, 0, transpose);
+        return;
+    }
+    // Only an 8-row tile that crosses a page or the valid tail needs staging.
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    const int row = fa_physical_row(table, col + lane/4);
+    device const T * src = data + (uint64_t)row*stride + 2*(lane%4);
+    scratch[2*lane] = src[0];
+    scratch[2*lane + 1] = src[1];
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    simdgroup_load(matrix, scratch, 8, 0, transpose);
+}
+
 // ref: https://arxiv.org/pdf/2307.08691.pdf
 template<
     typename q_t,     // query types in shared memory
@@ -43,6 +68,7 @@ void kernel_flash_attn_ext_impl(
         device const char * pad,
         device const char * blk,
         device       char * dst,
+        device const int  * blocks,
         threadgroup  half * shmem_f16,
         uint3   tgpig,
         ushort  tiisg,
@@ -64,6 +90,7 @@ void kernel_flash_attn_ext_impl(
     static_assert(is_same<vd4x4_t, v4x4_t>::value || DV % 32 == 0, "quantized V cache requires DV divisible by 32");
 
     const ushort iq3 = tgpig[2];
+    device const int * table = args.block_stride ? blocks + (uint64_t)iq3*args.block_stride : nullptr;
     const ushort iq2 = tgpig[1];
     const ushort iq1 = tgpig[0]*Q;
 
@@ -294,11 +321,11 @@ void kernel_flash_attn_ext_impl(
             // this is compile-time check, so it does not have runtime overhead
             if (is_same<kd4x4_t, k4x4_t>::value) {
                 // we can read directly from global memory
-                device      const k_t * pk = (device const k_t *) (k + ic*args.nb11);
+                device      const k_t * pk = (device const k_t *) k;
                 threadgroup const q_t * pq = sq;
                 threadgroup       s_t * ps = ss;
 
-                pk += sgitg*(8*NS10);
+                threadgroup k_t * tmp_k = (threadgroup k_t *)(shmem_f16 + Q*T + Q*TS + 64*sgitg);
                 ps += sgitg*(8*1);
 
                 static_assert((C/8) % NSG == 0, "");
@@ -319,7 +346,7 @@ void kernel_flash_attn_ext_impl(
                         FOR_UNROLL (short i = 0; i < DK8; ++i) {
                             simdgroup_barrier(mem_flags::mem_none);
 
-                            simdgroup_load(mk, pk + 8*i, NS10, 0, true);
+                            fa_load_matrix(mk, pk + 8*i, NS10, ic + 8*(cc*NSG + sgitg), table, tmp_k, tiisg, true);
 
                             FOR_UNROLL (short rb = 0; rb < QB; ++rb) {
                                 simdgroup_load(mq, pq + rb*8*DK + 8*i, DK);
@@ -338,8 +365,8 @@ void kernel_flash_attn_ext_impl(
                         for (short i = 0; i < DK8/2; ++i) {
                             simdgroup_barrier(mem_flags::mem_none);
 
-                            simdgroup_load(mk[0], pk + 0*8 + 16*i, NS10, 0, true);
-                            simdgroup_load(mk[1], pk + 1*8 + 16*i, NS10, 0, true);
+                            fa_load_matrix(mk[0], pk + 0*8 + 16*i, NS10, ic + 8*(cc*NSG + sgitg), table, tmp_k, tiisg, true);
+                            fa_load_matrix(mk[1], pk + 1*8 + 16*i, NS10, ic + 8*(cc*NSG + sgitg), table, tmp_k, tiisg, true);
 
                             FOR_UNROLL (short rb = 0; rb < QB; ++rb) {
                                 simdgroup_load(mq[0], pq + rb*8*DK + 0*8 + 16*i, DK);
@@ -357,7 +384,6 @@ void kernel_flash_attn_ext_impl(
                         simdgroup_store(mqk[rb], ps + rb*8*SH, SH, 0, false);
                     }
 
-                    pk += 8*(NSG*NS10);
                     ps += 8*(NSG);
                 }
             } else {
@@ -371,7 +397,7 @@ void kernel_flash_attn_ext_impl(
                     qk8x8_t mqk = make_filled_simdgroup_matrix<qk_t, 8>((qk_t) 0.0f);
 
                     for (short ii = 0; ii < DK16; ii += 4) {
-                        device const kd4x4_t * pk4x4 = (device const kd4x4_t *) (k + ((ic + 8*cc + ty)*args.nb11));
+                        device const kd4x4_t * pk4x4 = (device const kd4x4_t *) (k + (fa_physical_row(table, ic + 8*cc + ty)*args.nb11));
 
                         if (DK16%4 == 0) {
                             // the head is evenly divisible by 4*16 = 64, so no need for bound checks
@@ -495,9 +521,10 @@ void kernel_flash_attn_ext_impl(
                     }
 
                     {
-                        device const v_t * pv = (device const v_t *) (v + ic*args.nb21);
+                        device const v_t * pv = (device const v_t *) v;
 
                         pv += 8*sgitg;
+                        threadgroup v_t * tmp_v = (threadgroup v_t *)(shmem_f16 + Q*T + Q*TS + 64*sgitg);
 
                         if (DV <= 64) {
                             FOR_UNROLL (short cc = 0; cc < C/8; ++cc) {
@@ -510,8 +537,8 @@ void kernel_flash_attn_ext_impl(
                                 FOR_UNROLL (short ii = 0; ii < NO/2; ++ii) {
                                     v8x8_t mv[2];
 
-                                    simdgroup_load(mv[0], pv + 0*NSG + 16*ii*NSG, NS20, 0, false);
-                                    simdgroup_load(mv[1], pv + 8*NSG + 16*ii*NSG, NS20, 0, false);
+                                    fa_load_matrix(mv[0], pv + 0*NSG + 16*ii*NSG, NS20, ic + 8*cc, table, tmp_v, tiisg, false);
+                                    fa_load_matrix(mv[1], pv + 8*NSG + 16*ii*NSG, NS20, ic + 8*cc, table, tmp_v, tiisg, false);
 
                                     FOR_UNROLL (short rb = 0; rb < QB; ++rb) {
                                         simdgroup_multiply_accumulate(lo[rb][2*ii + 0], vs[rb], mv[0], lo[rb][2*ii + 0]);
@@ -519,7 +546,7 @@ void kernel_flash_attn_ext_impl(
                                     }
                                 }
 
-                                pv  += 8*NS20;
+
                             }
                         } else {
                             constexpr short NC = (C/8)/2;
@@ -535,10 +562,10 @@ void kernel_flash_attn_ext_impl(
                                 FOR_UNROLL (short ii = 0; ii < NO/2; ++ii) {
                                     v8x8_t mv[4];
 
-                                    simdgroup_load(mv[0], pv + 0*NSG + 16*ii*NSG + 0*8*NS20, NS20, 0, false);
-                                    simdgroup_load(mv[1], pv + 8*NSG + 16*ii*NSG + 0*8*NS20, NS20, 0, false);
-                                    simdgroup_load(mv[2], pv + 0*NSG + 16*ii*NSG + 1*8*NS20, NS20, 0, false);
-                                    simdgroup_load(mv[3], pv + 8*NSG + 16*ii*NSG + 1*8*NS20, NS20, 0, false);
+                                    fa_load_matrix(mv[0], pv + 0*NSG + 16*ii*NSG, NS20, ic + 16*cc, table, tmp_v, tiisg, false);
+                                    fa_load_matrix(mv[1], pv + 8*NSG + 16*ii*NSG, NS20, ic + 16*cc, table, tmp_v, tiisg, false);
+                                    fa_load_matrix(mv[2], pv + 0*NSG + 16*ii*NSG, NS20, ic + 16*cc + 8, table, tmp_v, tiisg, false);
+                                    fa_load_matrix(mv[3], pv + 8*NSG + 16*ii*NSG, NS20, ic + 16*cc + 8, table, tmp_v, tiisg, false);
 
                                     FOR_UNROLL (short rb = 0; rb < QB; ++rb) {
                                         simdgroup_multiply_accumulate(lo[rb][2*ii + 0], vs[rb][0], mv[0], lo[rb][2*ii + 0]);
@@ -548,7 +575,7 @@ void kernel_flash_attn_ext_impl(
                                     }
                                 }
 
-                                pv  += 2*8*NS20;
+
                             }
                         }
                     }
@@ -575,7 +602,7 @@ void kernel_flash_attn_ext_impl(
                         simdgroup_load(vs, ss + 8*cc, SH, 0, false);
 
                         for (short ii = 4*sgitg; ii < DV16; ii += 4*NSG) {
-                            device const vd4x4_t * pv4x4 = (device const vd4x4_t *) (v + ((ic + 8*cc + ty)*args.nb21));
+                            device const vd4x4_t * pv4x4 = (device const vd4x4_t *) (v + (fa_physical_row(table, ic + 8*cc + ty)*args.nb21));
 
                             if (DV16%4 == 0) {
                                 // no need for bound checks
@@ -711,12 +738,13 @@ kernel void kernel_flash_attn_ext(
         device const char * pad,
         device const char * blk,
         device       char * dst,
+        device const int  * blocks,
         threadgroup  half * shmem_f16 [[threadgroup(0)]],
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort  tiisg[[thread_index_in_simdgroup]],
         ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
 #define FWD_TMPL q_t, k_t, v_t, qk_t, s_t, o_t, kd4x4_t, nl_k, deq_k, vd4x4_t, nl_v, deq_v, DK, DV, Q, C
-#define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, shmem_f16, tgpig, tiisg, sgitg
+#define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, blocks, shmem_f16, tgpig, tiisg, sgitg
     switch (FC_flash_attn_ext_nsg) {
       // note: disabled cases to reduce library load time
       //case 1: kernel_flash_attn_ext_impl<FWD_TMPL, 1>(FWD_ARGS); break;

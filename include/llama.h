@@ -1237,6 +1237,11 @@ extern "C" {
     // Get the number of threads used for prompt and batch processing (multiple token).
     LLAMA_API int32_t llama_n_threads_batch(struct llama_context * ctx);
 
+    // Returns zero for models without a Loop adapter. Set zero to restore the default.
+    LLAMA_API uint32_t llama_model_loop_passes(const struct llama_model * model);
+    LLAMA_API bool llama_set_loop_passes(struct llama_context * ctx, uint32_t passes);
+    LLAMA_API bool llama_model_has_decision_head(const struct llama_model * model);
+
     // Set whether the context outputs embeddings or not
     // TODO: rename to avoid confusion with llama_get_embeddings()
     LLAMA_API void llama_set_embeddings(struct llama_context * ctx, bool embeddings);
@@ -1283,6 +1288,18 @@ extern "C" {
     // Otherwise, returns NULL.
     // TODO: deprecate in favor of llama_get_embeddings_ith() (ref: https://github.com/ggml-org/llama.cpp/pull/14853#issuecomment-3113143522)
     LLAMA_API float * llama_get_embeddings(struct llama_context * ctx);
+
+    LLAMA_API bool llama_model_has_gev_head(const struct llama_model * model);
+    // Use the last post-norm embedding. Returns soft-capped logits before temperature scaling.
+    LLAMA_API int32_t llama_gev_score(const struct llama_model * model, const float * hidden,
+            const char * kind, int32_t n_options, float * logits);
+
+    LLAMA_API float llama_decision_temperature(const struct llama_model * model, const char * kind, int32_t n_options);
+
+    // Score one question from contiguous post-norm token embeddings, excluding the state prefix.
+    // Positions are zero-based option markers. Returns zero on success and writes raw logits.
+    LLAMA_API int32_t llama_decision_score(const struct llama_model * model, const float * hidden, int32_t n_tokens,
+            const int32_t * positions, int32_t n_options, float * logits, int32_t n_threads);
 
     // Get the embeddings for the ith token. For positive indices, Equivalent to:
     // llama_get_embeddings(ctx) + ctx->output_ids[i]*n_embd

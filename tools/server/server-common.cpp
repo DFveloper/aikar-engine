@@ -249,6 +249,7 @@ std::vector<std::string> server_model_output_modalities(common_decision_type dec
         case COMMON_DECISION_TYPE_CLEF_OMNI:
             out = {"decisions"};
             break;
+        case COMMON_DECISION_TYPE_GEMMA_DECIDE:
         case COMMON_DECISION_TYPE_GRANITE_SWITCH:
             out = {"text", "decisions"};
             break;

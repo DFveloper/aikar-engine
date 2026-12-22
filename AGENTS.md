@@ -19,6 +19,14 @@ If `AGENTS.local.md` exists at the repository root, read it. It holds the user's
 
 ## Before writing code
 
+### Performance work records
+
+- Keep each performance investigation in its own directory under `docs/performance-work/`, with one Markdown file per task. Use separate files for distinct model and quantization targets, such as Gemma 4 Q4, Gemma 4 NVFP4 and Qwen4 NVFP4.
+- Before changing a performance path, record the hypothesis, exact baseline, hardware, build options, model and workload. Add each experiment's code/configuration reference, commands, raw measurements, correctness results and decision to the task file.
+- Record rejected experiments and their results. Do not overwrite earlier measurements; append dated entries so the progression is reviewable.
+- Link to existing detailed reports instead of copying their data. Keep profiler output as an artifact when available and record permission or tooling failures when counters could not be collected.
+- Do not claim a model-level or cross-device speedup from a synthetic kernel benchmark. Mark unmeasured stages and hardware explicitly.
+
 ### Duplicate-work checks
 
 Before writing code, check that nobody is already working on the same thing:

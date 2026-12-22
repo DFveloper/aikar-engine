@@ -30,6 +30,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 
 static bool is_turbo_kv_type(ggml_type type) {
@@ -2168,7 +2169,10 @@ ggml_tensor * llm_graph_context::build_lora_mm(
                 ggml_mul_mat(ctx0, fake_quant(lw->a), cur)
                 );
 
-        ab_cur = ggml_scale(ctx0, ab_cur, scale);
+        // Keep the projection next to ADD for CUDA matvec fusion.
+        if (scale != 1.0f || training) {
+            ab_cur = ggml_scale(ctx0, ab_cur, scale);
+        }
         res = ggml_add(ctx0, res, ab_cur);
     }
 
@@ -3621,7 +3625,8 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                  int   il,
          ggml_tensor * k_scale,
          ggml_tensor * v_scale,
-         ggml_tensor * turboquant_parameters) const {
+         ggml_tensor * turboquant_parameters,
+         ggml_tensor * block_table) const {
     if (hparams.kv_global_only && !hparams.is_swa(il) && v->ne[0] == hparams.n_rot(il)) {
         const int source = hparams.kv_source(il);
         auto * scale = kv_reconstruction_scales.at(source);
@@ -3799,6 +3804,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         if (host_attention) {
             ggml_backend_sched_set_tensor_backend(sched, cur, backend_cpu);
         }
+        if (block_table) {
+            GGML_ASSERT(kv_rows && block_table->ne[0] == kv_rows->ne[0]/16 + 4 && block_table->ne[1] == kv_rows->ne[1]);
+            cur->src[9] = block_table;
+        }
         res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il});
 
         ggml_flash_attn_ext_set_bias(cur, bias, bias_idxs);
@@ -3806,7 +3815,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         GGML_ASSERT(n_kv_max >= 0 && n_kv_max <= INT32_MAX);
         ggml_flash_attn_ext_set_n_kv_max(cur, static_cast<int32_t>(n_kv_max));
         ggml_prec_set_acc(cur, GGML_PREC_F32);
-        ggml_flash_attn_ext_set_causal(cur, cparams.causal_attn);
+        ggml_flash_attn_ext_set_causal(cur, cparams.causal_attn && (!cparams.kv_paged || k->ne[1] >= q->ne[1]));
 
         if (is_turbo_kv_type(v->type)) {
             if (!ggml_is_contiguous(cur)) {
@@ -3934,7 +3943,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         }
     }
 
-    ggml_build_forward_expand(gf, cur);
+    if (kv_rows && cparams.kv_paged && kq_mask && kq_mask->type == GGML_TYPE_I32) {
+        ggml_build_forward_order(gf, cur);
+    } else {
+        ggml_build_forward_expand(gf, cur);
+    }
 
     return cur;
 }
@@ -5612,6 +5625,18 @@ bool llm_graph_input_attn_kv_paged::can_reuse(const llm_graph_params & params) {
     const auto * next = static_cast<const llama_kv_cache_paged_context *>(params.mctx);
     if (!next) { return false; }
     const auto * kv = next->kv;
+    if (kv->flash) {
+        if (next->plans.empty() || causal[1] != params.cparams.causal_attn) { return false; }
+        const auto & plan = next->plans.at(next->index);
+        for (int d = 0; d < 2; ++d) {
+            if ((k_rot[d] ? k_rot[d]->ne[0] : 0) != kv->rotation_size(d != 0, false) ||
+                    (v_rot[d] ? v_rot[d]->ne[0] : 0) != kv->rotation_size(d != 0, true) ||
+                    bool(tables[d]) != !plan.block_table[d].empty() || rows[d]->ne[1] != plan.slices || size_t(ggml_nelements(rows[d])) != plan.rows[d].size() ||
+                    size_t(writes[d]->ne[0]) != plan.writes[d].size() || mask[d]->ne[1]*plan.slices != params.ubatch.n_tokens) { return false; }
+        }
+        mctx = next;
+        return true;
+    }
     bool res = queries->ne[1] == params.ubatch.n_tokens;
     for (int dom = 0; dom < 2; ++dom) {
         res &= tables[dom]->ne[1] == kv->table_blocks() && tables[dom]->ne[2] == kv->n_seq_max;
@@ -5635,16 +5660,69 @@ void llm_graph_input_attn_kv_paged::set_input(const llama_ubatch *) {
         rotations_set = true;
     }
     for (int dom = 0; dom < 2; ++dom) {
+        if (mctx->kv->flash) {
+            if (tables[dom]) { ggml_backend_tensor_set(tables[dom], plan.block_table[dom].data(), 0, ggml_nbytes(tables[dom])); }
+            ggml_backend_tensor_set(rows[dom], plan.rows[dom].data(), 0, ggml_nbytes(rows[dom]));
+            if (causal[dom] && !plan.decode_masks[dom].empty()) {
+                GGML_ASSERT(plan.decode_masks[dom].size() == size_t(ggml_nelements(mask[dom])));
+                ggml_backend_tensor_set(mask[dom], plan.decode_masks[dom].data(), 0, ggml_nbytes(mask[dom]));
+            } else {
+                const auto fill = [&](auto * data) {
+                    const auto window = dom ? mctx->kv->window : 0;
+                    if (is_host_tensor(mask[dom])) {
+                        plan.fill_mask(dom, window, causal[dom], data);
+                    } else {
+                        std::vector<std::remove_pointer_t<decltype(data)>> tmp(ggml_nelements(mask[dom]));
+                        plan.fill_mask(dom, window, causal[dom], tmp.data());
+                        ggml_backend_tensor_set(mask[dom], tmp.data(), 0, ggml_nbytes(mask[dom]));
+                    }
+                };
+                if (mask[dom]->type == GGML_TYPE_I32) { fill(static_cast<uint32_t *>(mask[dom]->data)); }
+                else { fill(static_cast<ggml_fp16_t *>(mask[dom]->data)); }
+            }
+            ggml_backend_tensor_set(writes[dom], plan.writes[dom].data(), 0, ggml_nbytes(writes[dom]));
+            continue;
+        }
         mctx->kv->set_table_input(tables[dom], dom != 0, plan);
         ggml_backend_tensor_set(slots[dom], plan.slots[dom].data(), 0, ggml_nbytes(slots[dom]));
     }
-    ggml_backend_tensor_set(queries, plan.queries.data(), 0, ggml_nbytes(queries));
+    if (write_tokens) { ggml_backend_tensor_set(write_tokens, plan.write_tokens.data(), 0, ggml_nbytes(write_tokens)); }
+    if (queries) { ggml_backend_tensor_set(queries, plan.queries.data(), 0, ggml_nbytes(queries)); }
 }
 
 llm_graph_input_i * llm_graph_context::build_attn_inp_kv_paged() const {
     const auto * mc = static_cast<const llama_kv_cache_paged_context *>(mctx);
     auto inp = std::make_unique<llm_graph_input_attn_kv_paged>();
     inp->mctx = mc;
+    if (mc->kv->flash) {
+        inp->causal[0] = cparams.causal_attn || hparams.non_causal_type == LLAMA_NON_CAUSAL_TYPE_SWA_ONLY;
+        inp->causal[1] = cparams.causal_attn;
+        const auto * plan = mc->plans.empty() ? nullptr : &mc->plans.at(mc->index);
+        const int64_t slices = plan ? plan->slices : 1;
+        const int64_t nw = plan ? int64_t(plan->write_tokens.size()) : n_tokens;
+        if (nw != n_tokens) {
+            inp->write_tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, nw);
+            ggml_set_input(inp->write_tokens);
+        }
+        for (int d = 0; d < 2; ++d) {
+            const int64_t width = plan ? plan->rows[d].size()/slices : GGML_PAD(mc->kv->current[d].capacity*mc->kv->block_size, 256);
+            if (!plan || !plan->block_table[d].empty()) {
+                inp->tables[d] = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, width/16 + 4, slices);
+                ggml_set_input(inp->tables[d]);
+                ggml_set_name(inp->tables[d], "attn_block_table");
+            }
+            inp->rows[d] = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, width, slices);
+            const bool packed = mc->kv->packed_mask && inp->tables[d] && slices == 1 && n_tokens >= 128 && n_tokens <= 65535*4;
+            inp->mask[d] = ggml_new_tensor_4d(ctx0, packed ? GGML_TYPE_I32 : GGML_TYPE_F16, packed ? width/32 : width, n_tokens/slices, 1, slices);
+            inp->writes[d] = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, nw);
+            ggml_set_input(inp->rows[d]);
+            ggml_set_input(inp->mask[d]);
+            ggml_set_input(inp->writes[d]);
+            inp->k_rot[d] = mc->kv->build_input_k_rot(ctx0, d != 0);
+            inp->v_rot[d] = mc->kv->build_input_v_rot(ctx0, d != 0);
+        }
+        return res->add_input(std::move(inp));
+    }
     inp->n_kv = paged_attn_n_kv(ubatch, *mc->kv, cparams.causal_attn);
     for (int dom = 0; dom < 2; ++dom) {
         inp->tables[dom] = mc->kv->table_input(ctx0, dom != 0);
@@ -5669,15 +5747,60 @@ ggml_tensor * llm_graph_context::build_attn(
     if (!cparams.kv_paged) {
         return build_attn(static_cast<llm_graph_input_attn_kv_iswa *>(inp), wo, wo_b, q, k, v, kq_b, sinks, v_mla, scale, il);
     }
-    GGML_ASSERT(k && v && !kq_b && !sinks && !v_mla);
+    GGML_ASSERT(bool(k) == bool(v) && !kq_b && !sinks && !v_mla);
     const auto * paged = static_cast<llm_graph_input_attn_kv_paged *>(inp);
-    const auto & layer = paged->mctx->kv->layers.at(il);
+    const auto * kv = paged->mctx->kv;
+    const auto & layer = kv->layers.at(kv->layer_index.at(il));
     const int dom = layer.swa ? 1 : 0;
     if (paged->k_rot[dom]) {
         q = llama_mul_mat_hadamard(ctx0, q, paged->k_rot[dom]);
-        k = llama_mul_mat_hadamard(ctx0, k, paged->k_rot[dom]);
+        if (k) { k = llama_mul_mat_hadamard(ctx0, k, paged->k_rot[dom]); }
     }
-    if (paged->v_rot[dom]) { v = llama_mul_mat_hadamard(ctx0, v, paged->v_rot[dom]); }
+    if (v && paged->v_rot[dom]) { v = llama_mul_mat_hadamard(ctx0, v, paged->v_rot[dom]); }
+    if (kv->flash) {
+        const auto * pool = layer.cache;
+        const int64_t width = pool->ne[0], bs = kv->block_size;
+        const int64_t count = (2*pool->ne[3] - 1)*bs;
+        const auto & source = model.layers[hparams.kv_source(il)];
+        auto * ks = ggml_needs_scale(pool->type) ? source.k_cache_s : nullptr;
+        auto * vs = ggml_needs_scale(pool->type) ? source.v_cache_s : nullptr;
+        if (k && ks) { k = ggml_div(ctx0, k, ks); }
+        if (v && vs) { v = ggml_div(ctx0, v, vs); }
+        if (!layer.backend) {
+            for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+                auto * backend = ggml_backend_sched_get_backend(sched, i);
+                if (ggml_backend_get_device(backend) == layer.device) { layer.backend = backend; break; }
+            }
+        }
+        if (paged->mask[dom]->type == GGML_TYPE_I32) {
+            ggml_build_forward_order(gf, q);
+        } else {
+            ggml_build_forward_expand(gf, q);
+        }
+        if (k) {
+            ggml_build_forward_expand(gf, k);
+            ggml_build_forward_expand(gf, v);
+        }
+        const auto plane = [&](ggml_tensor * src, size_t offset) {
+            auto * cache = ggml_view_2d(ctx0, layer.cache, width, count, pool->nb[1], offset);
+            if (src) {
+                auto * data = ggml_view_2d(ctx0, src, width, n_tokens, src->nb[2], 0);
+                if (paged->write_tokens) { data = ggml_get_rows(ctx0, data, paged->write_tokens); }
+                ggml_build_forward_expand(gf, ggml_set_rows(ctx0, cache, data, paged->writes[dom]));
+            }
+            return ggml_reshape_3d(ctx0, cache, layer.head_dim, width/layer.head_dim, count);
+        };
+        auto * keys = plane(k, 0);
+        auto * values = plane(v, pool->nb[2]);
+        auto * out = build_attn_mha(q, keys, values, paged->mask[dom], paged->rows[dom], nullptr, nullptr, nullptr, nullptr,
+                dom ? std::min<int64_t>(kv->window, count) : 0, scale, il, ks, vs, nullptr, paged->tables[dom]);
+        cb(out, "kqv_out", il);
+        if (paged->v_rot[dom]) { out = llama_mul_mat_hadamard(ctx0, out, paged->v_rot[dom]); }
+        if (wo) { out = build_lora_mm(wo, out); }
+        if (wo_b) { out = ggml_add(ctx0, out, wo_b); }
+        return out;
+    }
+    GGML_ASSERT(k && v);
     q = ggml_is_contiguous(q) ? q : ggml_cont(ctx0, q);
     k = ggml_is_contiguous(k) ? k : ggml_cont(ctx0, k);
     v = ggml_is_contiguous(v) ? v : ggml_cont(ctx0, v);

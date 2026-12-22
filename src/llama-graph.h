@@ -662,7 +662,10 @@ public:
 class llm_graph_input_attn_kv_paged : public llm_graph_input_i {
 public:
     const llama_kv_cache_paged_context * mctx;
-    std::array<ggml_tensor *, 2> tables;
+    bool causal[2] = {};
+    std::array<ggml_tensor *, 2> rows = {}, mask = {}, writes = {};
+    ggml_tensor * write_tokens = nullptr;
+    std::array<ggml_tensor *, 2> tables = {};
     std::array<ggml_tensor *, 2> slots;
     std::array<ggml_tensor *, 2> k_rot = {}, v_rot = {};
     bool rotations_set = false;
@@ -1521,7 +1524,8 @@ struct llm_graph_context {
                     int   il,
             ggml_tensor * k_scale = nullptr,
             ggml_tensor * v_scale = nullptr,
-            ggml_tensor * turboquant_parameters = nullptr) const;
+            ggml_tensor * turboquant_parameters = nullptr,
+            ggml_tensor * block_table = nullptr) const;
 
     ggml_tensor * build_kv_fake_quant(ggml_tensor * cur, ggml_type type) const;
     ggml_tensor * build_training_cache_view(ggml_tensor * cached) const;

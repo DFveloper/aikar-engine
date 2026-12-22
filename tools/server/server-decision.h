@@ -32,6 +32,7 @@ struct server_decision_question {
 
 struct server_decision_context {
     common_decision_type type = COMMON_DECISION_TYPE_NONE;
+    bool gev = false;
 
     // max questions and options in one prompt, see llama_n_spans_max(), set after init()
     uint32_t n_spans_max = 0;
@@ -69,6 +70,7 @@ struct server_decision_context {
     // true if the prompt of the model has a place for images
     bool can_use_images() const {
         switch (type) {
+            case COMMON_DECISION_TYPE_GEMMA_DECIDE: return gev;
             case COMMON_DECISION_TYPE_OPENJEV:
             case COMMON_DECISION_TYPE_CLEF:
             case COMMON_DECISION_TYPE_PPLX_DECIDER:
@@ -144,6 +146,8 @@ struct server_decision_context {
     // scores: the raw model outputs of each variant
     json format_answer(const server_decision_question & question, const std::vector<std::vector<float>> & scores, bool has_media = false) const;
 
+    float get_temperature(const server_decision_question & question) const;
+
 private:
     const llama_vocab * vocab = nullptr;
     std::shared_ptr<const common_chat_template> tmpl; // the "systemone" template
@@ -204,7 +208,6 @@ private:
             const mtmd_helper_init_opt & init_opt,
             server_task & task) const;
 
-    float get_temperature(const server_decision_question & question) const;
     double get_decision_confidence(server_decision_question_type type, const std::vector<double> & probs) const;
 };
 

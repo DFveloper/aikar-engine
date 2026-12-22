@@ -93,6 +93,7 @@ struct task_params {
     int32_t n_indent  =  0; // minimum line indentation for the generated text in number of whitespace characters
     int32_t n_cmpl    =  1; // number of completions to generate from this prompt
 
+    uint32_t loop_passes = 0;
     float effort_alpha = 0.0f; // reasoning effort steering alpha of the request's reasoning_effort
 
     int32_t n_cache_reuse = 0; // min chunk size to attempt reusing from the cache via KV shifting (0 = disabled)
@@ -220,6 +221,9 @@ struct server_task {
         std::vector<int32_t>     label_groups; // if set, number of labels per output, the output is their max
         std::vector<int32_t>     label_pos;    // if set, prompt position of each output, else the last token
         std::vector<int32_t>     markers;      // embeddings[column] at these prompt positions
+        std::string              gev_kind;
+        size_t                   gev_count = 0;
+        int32_t                  branch_start = -1;
         int32_t                  column = 0;
         // if set, embeddings is [q | k], and the output is instead the scaled dot product of q[pointer] and k[marker]
         int32_t                  pointer = -1;
@@ -231,6 +235,7 @@ struct server_task {
 
         // first prompt position that is read, -1 if none
         int32_t pos_first() const {
+            if (branch_start >= 0) { return branch_start; }
             int32_t pos = pointer;
             for (const int32_t marker : markers) {
                 pos = pos < 0 ? marker : std::min(pos, marker);
@@ -719,6 +724,7 @@ struct server_resident_prefix_cache {
         uint64_t entry_id = 0;
         llama_memory_prefix_id memory_prefix_id = 0;
         llama_pos end = 0;
+        bool trim = false;
         match_result() = default;
         match_result(const match_result &) = delete;
         match_result & operator=(const match_result &) = delete;
@@ -727,7 +733,7 @@ struct server_resident_prefix_cache {
     };
     server_resident_prefix_cache(llama_memory_t memory, size_t budget) : memory(memory), budget(budget) {}
     ~server_resident_prefix_cache() { clear(); }
-    match_result match(uint64_t key, const llama_tokens & tokens, llama_pos max_end);
+    match_result match(uint64_t key, const llama_tokens & tokens, llama_pos max_end, uint32_t block_size, uint32_t window);
     bool publish(uint64_t key, const llama_tokens & tokens, llama_pos end, llama_memory_prefix_id handle, int32_t chunk_slot = -1);
     void unpin(uint64_t id);
     bool evict(uint64_t full_needed, uint64_t swa_needed);

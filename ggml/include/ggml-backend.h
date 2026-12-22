@@ -380,6 +380,8 @@ extern "C" {
     GGML_API void                 ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
 
     // Allocate and compute graph on the backend scheduler
+    // Recompute offsets on shape changes so captured graphs can reuse the same tensor addresses.
+    GGML_API bool                 ggml_backend_sched_alloc_graph_exact(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
     GGML_API bool                 ggml_backend_sched_alloc_graph(ggml_backend_sched_t sched, struct ggml_cgraph * graph); // returns success
     GGML_API enum ggml_status     ggml_backend_sched_graph_compute(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
     GGML_API enum ggml_status     ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sched, struct ggml_cgraph * graph);
@@ -450,6 +452,10 @@ extern "C" {
 
     // function to assign split states for statically allocated tensors, compute tensor split states will be assigned to be compatible:
     typedef struct ggml_backend_meta_split_state(*ggml_backend_meta_get_split_state_t)(const struct ggml_tensor * tensor, void * userdata);
+
+    // Check all physical devices behind a meta device.
+    GGML_API bool ggml_backend_dev_has_backend(ggml_backend_dev_t dev, const char * name);
+    GGML_API ggml_backend_buffer_type_t ggml_backend_dev_buffer_type_from_proc(ggml_backend_dev_t dev, const char * proc);
 
     // create a new meta device from "simple" devices, meta buffer type/buffer/backend is then derived from this:
     // TODO: this looks a bit strange - a backend API creates a device. I think we should try

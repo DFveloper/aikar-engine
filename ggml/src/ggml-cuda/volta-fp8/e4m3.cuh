@@ -29,3 +29,11 @@ void embed4(uint32_t x, uint32_t &a, uint32_t &b) {
     a |= __byte_perm(nan, 0, 0x1404) >> 1;
     b |= __byte_perm(nan, 0, 0x3424) >> 1;
 }
+
+static __device__ __forceinline__ void volta_unpack_e4m3x4(uint32_t x, half2 & lo, half2 & hi) {
+    uint32_t a, b;
+    embed4<false>(x, a, b);
+    const half2 scale = __float2half2_rn(256.0f);
+    lo = __hmul2(__halves2half2(__ushort_as_half(a), __ushort_as_half(a >> 16)), scale);
+    hi = __hmul2(__halves2half2(__ushort_as_half(b), __ushort_as_half(b >> 16)), scale);
+}

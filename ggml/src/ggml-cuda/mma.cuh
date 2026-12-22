@@ -760,15 +760,17 @@ namespace ggml_cuda_mma {
     template <int I, int J>
     static __device__ __forceinline__ tile<I, J/2, half2> get_half2(const tile<I, J, float> & tile_float) {
         tile<I, J/2, half2> ret;
+        const bool exchange_first = ((threadIdx.x % 4) / 2) == 0;
 #pragma unroll
         for (int l0 = 0; l0 < tile_float.ne; l0 += 4) {
-            ret.x[l0/2 + 0] = make_half2(tile_float.x[l0 + 0], tile_float.x[l0 + 1]);
-            ret.x[l0/2 + 1] = make_half2(tile_float.x[l0 + 2], tile_float.x[l0 + 3]);
+            const half2 lo = make_half2(tile_float.x[l0 + 0], tile_float.x[l0 + 1]);
+            const half2 hi = make_half2(tile_float.x[l0 + 2], tile_float.x[l0 + 3]);
 
             // On Volta FP16 and FP32 tiles have a different memory layout,
             //     for the conversion threads with an offset of 2 need to exchange half their values:
-            ret.x[l0/2 + (((threadIdx.x % 4) / 2) ^ 1)] = ggml_cuda_shfl_xor(
-                ret.x[l0/2 + (((threadIdx.x % 4) / 2) ^ 1)], 2, WARP_SIZE);
+            const half2 sh = ggml_cuda_shfl_xor(exchange_first ? hi : lo, 2, WARP_SIZE);
+            ret.x[l0/2 + 0] = exchange_first ? lo : sh;
+            ret.x[l0/2 + 1] = exchange_first ? sh : hi;
         }
         return ret;
     }

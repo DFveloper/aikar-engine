@@ -36,6 +36,7 @@ const bool FLIP            = (Flags & 64) != 0;
 const bool FLIP_DIRECT     = (Flags & 128) != 0;
 const bool USE_BIAS        = BiasBins != 0;
 const bool USE_KV_ROWS     = (Flags & 512) != 0;
+const bool USE_BLOCK_TABLE = (Flags & 2048) != 0;
 const bool KV_INTERLEAVE   = (Flags & 1024) != 0;
 const bool GATHER_KV       = USE_SPARSE || USE_KV_ROWS;
 
@@ -251,7 +252,7 @@ void init_indices()
         start_j = min(split_k_index * per_blocks, total_blocks);
         end_j   = min((split_k_index + 1) * per_blocks, total_blocks);
     } else if (USE_KV_ROWS) {
-        kv_indices_base = iq3 * KV;
+        kv_indices_base = iq3 * (USE_BLOCK_TABLE ? KV/16 + 4 : KV);
     }
 }
 
@@ -264,6 +265,19 @@ uint32_t row_head(const in uint32_t r) {
 }
 bool row_valid(const in uint32_t r) {
     return r < N && row_tok(r) < p.ne2;
+}
+
+uint fa_row(uint lin) {
+    if (!USE_BLOCK_TABLE) {
+        return uint(data_kv_indices[kv_indices_base + lin]);
+    }
+    if (lin >= uint(data_kv_indices[kv_indices_base + 1])) {
+        return 0xffffffffu;
+    }
+    const uint index = lin + uint(data_kv_indices[kv_indices_base + 2]);
+    const uint count = uint(data_kv_indices[kv_indices_base + 1]);
+    const uint pos = uint(data_kv_indices[kv_indices_base]) + (index >= count ? index - count : index);
+    return uint(data_kv_indices[kv_indices_base + 3 + pos/16]) + pos%16;
 }
 
 // Resolve an attention column to a K/V row; false for inactive (padding or out of range).
@@ -280,7 +294,7 @@ bool fa_kv_index(uint lin, out uint kv_col) {
             kv_col = 0;
             return false;
         }
-        uint idx = uint(data_kv_indices[kv_indices_base + lin]);
+        uint idx = fa_row(lin);
         bool valid = idx < p.n_kv_cache;
         kv_col = valid ? idx : 0;
         return valid;
@@ -318,7 +332,7 @@ void fa_kv_rows_load(const uint32_t j) {
         const uint32_t idx = c + gl_LocalInvocationIndex;
         if (idx < kv_rows_sh_size) {
             const uint32_t lin = kv_rows_sh_base + idx;
-            const uint32_t row = lin < KV ? uint(data_kv_indices[kv_indices_base + lin]) : FA_KV_ROW_INVALID;
+            const uint32_t row = lin < KV ? fa_row(lin) : FA_KV_ROW_INVALID;
             kv_rows_sh[idx] = row < p.n_kv_cache ? row : FA_KV_ROW_INVALID;
         }
     }

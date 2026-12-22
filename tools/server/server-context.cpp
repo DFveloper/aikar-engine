@@ -20,6 +20,7 @@
 #include "src/llama-ext.h"
 #include "log.h"
 #include "sampling.h"
+#include "jsonl.h"
 #include "speculative.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -415,8 +416,8 @@ struct server_slot {
         return true;
     }
 
-    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new, float effort_alpha) {
-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, effort_alpha);
+    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new, float effort_alpha, uint32_t loop_passes) {
+        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, effort_alpha, loop_passes);
         if (!res) {
             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
         }
@@ -603,7 +604,8 @@ struct server_slot {
             return false;
         }
 
-        return task->type == other_slot.task->type
+        return task->params.loop_passes == other_slot.task->params.loop_passes
+            && task->type == other_slot.task->type
             && inp_embd.size() == other_slot.inp_embd.size()
             && are_lora_equal(lora, other_slot.lora);
     }
@@ -1165,6 +1167,8 @@ private:
     llama_context * ctx_tgt = nullptr;
 
     server_batch batch;
+    int32_t max_decode_bucket = 0;
+    std::unique_ptr<common_jsonl_worker_pool> sampling_workers;
     size_t prefill_cursor = 0;
 
     llama_model   * model_dft = nullptr;
@@ -1290,6 +1294,46 @@ private:
             });
         }
         return true;
+    }
+
+    void warm_decode_buckets() {
+        max_decode_bucket = 0;
+        if (!params_base.kv_paged || params_base.no_kv_offload || !llama_model_n_devices(model_tgt) ||
+                std::getenv("GGML_CUDA_DISABLE_GRAPHS") || (params_base.embedding && decision.type == COMMON_DECISION_TYPE_NONE) || ctx_dft) {
+            return;
+        }
+        auto * dev = llama_model_get_device(model_tgt, 0);
+        if (!ggml_backend_dev_has_backend(dev, "CUDA")) { return; }
+        auto * mem = llama_get_memory(ctx_tgt);
+        for (const auto & slot : slots) {
+            if (llama_memory_seq_pos_max(mem, slot.id) >= 0) { return; }
+        }
+
+        const int32_t limit = std::min<int32_t>({64, params_base.n_parallel, int32_t(llama_n_ubatch(ctx_tgt)), int32_t(llama_n_batch(ctx_tgt))});
+        const auto start = ggml_time_us();
+        llama_set_embeddings(ctx_tgt, false);
+        llama_set_adapters_lora(ctx_tgt, nullptr, 0, nullptr);
+        for (int32_t n = 1; n <= limit; n *= 2) {
+            int ret = 0;
+            // The first execution initializes the backend. The second captures the stable graph.
+            for (int pos = 0; pos < 2; ++pos) {
+                common_batch dummy(ctx_tgt);
+                for (int i = 0; i < n; ++i) { dummy.add(0, pos, i, true); }
+                ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, dummy.get());
+                llama_synchronize(ctx_tgt);
+                if (ret != 0) { break; }
+            }
+            llama_memory_clear(mem, false);
+            if (ret != 0) {
+                SRV_WRN("decode warmup stopped at %d slots (status %d)\n", n, ret);
+                break;
+            }
+            max_decode_bucket = n;
+        }
+        llama_perf_context_reset(ctx_tgt);
+        common_set_adapter_lora(ctx_tgt, params_base.lora_adapters);
+        llama_set_embeddings(ctx_tgt, params_base.embedding);
+        SRV_INF("warmed CUDA decode batches through %d slots in %.2f ms\n", max_decode_bucket, (ggml_time_us() - start)/1000.0);
     }
 
     bool init_system_prompt_cache() {
@@ -1803,7 +1847,8 @@ private:
                 SRV_ERR("%s", "--cache-prefix-gpu requires --kv-paged\n");
                 return false;
             }
-            resident_prefix_cache = std::make_unique<server_resident_prefix_cache>(llama_get_memory(ctx_tgt), size_t(params_base.cache_prefix_gpu_mib)*1024*1024);
+            const auto cache_mib = params_base.cache_prefix_gpu_mib > 0 ? params_base.cache_prefix_gpu_mib : 256;
+            resident_prefix_cache = std::make_unique<server_resident_prefix_cache>(llama_get_memory(ctx_tgt), size_t(cache_mib)*1024*1024);
         }
         if (params_base.cache_ram_mib != 0) {
             if (params_base.cache_ram_mib < 0) {
@@ -1830,6 +1875,8 @@ private:
 
         model_aliases = params_base.model_alias;
         model_tags    = params_base.model_tags;
+
+        warm_decode_buckets();
 
         if (!init_system_prompt_cache()) {
             return false;
@@ -2046,7 +2093,7 @@ private:
 
         const auto lora = get_task_lora(task);
 
-        if (!slot.prompt_load(*prompt_cache, task.tokens, lora, task.params.effort_alpha)) {
+        if (!slot.prompt_load(*prompt_cache, task.tokens, lora, task.params.effort_alpha, task.params.loop_passes)) {
             slot.prompt_clear();
 
             // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
@@ -2056,7 +2103,7 @@ private:
 
                 SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
 
-                if (!slot.prompt_load(*prompt_cache, task.tokens, lora, task.params.effort_alpha)) {
+                if (!slot.prompt_load(*prompt_cache, task.tokens, lora, task.params.effort_alpha, task.params.loop_passes)) {
                     slot.prompt_clear();
                 }
             }
@@ -2112,12 +2159,33 @@ private:
         return output;
     }
 
+    static bool prefix_compatible(const server_task & task, const std::vector<common_adapter_lora_info> & adapters) {
+        return task.type == SERVER_TASK_TYPE_COMPLETION && task.params.cache_prompt && !task.params.loop_passes &&
+               task.params.effort_alpha == 0 && !task.tokens.has_media() &&
+               std::all_of(adapters.begin(), adapters.end(), [](const auto & adapter) { return adapter.scale == 0; });
+    }
+
     // per-request lora if given, otherwise the global config
     std::vector<common_adapter_lora_info> get_task_lora(const server_task & task) const {
-        return task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
+        if (!task.params.lora.empty()) {
+            return construct_lora_list(task.params.lora);
+        }
+        auto adapters = params_base.lora_adapters;
+        for (auto & adapter : adapters) {
+            const bool is_decision = task.type == SERVER_TASK_TYPE_DECISION;
+            if ((adapter.task_name == "gemma-decide" && (!is_decision || !task.decision.gev_kind.empty())) ||
+                    (adapter.task_name == "gev-decision" && (!is_decision || task.decision.gev_kind.empty()))) {
+                adapter.scale = 0.0f;
+            }
+        }
+        return adapters;
     }
 
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
+        if (slot.prompt.loop_passes != task.params.loop_passes) {
+            slot.prompt.clear();
+            slot.prompt.loop_passes = task.params.loop_passes;
+        }
         if (slot.prompt.effort_alpha != task.params.effort_alpha) {
             slot.prompt.clear();
             slot.prompt.effort_alpha = task.params.effort_alpha;
@@ -2306,6 +2374,7 @@ private:
                 if (&other == &slot || !other.is_processing() || !other.task || other.task->is_child() ||
                         other.prefix_leader_id >= 0 || !other.task->params.cache_prompt || other.can_speculate() ||
                         other.task->type != SERVER_TASK_TYPE_COMPLETION || other.task->tokens.has_mtmd ||
+                        slot.task->params.loop_passes != other.task->params.loop_passes ||
                         !are_lora_equal(slot.lora, other.lora) || slot.alora_invocation_start != other.alora_invocation_start) {
                     continue;
                 }
@@ -2740,7 +2809,27 @@ private:
 
         const auto & decision = slot.task->decision;
 
-        if (decision.pooled) {
+        if (!decision.gev_kind.empty()) {
+            res->scores.resize(decision.gev_count);
+            if (llama_gev_score(model_tgt, llama_get_embeddings_ith(slot.ctx_tgt, i_batch), decision.gev_kind.c_str(),
+                    decision.gev_count, res->scores.data()) != 0) {
+                send_error(slot, "GEV projection failed", ERROR_TYPE_SERVER);
+                return;
+            }
+        } else if (decision.branch_start >= 0) {
+            const int32_t length = slot.task->n_tokens() - decision.branch_start;
+            const int32_t first = i_batch + 1 - length;
+            std::vector<int32_t> markers = decision.markers;
+            for (auto & marker : markers) {
+                marker -= decision.branch_start;
+            }
+            res->scores.resize(markers.size());
+            if (first < 0 || llama_decision_score(model_tgt, llama_get_embeddings_ith(slot.ctx_tgt, first),
+                    length, markers.data(), markers.size(), res->scores.data(), llama_n_threads_batch(slot.ctx_tgt)) != 0) {
+                send_error(slot, "Gemma Decide scoring failed", ERROR_TYPE_SERVER);
+                return;
+            }
+        } else if (decision.pooled) {
             const float * embd = llama_get_embeddings_seq(slot.ctx_tgt, slot.id);
             if (embd == nullptr) {
                 send_error(slot, "failed to get the class scores", ERROR_TYPE_SERVER);
@@ -3296,24 +3385,28 @@ private:
                     }
 
                     // the task is not deferred past this point
-            slot->resident_prefix_end = 0;
-            slot->resident_chunk_end = 0;
-            if (resident_prefix_cache && !slot->is_processing() && task.type == SERVER_TASK_TYPE_COMPLETION &&
-                    task.params.cache_prompt && task.params.lora.empty() && params_base.lora_adapters.empty() && !ctx_dft &&
-                    !task.tokens.has_media()) {
-                auto match = resident_prefix_cache->match(prefix_cache_epoch, task.tokens.get_tokens(), task.tokens.size() - 1);
-                if (match.memory_prefix_id) {
-                    auto tokens = llama_tokens(task.tokens.get_tokens().begin(), task.tokens.get_tokens().begin() + match.end);
-                    server_prompt restored{server_tokens(tokens, task.tokens.has_mtmd), {}, {}};
-                    if (resident_prefix_cache->evict(1, 1) && llama_memory_prefix_attach(llama_get_memory(ctx_tgt), match.memory_prefix_id, slot->id)) {
-                        ++resident_prefix_cache->hits;
-                        slot->prompt = std::move(restored);
-                        slot->resident_prefix_end = match.end;
-                        SLT_INF(*slot, "resident prefix hit: %d tokens\n", match.end);
+                    slot->resident_prefix_end = 0;
+                    slot->resident_chunk_end = 0;
+                    if (resident_prefix_cache && !ctx_dft && !slot->is_processing() && prefix_compatible(task, get_task_lora(task))) {
+                        auto match = resident_prefix_cache->match(prefix_cache_epoch, task.tokens.get_tokens(), task.tokens.size() - 1,
+                                params_base.kv_paged_block_size, params_base.swa_full ? 0 : llama_model_n_swa(model_tgt));
+                        if (match.memory_prefix_id) {
+                            auto tokens = llama_tokens(task.tokens.get_tokens().begin(), task.tokens.get_tokens().begin() + match.end);
+                            server_prompt restored{server_tokens(tokens, task.tokens.has_mtmd), {}, {}};
+                            restored.lora = get_task_lora(task);
+                            if (resident_prefix_cache->evict(1, 1) && llama_memory_prefix_attach(llama_get_memory(ctx_tgt), match.memory_prefix_id, slot->id)) {
+                                if (match.trim) {
+                                    const bool trimmed = llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot->id, match.end, -1);
+                                    GGML_ASSERT(trimmed);
+                                }
+                                ++resident_prefix_cache->hits;
+                                slot->prompt = std::move(restored);
+                                slot->resident_prefix_end = match.end;
+                                SLT_INF(*slot, "resident prefix hit: %d tokens\n", match.end);
+                            }
+                        }
+                        update_prefix_usage();
                     }
-                }
-                update_prefix_usage();
-            }
                     if ((plan.update_cache || (task.id_slot != -1 && task.params.cache_prompt && !task.tokens.has_media())) &&
                             !slot->resident_prefix_end && !task.is_stateless() && prompt_cache) {
                         update_prompt_cache(*slot, task);
@@ -3871,6 +3964,8 @@ private:
 
             // TODO @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
             // apply lora, only need to do it once per batch
+            const bool valid = llama_set_loop_passes(ctx_tgt, slot_batched->task->params.loop_passes);
+            GGML_ASSERT(valid);
             common_set_adapter_lora(ctx_tgt, slot_batched->lora);
 
             // if the lora is temporarily disabled for an alora, re-enable it
@@ -4278,11 +4373,21 @@ private:
         int32_t n_batch  = llama_n_batch(ctx_tgt);
         int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
 
-        const bool chunk_prefill = params_base.n_prefill_chunk_size > 0;
-        const int32_t text_batch_limit = chunk_prefill && !generating.empty()
-            ? std::min<int64_t>(n_batch, int64_t(batch.size()) + params_base.n_prefill_chunk_size)
+        // Limit each competing prompt, but let a lone prompt fill the microbatch.
+        const bool automatic = params_base.n_prefill_chunk_size < 0;
+        const bool competing = automatic && params_base.kv_paged && std::count_if(slots.begin(), slots.end(), [](const server_slot & slot) {
+            return slot.state == SLOT_STATE_STARTED || slot.state == SLOT_STATE_PROCESSING_PROMPT;
+        }) > 1;
+        const int32_t chunk_size = automatic
+            ? (params_base.kv_paged && (!generating.empty() || competing) ? 512 : 0)
+            : params_base.n_prefill_chunk_size;
+        const bool chunk_prefill = chunk_size > 0;
+        const int32_t text_batch_limit = competing && generating.empty() ? std::min(n_batch, n_ubatch) :
+            chunk_prefill && (params_base.kv_paged || !generating.empty())
+            ? std::min<int64_t>(std::min(n_batch, n_ubatch), int64_t(batch.size()) + chunk_size)
             : n_batch;
 
+        const int32_t decode_count = batch.size();
         auto & alora_scale       = batch.alora_scale;
         auto & alora_disabled_id = batch.alora_disabled_id;
 
@@ -4591,7 +4696,7 @@ private:
 
                                 if (reuse.n_past == 0 && !reuse.ckpt && params_base.kv_paged && prompt_cache && slot.task->params.cache_prompt) {
                                     server_prompt restored;
-                                    if (prompt_cache->load(restored, input_tokens, get_task_lora(*slot.task), ctx_tgt, ctx_dft, slot.id, slot.task->params.effort_alpha) && !restored.tokens.empty()) {
+                                    if (prompt_cache->load(restored, input_tokens, get_task_lora(*slot.task), ctx_tgt, ctx_dft, slot.id, slot.task->params.effort_alpha, slot.task->params.loop_passes) && !restored.tokens.empty()) {
                                         slot.prompt = std::move(restored);
                                         const int restored_past = slot.prompt.tokens.get_common_prefix(input_tokens);
                                         const auto restored_min = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);
@@ -4628,6 +4733,7 @@ private:
                         }
 
                         if (slot.task->type == SERVER_TASK_TYPE_COMPLETION && !slot.can_speculate() &&
+                                slot.task->params.loop_passes == 0 &&
                                 are_lora_equal(slot.lora, system_prefix_lora) && slot.alora_invocation_start < 0) {
                             for (size_t i = 0; i < system_prefixes.size(); ++i) {
                                 const auto & prefix = system_prefixes[i].prompt.tokens.get_tokens();
@@ -4818,7 +4924,9 @@ private:
                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
 
                     // add prompt tokens for processing in the current batch
-                    const int32_t slot_batch_limit = slot.can_split() ? text_batch_limit : n_batch;
+                    const int32_t prompt_limit = competing && slot.task->type == SERVER_TASK_TYPE_COMPLETION && !input_tokens.has_mtmd
+                        ? std::min<int32_t>(text_batch_limit, n_tokens_prev + chunk_size) : text_batch_limit;
+                    const int32_t slot_batch_limit = slot.can_split() ? prompt_limit : n_batch;
                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < slot_batch_limit) {
                         // get next token to process
                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
@@ -4988,6 +5096,9 @@ private:
                 }
             });
         }
+        if (chunk_prefill && decode_count && batch.size() > decode_count) {
+            SRV_DBG("mixed batch with %d decode and %d prefill tokens\n", decode_count, batch.size() - decode_count);
+        }
     }
 
     // see https://github.com/ggml-org/llama.cpp/pull/29969
@@ -5047,6 +5158,28 @@ private:
     }
 
     // returns true = success ; false = retry with smaller batch size
+    std::vector<llama_seq_id> pad_decode_batch(int32_t off) {
+        const int n = batch.view.size();
+        if (off || n != batch.size() || n < 3 || n >= max_decode_bucket || (n & (n - 1)) == 0 || batch.has_embd()) { return {}; }
+        for (const auto & token : batch.tokens) {
+            if (token.is_prompt || !token.output || token.seq_group >= 0 || slots[token.id_slot].state != SLOT_STATE_GENERATING) { return {}; }
+        }
+        int target = 1;
+        while (target < n) { target *= 2; }
+        std::vector<llama_seq_id> padding;
+        auto * mem = llama_get_memory(ctx_tgt);
+        for (const auto & slot : slots) {
+            if (slot.is_processing() || llama_memory_seq_pos_max(mem, slot.id) >= 0) { continue; }
+            padding.push_back(slot.id);
+            if (n + int(padding.size()) == target) {
+                SRV_DBG("padding decode from %d to %d tokens\n", n, target);
+                for (auto id : padding) { batch.view.add(0, 0, id, true); }
+                return padding;
+            }
+        }
+        return {};
+    }
+
     // throw std::runtime_error on fatal error
     bool decode(int32_t & n_batch, int32_t off) {
         SRV_DBG("n_batch (effective) = %d, off = %d\n", n_batch, off);
@@ -5082,8 +5215,14 @@ private:
         // yield to the queue, so we can still handle metrics tasks while decoding
         // note: the sync is done here too, so that the wait is also covered by the yield
         int ret = 0;
+        const auto padding = pad_decode_batch(off);
         queue_tasks.yield_to_queue([&]() {
             ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+            if (!padding.empty()) {
+                for (auto id : padding) { llama_memory_seq_rm(llama_get_memory(ctx_tgt), id, -1, -1); }
+                batch.render(off, batch.size());
+                if (ret == 1) { ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get()); }
+            }
             if (ret == 0 && has_output) {
                 llama_synchronize(ctx_tgt);
             }
@@ -5214,15 +5353,47 @@ private:
                 slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
         };
 
+        // Only the scheduler accesses the context. Workers read disjoint rows and own one sampler each.
+        struct sample_job {
+            server_slot * slot;
+            const float * logits;
+        };
+        std::vector<sample_job> jobs;
+        std::vector<completion_token_output> samples;
+        if (params_base.kv_paged && n_batch_tokens > 1) {
+            for (auto & slot : slots) {
+                if (slot.state != SLOT_STATE_GENERATING || !is_inside_view(slot.i_batch) ||
+                        slot.task->type != SERVER_TASK_TYPE_COMPLETION || slot.task->params.sampling.backend_sampling ||
+                        slot.task->params.sampling.n_probs || slot.can_speculate()) { continue; }
+                const int row = slot.i_batch - off;
+                if (auto * logits = llama_get_logits_ith(ctx_tgt, row)) { jobs.push_back({&slot, logits}); }
+            }
+        }
+        if (jobs.size() > 1) {
+            scoped_timer timer(t_sampl, n_sampl);
+            if (!sampling_workers) {
+                sampling_workers = std::make_unique<common_jsonl_worker_pool>(std::min<int>(params_base.n_parallel, 8));
+            }
+            samples.resize(slots.size());
+            for (auto & sample : samples) { sample.tok = LLAMA_TOKEN_NULL; }
+            const int n_vocab = llama_vocab_n_tokens(vocab);
+            sampling_workers->parallel_for(jobs.size(), [&](size_t i, size_t) {
+                auto & slot = *jobs[i].slot;
+                auto & output = samples[slot.id];
+                output.tok = common_sampler_sample_logits(slot.smpl.get(), jobs[i].logits, n_vocab);
+                output.text_to_send = common_token_to_piece(vocab, output.tok, accept_special_token(slot, output.tok));
+            });
+        }
+
         iterate(slots, [&](server_slot & slot) {
-            if (resident_prefix_cache && slot.state == SLOT_STATE_PROCESSING_PROMPT && slot.task->type == SERVER_TASK_TYPE_COMPLETION &&
-                    slot.task->params.cache_prompt && slot.lora.empty() && !ctx_dft &&
-                    !slot.prompt.tokens.has_media()) {
+            if (resident_prefix_cache && !ctx_dft && slot.state == SLOT_STATE_PROCESSING_PROMPT && !slot.prompt.tokens.has_media() && prefix_compatible(*slot.task, slot.lora)) {
                 const auto end = llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id) + 1;
                 if (end > slot.resident_chunk_end && size_t(end) < slot.task->tokens.size() && size_t(end) <= slot.prompt.tokens.size()) {
                     llama_synchronize(ctx_tgt);
                     const auto handle = llama_memory_prefix_retain(llama_get_memory(ctx_tgt), slot.id, end);
-                    resident_prefix_cache->publish(prefix_cache_epoch, slot.prompt.tokens.get_tokens(), end, handle, slot.id);
+                    // Keep a single intermediate snapshot per slot when microbatches are small.
+                    const auto chunk_slot = params_base.n_ubatch >= 1024 && params_base.cache_prefix_gpu_mib >= 512 ? -1 : slot.id;
+                    resident_prefix_cache->publish(prefix_cache_epoch, slot.prompt.tokens.get_tokens(), end, handle, chunk_slot);
                     update_prefix_usage();
                     slot.resident_chunk_end = end;
                 }
@@ -5241,9 +5412,7 @@ private:
 
             if (slot.state == SLOT_STATE_DONE_PROMPT) {
                 bool published_resident = false;
-                if (resident_prefix_cache && slot.task->type == SERVER_TASK_TYPE_COMPLETION && slot.task->params.cache_prompt &&
-                        slot.lora.empty() && !ctx_dft &&
-                        !slot.prompt.tokens.has_media()) {
+                if (resident_prefix_cache && !ctx_dft && !slot.prompt.tokens.has_media() && prefix_compatible(*slot.task, slot.lora)) {
                     const auto & tokens = slot.prompt.tokens.get_tokens();
                     for (const llama_pos end : {llama_pos(tokens.size() - 1), llama_pos(tokens.size())}) {
                         const auto handle = llama_memory_prefix_retain(llama_get_memory(ctx_tgt), slot.id, end);
@@ -5298,15 +5467,18 @@ private:
             // shifted according to the current sub-batch
             const int tok_idx = slot.i_batch - off;
 
-            llama_token id;
-            {
+            completion_token_output result;
+            if (!samples.empty() && samples[slot.id].tok != LLAMA_TOKEN_NULL) {
+                result = std::move(samples[slot.id]);
+            } else {
                 scoped_timer timer(t_sampl, n_sampl);
-                id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                result.tok = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                result.text_to_send = common_token_to_piece(vocab, result.tok, accept_special_token(slot, result.tok));
             }
 
             slot.i_batch = -1;
 
-            common_sampler_accept(slot.smpl.get(), id, true);
+            common_sampler_accept(slot.smpl.get(), result.tok, true);
 
             // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
             const int64_t t_now = ggml_time_us();
@@ -5321,9 +5493,6 @@ private:
 
             slot.stats.update_gen_last();
 
-            completion_token_output result;
-            result.tok          = id;
-            result.text_to_send = common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
             result.prob         = 1.0f; // TODO: set it here instead of doing inside populate_token_probs
 
             if (slot.task->params.sampling.n_probs > 0) {
@@ -5701,6 +5870,7 @@ server_context_meta server_context::get_meta() const {
         /* model_n_params          */ llama_model_n_params(impl->model_tgt),
         /* model_size              */ llama_model_size(impl->model_tgt),
         /* model_ftype             */ ftype_name,
+        /* loop_passes             */ llama_model_loop_passes(impl->model_tgt),
     };
 }
 
@@ -5744,6 +5914,17 @@ void server_context::set_video_decoder(const mtmd_helper_video_decoder * decoder
 //
 // server_routes
 //
+
+static uint32_t request_loop_passes(const json & body, uint32_t default_passes) {
+    if (!body.contains("loop_passes")) {
+        return 0;
+    }
+    const auto & n = body.at("loop_passes");
+    if (!default_passes || !n.is_number_integer() || n.get<int64_t>() < 1 || n.get<int64_t>() > 4) {
+        throw std::invalid_argument("loop_passes requires a Loop adapter and an integer from 1 to 4");
+    }
+    return n == default_passes ? 0 : n.get<uint32_t>();
+}
 
 std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             const server_http_req & req,
@@ -5838,6 +6019,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                     meta->logit_bias_eog,
                     data);
 
+            task.params.loop_passes = request_loop_passes(data, meta->loop_passes);
             task.params.effort_alpha = effort_alpha;
             task.apply_chat_session(chat_session);
 
@@ -6149,6 +6331,8 @@ static json get_res_props(const server_context_meta & meta, const common_params 
         { "default_generation_settings", default_generation_settings_for_props },
         { "total_slots",                 params.n_parallel },
         { "model_alias",                 meta.model_name },
+        { "loop_passes",                 meta.loop_passes },
+        { "output_modalities",           meta.model_output_modalities },
         { "model_ftype",                 meta.model_ftype },
         { "model_path",                  meta.model_path },
         { "modalities",                  json {
@@ -6990,8 +7174,104 @@ void server_routes::init_routes() {
             return res;
         }
 
-        const json body = json::parse(req.body);
-        const auto questions = decision.parse_questions(body, meta->has_inp_audio);
+        const auto started = ggml_time_us();
+        json body = json::parse(req.body);
+        const auto passes = request_loop_passes(body, meta->loop_passes);
+        const bool gemma = decision.type == COMMON_DECISION_TYPE_GEMMA_DECIDE;
+        const bool single = decision.gev && body.contains("kind");
+        json options = json::array();
+        if (single) {
+            const auto kind = json_value(body, "kind", std::string());
+            const auto thinking = json_value(body, "thinking", std::string("off"));
+            if (!body.contains("state")) {
+                body["state"] = "";
+            }
+            if (body.contains("questions") || !body.contains("question") || (thinking != "off" && thinking != "default") ||
+                    json_value(body, "system2_only", false)) {
+                throw std::invalid_argument("GEV System 1 requires question and thinking off");
+            }
+            json q = {{"type", kind}, {"instructions", body.at("question")}};
+            if (kind == "choice") {
+                if (!body.contains("options") || !body.at("options").is_array()) {
+                    throw std::invalid_argument("Expected an array of options");
+                }
+                options = body.at("options");
+                const auto strategy = json_value(body, "strategy", std::string("auto"));
+                if (options.size() > 256 || (options.size() > 16 && strategy != "auto" && strategy != "tournament")) {
+                    throw std::invalid_argument("GEV supports up to 256 choices with tournament strategy");
+                }
+                json criteria = json::object();
+                for (size_t i = 0; i < options.size(); ++i) {
+                    if (!options.at(i).is_string() || options.at(i) == "") {
+                        throw std::invalid_argument("Expected non-empty option strings");
+                    }
+                    if (i < 16) {
+                        criteria[std::to_string(i)] = options.at(i);
+                    }
+                }
+                q["criteria"] = std::move(criteria);
+            } else if (kind == "score") {
+                for (int i = 0; i < 6; ++i) {
+                    options.push_back(std::to_string(i));
+                }
+                q["criteria"] = options;
+            } else if (kind == "noul") {
+                options.push_back("false");
+                options.push_back("true");
+            } else {
+                throw std::invalid_argument("Expected choice, score or noul");
+            }
+            body["questions"] = json::object({{"result", q}});
+        }
+        if (gemma && body.contains("questions") && body.at("questions").is_array()) {
+            json map = json::object();
+            for (const auto & q : body.at("questions")) {
+                const auto id = json_value(q, "id", "q_" + std::to_string(map.size()));
+                if (map.contains(id)) {
+                    throw std::invalid_argument("Duplicate question id");
+                }
+                map[id] = q;
+            }
+            body["questions"] = std::move(map);
+        }
+        if (gemma && body.contains("questions") && body.at("questions").is_object()) {
+            for (auto & q : body["questions"]) {
+                const auto kind = json_value(q, "type", std::string());
+                if (kind == "choice") {
+                    if (!q.contains("criteria") && q.contains("options")) {
+                        q["criteria"] = q.at("options");
+                    }
+                    if (q.contains("criteria") && q.at("criteria").is_array()) {
+                        json options = json::object();
+                        for (const auto & label : q.at("criteria")) {
+                            options[label.get<std::string>()] = label;
+                        }
+                        q["criteria"] = std::move(options);
+                    }
+                } else if (kind == "noul") {
+                    if (!q.contains("instructions") && q.contains("statement")) {
+                        q["instructions"] = q.at("statement");
+                    }
+                    for (const auto * key : {"negative_label", "positive_label"}) {
+                        if (q.contains(key)) {
+                            q["criteria"][key[0] == 'p' ? "true" : "false"] = q.at(key);
+                        }
+                    }
+                } else if (kind == "score" && !q.contains("criteria") && q.contains("min") && q.contains("max")) {
+                    const auto lo = q.at("min").get<int64_t>();
+                    const auto hi = q.at("max").get<int64_t>();
+                    if (hi <= lo || uint64_t(hi) - uint64_t(lo) >= 1024) {
+                        throw std::invalid_argument("Expected 2 to 1024 score levels");
+                    }
+                    json levels = json::array();
+                    for (int64_t i = 0; i <= hi - lo; ++i) {
+                        levels.push_back("Score " + std::to_string(lo + i));
+                    }
+                    q["criteria"] = std::move(levels);
+                }
+            }
+        }
+        auto questions = decision.parse_questions(body, meta->has_inp_audio);
         const size_t set_size = decision.set_size(questions);
 
         std::vector<raw_buffer> files;
@@ -6999,6 +7279,69 @@ void server_routes::init_routes() {
         if (!files.empty() && (!decision.can_use_images() || !meta->has_inp_image)) {
             res->error(format_error_response("This server does not support image input for decisions. For a model that supports it, start it with `--mmproj`", ERROR_TYPE_NOT_SUPPORTED));
             return res;
+        }
+
+        // GEV selects one winner per group and fills the remaining final slots by probability.
+        std::vector<size_t> finalists, group;
+        std::vector<double> preliminary;
+        int32_t preliminary_tokens = 0;
+        if (single && options.size() > 16) {
+            const size_t n = options.size();
+            const size_t groups = (n + 15) / 16;
+            server_response_reader reader(queue_tasks, queue_results, res->rd.polling_interval_seconds);
+            std::vector<server_task> tasks;
+            for (size_t g = 0; g < groups; ++g) {
+                auto q = questions.front();
+                q.options.clear();
+                for (size_t j = 0; j < n / groups + (g < n % groups); ++j) {
+                    q.options.push_back({std::to_string(j), options.at(group.size())});
+                    group.push_back(g);
+                }
+                server_task task(SERVER_TASK_TYPE_DECISION);
+                task.id = reader.get_new_id();
+                decision.fill_task(state, questions, q, 0, files, ctx_server.mctx, ctx_server.init_opt, task);
+                task.params.loop_passes = passes;
+                if (body.contains("lora")) {
+                    task.params.lora = parse_lora_request(body.at("lora"));
+                }
+                tasks.push_back(std::move(task));
+            }
+            reader.post_tasks(std::move(tasks));
+            auto round = reader.wait_for_all(req.should_stop);
+            if (round.is_terminated) {
+                return res;
+            }
+            if (round.error) {
+                res->error(round.error->to_json());
+                return res;
+            }
+            std::vector<size_t> rest;
+            for (const auto & item : round.results) {
+                auto & result = dynamic_cast<server_task_result_decision &>(*item);
+                preliminary_tokens += result.n_tokens;
+                const auto & scores = result.scores;
+                const auto best = std::max_element(scores.begin(), scores.end());
+                const size_t offset = preliminary.size();
+                finalists.push_back(offset + (best - scores.begin()));
+                const float temperature = decision.get_temperature(questions.front());
+                double sum = 0;
+                for (float score : scores) {
+                    if (preliminary.size() != finalists.back()) {
+                        rest.push_back(preliminary.size());
+                    }
+                    preliminary.push_back(std::exp((score - *best) / temperature));
+                    sum += preliminary.back();
+                }
+                for (size_t i = offset; i < preliminary.size(); ++i) {
+                    preliminary[i] /= sum;
+                }
+            }
+            std::stable_sort(rest.begin(), rest.end(), [&](size_t a, size_t b) { return preliminary[a] > preliminary[b]; });
+            finalists.insert(finalists.end(), rest.begin(), rest.begin() + (16 - groups));
+            std::sort(finalists.begin(), finalists.end());
+            for (size_t i = 0; i < finalists.size(); ++i) {
+                questions.front().options[i].description = options.at(finalists[i]);
+            }
         }
 
         // one task per variant of each question, or one task for all the questions, or per packed set
@@ -7029,6 +7372,12 @@ void server_routes::init_routes() {
                     }
                 }
             }
+            for (auto & task : tasks) {
+                task.params.loop_passes = passes;
+                if (gemma && body.contains("lora")) {
+                    task.params.lora = parse_lora_request(body.at("lora"));
+                }
+            }
             if (decision.can_share_prompt()) {
                 tasks = server_decision_group_tasks(std::move(tasks), params.n_parallel);
             }
@@ -7045,7 +7394,7 @@ void server_routes::init_routes() {
         }
 
         json answers = json::object();
-        int32_t n_tokens = 0;
+        int32_t n_tokens = preliminary_tokens;
         size_t i_result = 0;
         size_t i_score  = 0;
         for (const auto & question : questions) {
@@ -7072,14 +7421,71 @@ void server_routes::init_routes() {
             answers[question.id] = decision.format_answer(question, scores, !files.empty());
         }
 
-        res->ok(json{
+        json response = {
             {"model",   meta->model_name},
             {"answers", answers},
             {"usage",   {
                 {"input_tokens",  n_tokens},
                 {"output_tokens", 0},
             }},
-        });
+        };
+        if (single) {
+            const auto & answer = answers.at("result");
+            const auto & kind = answer.at("type");
+            std::vector<double> probs;
+            if (kind == "noul") {
+                const double yes = answer.at("noul").get<double>();
+                probs = {1.0 - yes, yes};
+            } else {
+                for (size_t i = 0; i < questions.front().options.size(); ++i) {
+                    probs.push_back(answer.at("probabilities").at(std::to_string(i)).get<double>());
+                }
+            }
+            if (!finalists.empty()) {
+                std::vector<double> share(group.back() + 1), mass(share.size());
+                for (size_t i = 0; i < finalists.size(); ++i) {
+                    share[group[finalists[i]]] += probs[i];
+                    mass[group[finalists[i]]] += preliminary[finalists[i]];
+                }
+                double among = 0;
+                for (size_t i = 0; i < share.size(); ++i) {
+                    among += share[i] * mass[i];
+                }
+                for (size_t i = 0; i < preliminary.size(); ++i) {
+                    preliminary[i] *= share[group[i]];
+                }
+                for (size_t i = 0; i < finalists.size(); ++i) {
+                    preliminary[finalists[i]] = probs[i] * among;
+                }
+                probs.swap(preliminary);
+            }
+            const size_t best = std::max_element(probs.begin(), probs.end()) - probs.begin();
+            res->ok({{"kind", kind}, {"effective_kind", kind}, {"options", options}, {"probabilities", probs},
+                     {"choice_index", best}, {"choice", options.at(best)}, {"model", meta->model_name},
+                     {"protocol", "jev27-bare-v1"}, {"adaptation", finalists.empty() ? "native" : "tournament"},
+                     {"num_model_requests", group.empty() ? 1 : group.back() + 2},
+                     {"elapsed_seconds", (ggml_time_us() - started) / 1e6}, {"loop_passes", passes ? passes : meta->loop_passes},
+                     {"usage", {{"prompt_tokens", n_tokens}, {"completion_tokens", 0}, {"total_tokens", n_tokens}}}});
+            return res;
+        }
+        if (gemma) {
+            for (auto entry : answers.items()) {
+                auto & answer = answers[entry.key()];
+                if (answer.at("type") == "score") {
+                    for (const auto * field : {"legend", "probabilities"}) {
+                        json values = json::array();
+                        for (size_t j = 0; j < answer.at(field).size(); ++j) {
+                            values.push_back(answer.at(field).at(std::to_string(j)));
+                        }
+                        answer[field] = std::move(values);
+                    }
+                }
+            }
+            response["decisions"] = std::move(answers);
+            response["latency_ms"] = (ggml_time_us() - started) / 1000.0;
+            response["loop_passes"] = passes ? passes : meta->loop_passes;
+        }
+        res->ok(response);
         return res;
     };
 

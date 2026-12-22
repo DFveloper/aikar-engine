@@ -208,7 +208,7 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
     }
 }
 
-template <ggml_type type, int J, bool fallback, bool has_fusion = false> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q4_0(
+template <ggml_type type, int J, bool fallback, bool has_fusion = false, bool packed = false> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q4_0(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
 
     constexpr int warp_size   = ggml_cuda_get_physical_warp_size();
@@ -246,8 +246,18 @@ template <ggml_type type, int J, bool fallback, bool has_fusion = false> static 
         }
 
         const int store_i = has_fusion ? tile_i : i;
-        const block_q4_0 * bxi = ggml_cuda_mmq_x_row<block_q4_0, has_fusion>(x, x_gate, kbx0, i, stride) + kbx;
-        const int qs0 = get_int_b2(bxi->qs, kqsx);
+        const char * base = has_fusion && (i/8)%2 ? x_gate : x;
+        const int row = has_fusion ? i/16*8 + i%8 : i;
+        int block = kbx0 + row*stride + (packed && stride == 22 && kbx0%22 == 16 ? min(kbx, 5) : kbx);
+        if constexpr (packed) {
+            if (has_fusion && stride == 88 && x_gate) {
+                block += base == x ? 704*88 : 0;
+                base = x_gate;
+            }
+            block = expert_tile_index(block, stride);
+        }
+        const auto * bxi = (const block_q4_0 *) base + block;
+        const int qs0 = packed ? reinterpret_cast<const int *>(&expert_q4_quants(base, block))[kqsx] : get_int_b2(bxi->qs, kqsx);
 
 #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
         x_qs[store_i*sram_stride + kbx*(2*QI4_0) + kqsx + 0]     = __vsub4((qs0 >> 0) & 0x0F0F0F0F, 0x08080808);
@@ -276,12 +286,22 @@ template <ggml_type type, int J, bool fallback, bool has_fusion = false> static 
         }
 
         const int store_i = has_fusion ? tile_i : i;
-        const block_q4_0 * bxi = ggml_cuda_mmq_x_row<block_q4_0, has_fusion>(x, x_gate, kbx0, i, stride) + kbxd;
+        const char * base = has_fusion && (i/8)%2 ? x_gate : x;
+        const int row = has_fusion ? i/16*8 + i%8 : i;
+        int block = kbx0 + row*stride + (packed && stride == 22 && kbx0%22 == 16 ? min(kbxd, 5) : kbxd);
+        if constexpr (packed) {
+            if (has_fusion && stride == 88 && x_gate) {
+                block += base == x ? 704*88 : 0;
+                base = x_gate;
+            }
+            block = expert_tile_index(block, stride);
+        }
+        const auto * bxi = (const block_q4_0 *) base + block;
 
 #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
-        x_df[store_i*sram_stride                     + kbxd] = bxi->d;
+        x_df[store_i*sram_stride                     + kbxd] = packed ? expert_q4_scale(base, block) : bxi->d;
 #else
-        x_df[store_i*(MMQ_TILE_NE_K/QI4_0) + store_i/QI4_0 + kbxd] = bxi->d;
+        x_df[store_i*(MMQ_TILE_NE_K/QI4_0) + store_i/QI4_0 + kbxd] = packed ? expert_q4_scale(base, block) : bxi->d;
 #endif // defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
     }
 }

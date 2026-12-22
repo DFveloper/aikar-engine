@@ -8,6 +8,7 @@
 #include <array>
 #include <bitset>
 #include <cstdlib>
+#include <future>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -36,6 +37,14 @@ public:
         state after;
         std::array<std::vector<int32_t>, 2> slots;
         std::vector<int32_t> queries;
+        std::array<std::vector<int32_t>, 2> rows, writes, block_table;
+        struct span { llama_seq_id seq; llama_pos begin, end; size_t column; };
+        std::array<std::vector<std::vector<span>>, 2> spans;
+        std::array<std::vector<ggml_fp16_t>, 2> decode_masks;
+        template<typename T>
+        void fill_mask(int dom, llama_pos window, bool causal, T * data) const;
+        std::vector<int32_t> write_tokens;
+        uint32_t slices = 1;
         std::vector<page_copy> copies;
         std::array<std::vector<table_page>, 2> table_pages;
         std::array<std::vector<table_range>, 2> table_ranges;
@@ -47,9 +56,11 @@ public:
         ggml_backend_dev_t device;
         mutable ggml_backend_t backend = nullptr;
         ggml_tensor * prope_norm = nullptr;
+        int64_t head_dim;
     };
 
     llama_kv_cache_paged(const llama_model & model, const llama_memory_params & params, const llama_cparams & cparams);
+    ~llama_kv_cache_paged() override;
     llama_memory_context_ptr init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) override;
     llama_memory_context_ptr init_full() override;
     llama_memory_context_ptr init_update(llama_context * lctx, bool optimize) override;
@@ -75,10 +86,15 @@ public:
     uint32_t block_size, max_blocks, n_seq_max, window;
     uint32_t table_blocks() const { return max_blocks*((block_size + 31)/32); }
     bool swa_full;
+    uint32_t swa_ring_size;
     ggml_tensor * table_input(ggml_context * ctx, bool swa) const;
+    bool flash = false;
+    bool packed_mask = false;
+    std::vector<uint32_t> layer_index;
     std::vector<layer> layers;
     state current;
-    bool prepare(batch_plan & plan, state & candidate, bool force_full = false) const;
+    bool prepare(batch_plan & plan, state & candidate, bool force_full = false, bool predict = false) const;
+    void predict_next(batch_plan & plan);
     void apply(const batch_plan & plan);
     void set_table_input(ggml_tensor * tensor, bool swa, const batch_plan & plan) const;
     int64_t rotation_size(bool swa, bool value) const { return value ? v_rot_size[swa] : k_rot_size[swa]; }
@@ -102,6 +118,9 @@ private:
     std::array<ggml_backend_buffer_ptr, 2> staging;
     bool table_cache_valid = false;
     const bool full_upload = std::getenv("LLAMA_PAGED_KV_FULL_UPLOAD") != nullptr;
+    struct decode_worker;
+    std::future<batch_plan> predicted;
+    std::unique_ptr<decode_worker> worker;
     void synchronize() const;
     void copy_page(uint32_t domain_id, uint32_t src, uint32_t dst);
     void remove(state & value, llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
@@ -115,7 +134,7 @@ public:
     llama_kv_cache_paged_context(llama_kv_cache_paged * kv, std::vector<llama_kv_cache_paged::batch_plan> plans,
             llama_memory_status status = LLAMA_MEMORY_STATUS_SUCCESS) : kv(kv), plans(std::move(plans)), status(status) { ++kv->prepared_contexts; }
     ~llama_kv_cache_paged_context() override { --kv->prepared_contexts; }
-    bool next() override { return ++index < plans.size(); }
+    bool next() override;
     bool apply() override;
     const llama_ubatch & get_ubatch() const override { return plans.at(index).ubatch; }
     llama_memory_status get_status() const override { return status; }
