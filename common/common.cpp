@@ -1256,6 +1256,9 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
         info.gemma4_moe_q4 = matches("general.file_type", LLAMA_FTYPE_MOSTLY_Q4_0) &&
             matches("gemma4.embedding_length", 2816) && matches("gemma4.block_count", 30) &&
             matches("gemma4.expert_count", 128) && matches("gemma4.expert_used_count", 8);
+        const int64_t embd = gguf_find_tensor(gguf_ctx.get(), "token_embd.weight");
+        info.tied_q4_embeddings = embd >= 0 && gguf_get_tensor_type(gguf_ctx.get(), embd) == GGML_TYPE_Q4_0 &&
+            gguf_find_tensor(gguf_ctx.get(), "output.weight") < 0 && gguf_find_key(gguf_ctx.get(), "split.count") < 0;
     }
 
     const int64_t type_id = gguf_find_key(gguf_ctx.get(), (arch + ".decision.type").c_str());

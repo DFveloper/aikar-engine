@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -112,6 +113,8 @@ llama_kv_cache_paged::llama_kv_cache_paged(
     const bool use_prope = prope_env && std::strcmp(prope_env, "1") == 0;
     const auto flash_type = [](ggml_type t) { return t == GGML_TYPE_F16 || t == GGML_TYPE_F8_E4M3; };
     flash = cp.flash_attn && !use_prope && flash_type(params.type_k) && flash_type(params.type_k_swa);
+    const char * mask_env = std::getenv("LLAMA_PAGED_KV_PACKED_MASK");
+    packed_mask = flash && mask_env && std::atoi(mask_env) && model.hparams.f_max_alibi_bias == 0.0f && !model.hparams.attn_soft_cap;
     for (int dom = 0; dom < 2; ++dom) {
         current[dom].capacity = dom ? swa_pages : base_pages;
         current[dom].pool.init(current[dom].capacity, 0, 0.0f);
@@ -153,6 +156,8 @@ llama_kv_cache_paged::llama_kv_cache_paged(
             accelerators.insert(weight_dev);
         }
         auto * dev = cp.offload_kqv ? weight_dev : nullptr;
+        packed_mask = packed_mask && dev && ggml_backend_dev_has_backend(dev, "CUDA") && model.hparams.n_head(il) == 16 &&
+                ((dim == 256 && hk == 8) || (dim == 512 && hk == 2));
         ggml_tensor * prope_norm = nullptr;
         const bool lazy = flash && cp.n_ctx >= 65536 && (type_k == GGML_TYPE_F16 || type_k == GGML_TYPE_F8_E4M3);
         auto * buft = dev ? llama_kv_cache::buffer_type(dev, lazy) : ggml_backend_cpu_buffer_type();
@@ -426,21 +431,45 @@ bool llama_kv_cache_paged_context::next() {
     return ++index < plans.size();
 }
 
-void llama_kv_cache_paged::batch_plan::fill_mask(int dom, llama_pos window, bool causal, ggml_fp16_t * data) const {
+template<typename T>
+void llama_kv_cache_paged::batch_plan::fill_mask(int dom, llama_pos window, bool causal, T * data) const {
+    constexpr bool packed = std::is_same_v<T, uint32_t>;
     const size_t width = rows[dom].size()/slices;
     const uint32_t per_slice = ubatch.n_tokens/slices;
-    std::fill_n(data, width*ubatch.n_tokens, ggml_fp32_to_fp16(-INFINITY));
+    if constexpr (packed) {
+        GGML_ASSERT(width%32 == 0);
+        std::fill_n(data, width/32*ubatch.n_tokens, UINT32_MAX);
+    } else {
+        std::fill_n(data, width*ubatch.n_tokens, ggml_fp32_to_fp16(-INFINITY));
+    }
     for (uint32_t t = 0; t < ubatch.n_tokens; ++t) {
         for (const auto & range : spans[dom][t/per_slice]) {
             if (range.seq != ubatch.seq_id[t][0]) { continue; }
             const auto begin = window ? std::max(range.begin, ubatch.pos[t] - window + 1) : range.begin;
             const auto end = causal ? std::min(range.end, ubatch.pos[t] + 1) : range.end;
-            if (begin < end) {
-                std::fill_n(data + t*width + range.column + (begin - range.begin), end - begin, 0);
+            if (begin >= end) { continue; }
+            const size_t first = t*width + range.column + (begin - range.begin);
+            if constexpr (!packed) {
+                std::fill_n(data + first, end - begin, 0);
+                continue;
+            }
+            // Several visible spans can share a word at a sliding window wrap.
+            const size_t last = first + (end - begin) - 1;
+            const uint32_t lo = UINT32_MAX << (first%32);
+            const uint32_t hi = UINT32_MAX >> (31 - last%32);
+            if (first/32 == last/32) {
+                data[first/32] &= ~(lo & hi);
+            } else {
+                data[first/32] &= ~lo;
+                std::fill(data + first/32 + 1, data + last/32, 0);
+                data[last/32] &= ~hi;
             }
         }
     }
 }
+
+template void llama_kv_cache_paged::batch_plan::fill_mask(int, llama_pos, bool, ggml_fp16_t *) const;
+template void llama_kv_cache_paged::batch_plan::fill_mask(int, llama_pos, bool, uint32_t *) const;
 
 void llama_kv_cache_paged::predict_next(batch_plan & plan) {
     const auto & ub = plan.ubatch;
@@ -535,6 +564,24 @@ void llama_kv_cache_paged::copy_page(uint32_t dom, uint32_t src, uint32_t dst) {
 }
 
 void llama_kv_cache_paged::apply(const batch_plan & plan) {
+    if (packed_mask && plan.writes[0].size() >= 512 && plan.slices == 1) {
+        // Each physical page contains both the key rows and the value rows.
+        const auto & writes = plan.writes[0];
+        const auto bounds = std::minmax_element(writes.begin(), writes.end());
+        const size_t first = *bounds.first/(2*block_size);
+        const size_t count = *bounds.second/(2*block_size) + 1 - first;
+        if (count*block_size <= writes.size() + 2*block_size) {
+            for (const auto & l : layers) {
+                if (l.swa || !l.device) { continue; }
+                auto * reg = ggml_backend_dev_backend_reg(l.device);
+                using prefetch_fn = void (*)(const ggml_tensor *, size_t, size_t);
+                auto prefetch = reg ? (prefetch_fn) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_prefetch_kv") : nullptr;
+                if (prefetch) {
+                    prefetch(l.cache, first*l.cache->nb[3], count*l.cache->nb[3]);
+                }
+            }
+        }
+    }
     if (!plan.copies.empty()) { synchronize(); }
     for (const auto & copy : plan.copies) { copy_page(copy.domain_id, copy.src, copy.dst); }
     current = plan.after;

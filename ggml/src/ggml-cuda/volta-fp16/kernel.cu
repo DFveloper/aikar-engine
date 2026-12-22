@@ -6,14 +6,15 @@
 #include <cooperative_groups.h>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 
 namespace {
 using H = cutlass::half_t;
 constexpr int dim = 4096;
-enum class Weight { fp16, q4, packed_q4, gated_q4, paired_q4, activation, routed, tiled_gate, tiled_down, expert_gate, expert_down };
+enum class Weight { fp16, q4, packed_q4, direct_q4, gated_q4, paired_q4, activation, routed, tiled_gate, tiled_down, expert_gate, expert_down };
 
 template<Weight Format>
-constexpr bool is_packed_dense = Format == Weight::packed_q4 || Format == Weight::gated_q4 || Format == Weight::paired_q4;
+constexpr bool is_packed_dense = Format == Weight::packed_q4 || Format == Weight::direct_q4 || Format == Weight::gated_q4 || Format == Weight::paired_q4;
 
 __device__ __forceinline__ uint4 decode_q4(unsigned q, half2 scale) {
     uint4 result;
@@ -36,7 +37,7 @@ __device__ __forceinline__ uint4 decode_q4(unsigned q, half2 scale) {
 }
 
 // Full tiles only. Both inputs have K as the contiguous dimension.
-template<class Base, bool A, bool CacheL1, Weight Format = Weight::fp16>
+template<class Base, bool A, bool CacheL1, Weight Format = Weight::fp16, bool Chain = false>
 struct Iterator : Base {
     using Map = typename Base::ThreadMap;
     const H * ptr;
@@ -55,6 +56,12 @@ struct Iterator : Base {
         : Base(params, data, extent, tid, offset, indices) {
         auto t = Map::initial_offset(tid);
         int row = (A ? offset.row() : offset.column()) + t.strided();
+        // Map independent output columns to aligned half2 and float4 stores on SM70.
+        if constexpr (Chain && (Format == Weight::tiled_gate || Format == Weight::expert_gate)) {
+            row = (row & ~3) + (row & 1)*2 + (row & 2)/2;
+        } else if constexpr (Format == Weight::tiled_down || Format == Weight::expert_down || Format == Weight::direct_q4) {
+            row = (row & ~6) + (row & 2)*2 + (row & 4)/2;
+        }
         if constexpr (Format == Weight::routed) {
             const int first = indices[row < extent.row() ? row : 0];
             ptr = data + first * extent.column() + t.contiguous();
@@ -67,7 +74,7 @@ struct Iterator : Base {
         } else if constexpr (Format == Weight::activation) {
             stride = extent.column();
             ptr = data + row * stride + t.contiguous();
-        } else if constexpr (Format == Weight::packed_q4 || (Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
+        } else if constexpr (is_packed_dense<Format>) {
             stride = extent.column();
             if constexpr ((Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
                 start = row;
@@ -97,7 +104,7 @@ struct Iterator : Base {
 
     CUTLASS_DEVICE void clear_mask(bool clear = true) { live &= !clear; }
     CUTLASS_DEVICE void operator++() {
-        if constexpr (Format == Weight::packed_q4 || (Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
+        if constexpr (is_packed_dense<Format>) {
             ptr += stride * 8;
             scales += stride;
             if constexpr ((Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
@@ -189,9 +196,9 @@ struct Iterator : Base {
 };
 
 // Fetch packed weights for the next K tile. Decode just before the shared store.
-template<class Base, Weight Format>
-struct PackedWeightIterator : Iterator<Base, false, true, Format> {
-    using Parent = Iterator<Base, false, true, Format>;
+template<class Base, Weight Format, bool Chain = false>
+struct PackedWeightIterator : Iterator<Base, false, true, Format, Chain> {
+    using Parent = Iterator<Base, false, true, Format, Chain>;
     using Map = typename Parent::Map;
     using Fragment = cutlass::Array<unsigned, 2 * Map::Iterations::kStrided>;
     using Parent::Parent;
@@ -242,6 +249,15 @@ static __global__ void gather_half(const float * x, half * compact, const int * 
     }
 }
 
+template<class Fragment>
+static __device__ __forceinline__ void store_quads(float4 * dst, const Fragment & acc, int index, float scale) {
+#pragma unroll
+    for (int b = 0; b < 2; ++b) {
+        const int i = index + b*4;
+        dst[b*4] = make_float4(acc[i]*scale, acc[i+1]*scale, acc[i+16]*scale, acc[i+17]*scale);
+    }
+}
+
 template<class Mma, bool Gate, int M, bool Chain>
 static __device__ __forceinline__ void expert_mma(const H * x, const H * w, float * dst, const int * src, const int * out, const ggml_cuda_mm_id_tile_spec * tiles, const float * scales, int col_block, int tile_index) {
     const auto tile = tiles[tile_index];
@@ -261,38 +277,26 @@ static __device__ __forceinline__ void expert_mma(const H * x, const H * w, floa
     acc.clear();
     mma(k/32, acc, a, b, acc);
 
-    const int row = tile.col_low + (lane & 16) + (lane & 4)*2 + (lane & 1);
+    constexpr int wm = Mma::Operator::Shape::kM, wn = Mma::Operator::Shape::kN;
+    const int row = tile.col_low + warp%(M/wm)*wm + (lane & 16) + (lane & 4)*2 + (lane & 1);
     const float scale = !Gate && scales ? scales[tile.expert] : 1.0f;
 #pragma unroll
-    for (int i = 0; i < M/8; ++i) {
+    for (int i = 0; i < wm*wn/256; ++i) {
         if (!Gate && (i & 2)) {
             continue;
         }
 #pragma unroll
         for (int j = 0; j < 4; j += 2) {
-            const int r = row + (i/4)*32 + (i%2)*4 + j;
+            const int r = row + (i/4%(wm/32))*32 + (i%2)*4 + j;
+            const int warp_col = warp/(M/wm)*wn + i/(wm/8)*32;
             if constexpr (!Gate) {
-                // Exchange four columns so each store covers a full 32-byte sector.
-                const int c = col + warp*32 + (lane & 8)/2 + (lane & 2);
-                float v[8];
-#pragma unroll
-                for (int k = 0; k < 4; ++k) {
-                    const int e = i*8 + j + (k/2)*4 + k%2;
-                    const float lo = acc[e]*scale;
-                    const float hi = acc[e+16]*scale;
-                    const float other = __shfl_xor_sync(0xffffffff, (lane & 8) ? lo : hi, 8);
-                    v[2*k] = lane & 8 ? other : lo;
-                    v[2*k+1] = lane & 8 ? hi : other;
-                }
                 if (r < tile.col_high) {
-                    auto * y = reinterpret_cast<float2 *>(dst + out[r]*2816 + c);
-                    y[0] = make_float2(v[0], v[2]);
-                    y[4] = make_float2(v[1], v[3]);
-                    y[8] = make_float2(v[4], v[6]);
-                    y[12] = make_float2(v[5], v[7]);
+                    const int c = col + warp_col + (lane & 8) + (lane & 2)*2;
+                    auto * y = reinterpret_cast<float4 *>(dst + out[r]*2816 + c);
+                    store_quads(y, acc, i*8 + j, scale);
                 }
             } else if (r < tile.col_high) {
-                const int c = (col + warp*32)/2 + (lane & 8) + (lane & 2) + (i & 2)*2;
+                const int c = (col + warp_col)/2 + (lane & 8) + (lane & 2) + (i & 2)*2;
                 const float g = acc[i*8+j];
                 const float u = acc[i*8+j+4];
                 const float g1 = acc[i*8+j+1];
@@ -301,10 +305,9 @@ static __device__ __forceinline__ void expert_mma(const H * x, const H * w, floa
                 const float b = u1 * (0.5f*g1*(1.f+tanhf(0.7978845608028654f*g1*(1.f+0.044715f*g1*g1))));
                 if constexpr (Chain) {
                     // Write the down iterator's nibble order directly in expert order.
-                    const int offset = (c/32)*32 + (c%16/4)*8 + (c%4)/2 + (c%32/16)*2;
+                    const int offset = (c/32)*32 + (c%16/4)*8 + (c%4)*2 + (c%32/16)*2;
                     half * row_out = reinterpret_cast<half *>(dst) + r*704;
-                    row_out[offset] = __float2half(a);
-                    row_out[offset+4] = __float2half(b);
+                    *reinterpret_cast<half2 *>(row_out + offset) = __floats2half2_rn(a,b);
                 } else {
                     *reinterpret_cast<float2 *>(dst + out[r]*704 + c) = make_float2(a, b);
                 }
@@ -316,16 +319,17 @@ static __device__ __forceinline__ void expert_mma(const H * x, const H * w, floa
 template<bool Gate, int M, bool Chain, bool Tiled, bool Delayed = false>
 static __device__ __forceinline__ void expert_tile(const H * x, const H * w, float * dst, const int * src, const int * out, const ggml_cuda_mm_id_tile_spec * tiles, const float * scales, int col_block, int tile_index) {
     using namespace cutlass;
+    using Warp = std::conditional_t<M == 128, gemm::GemmShape<64,64,32>, gemm::GemmShape<M,32,32>>;
     using Device = gemm::device::Gemm<H, layout::RowMajor, H, layout::ColumnMajor, float, layout::RowMajor,
-            float, arch::OpClassTensorOp, arch::Sm70, gemm::GemmShape<M,128,32>, gemm::GemmShape<M,32,32>,
+            float, arch::OpClassTensorOp, arch::Sm70, gemm::GemmShape<M,128,32>, Warp,
             gemm::GemmShape<8,8,4>, epilogue::thread::LinearCombination<float,4,float,float>,
             gemm::threadblock::GemmIdentityThreadblockSwizzle<>, 2, 8, 8, false>;
     using Op = typename Device::GemmKernel::Mma;
     using A = Iterator<typename Op::IteratorA, true, true, Gate ? Weight::routed : Weight::activation>;
     constexpr Weight format = Tiled ? (Gate ? Weight::tiled_gate : Weight::tiled_down) : (Gate ? Weight::expert_gate : Weight::expert_down);
     using B = std::conditional_t<Delayed,
-            PackedWeightIterator<typename Op::IteratorB, format>,
-            Iterator<typename Op::IteratorB, false, true, format>>;
+            PackedWeightIterator<typename Op::IteratorB, format, Chain>,
+            Iterator<typename Op::IteratorB, false, true, format, Chain>>;
     using IdentityA = NumericArrayConverter<H, H, A::Fragment::kElements>;
     using TransformB = std::conditional_t<Delayed,
             DequantWeightFragment<typename B::Fragment, typename Op::IteratorB::Fragment>,
@@ -411,8 +415,8 @@ static __global__ void expert_kernel(const H * x, const H * w, float * dst, cons
     }
 }
 
-template<class Mma, int M, int N, int WM, class Output>
-__global__ void gated_mma(const H * x, const H * gate, const H * up, Output * dst, int m, int n, int k) {
+template<class Mma, int M, int N, int WM, bool Direct, class Output>
+__global__ void dense_mma(const H * x, const H * gate, const H * up, Output * dst, int m, int n, int k) {
     extern __shared__ __align__(16) unsigned char storage[];
     int warp = threadIdx.x / 32;
     int lane = threadIdx.x % 32;
@@ -421,14 +425,32 @@ __global__ void gated_mma(const H * x, const H * gate, const H * up, Output * ds
     typename Mma::IteratorA::Params pa(cutlass::layout::RowMajor{k});
     typename Mma::IteratorB::Params pb(cutlass::layout::ColumnMajor{k});
     typename Mma::IteratorA a(pa, const_cast<H *>(x), {m,k}, threadIdx.x, {row,0}, nullptr);
-    typename Mma::IteratorB b(pb, const_cast<H *>(gate), {k,2*n}, threadIdx.x, {0,col}, reinterpret_cast<const int *>(up));
+    typename Mma::IteratorB b(pb, const_cast<H *>(gate), {k,Direct ? n : 2*n}, threadIdx.x, {0,col}, reinterpret_cast<const int *>(up));
     Mma mma(*reinterpret_cast<typename Mma::SharedStorage *>(storage), threadIdx.x, warp, lane);
     typename Mma::FragmentC acc;
     acc.clear();
     mma(k/32, acc, a, b, acc);
 
+    row += warp%(M/WM)*WM + (lane & 16) + (lane & 4)*2 + (lane & 1);
+    if constexpr (Direct) {
+        static_assert(WM == 64 && Mma::Operator::Shape::kN == 64);
+        col += warp/(M/WM)*64 + (lane & 8) + (lane & 2)*2;
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            if (i & 2) { continue; }
+#pragma unroll
+            for (int j = 0; j < 4; j += 2) {
+                const int r = row + (i/4%2)*32 + (i%2)*4 + j;
+                if (r < m) {
+                    auto * y = reinterpret_cast<float4 *>(dst + r*n + col + i/8*32);
+                    store_quads(y, acc, i*8 + j, 1.f);
+                }
+            }
+        }
+        return;
+    }
+
     // SM70 FP32 fragments hold gate in slots 0..3 and up in slots 4..7.
-    row += warp % (M/WM) * WM + ((lane & 16) + (lane & 4)*2) + (lane & 1);
     col = col/2 + warp / (M/WM) * 16 + (lane & 8) + (lane & 2);
 #pragma unroll
     for (int i = 0; i < WM/8; ++i) {
@@ -467,9 +489,10 @@ void launch(const half * x, const half * w, Output * dst, int rows, cudaStream_t
             float, layout::RowMajor, typename Op::Policy, TransformA, TransformB>;
     using Kernel = gemm::kernel::Gemm<Mma, typename Base::Epilogue, Swizzle, false>;
     static_assert(sizeof(typename Kernel::SharedStorage) <= 48 * 1024);
-    if constexpr ((Format == Weight::gated_q4 || Format == Weight::paired_q4)) {
-        static_assert(WN == 32);
-        gated_mma<Mma,M,N,WM><<<dim3(2*n/N,(rows+M-1)/M),Kernel::kThreadCount,sizeof(typename Mma::SharedStorage),stream>>>(
+    if constexpr (Format == Weight::gated_q4 || Format == Weight::paired_q4 || Format == Weight::direct_q4) {
+        constexpr bool direct = Format == Weight::direct_q4;
+        static_assert(direct || WN == 32);
+        dense_mma<Mma,M,N,WM,direct><<<dim3((direct ? n : 2*n)/N,(rows+M-1)/M),Kernel::kThreadCount,sizeof(typename Mma::SharedStorage),stream>>>(
                 reinterpret_cast<const H *>(x), reinterpret_cast<const H *>(w), reinterpret_cast<const H *>(up), dst, rows, n, k);
     } else {
         gemm::GemmCoord tiles((rows+M-1) / M, n / N, 1);

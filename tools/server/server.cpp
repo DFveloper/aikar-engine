@@ -130,7 +130,7 @@ static server_role_type server_role_detect(const common_params & params, server_
 }
 
 // Apply once in the standalone server, before CUDA packs any model weights.
-static void server_volta_defaults(common_params & params) {
+static void server_volta_defaults(common_params & params, const common_gguf_info & info) {
     if (params.n_gpu_layers == 0 || params.no_kv_offload || params.embedding || params.main_gpu != 0 ||
             params.kv_turboquant_bits || params.kv_turboquant_bits_swa || params.cache_hadamard_explicit ||
             params.split_mode != LLAMA_SPLIT_MODE_LAYER || params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED ||
@@ -214,11 +214,25 @@ static void server_volta_defaults(common_params & params) {
     if ((paged_fp8 || paged_f16) && params.n_ubatch >= 1024) {
         set_default(paged_fp8 ? "GGML_CUDA_VOLTA_PAGED_FP8_PACK" : "GGML_CUDA_VOLTA_PAGED_F16_PACK", "1");
         set_default("GGML_CUDA_VOLTA_Q4_TALL_TILES", "1");
+        set_default("LLAMA_PAGED_KV_PACKED_MASK", "1");
         if (paged_fp8 && params.cache_prefix_gpu && params.cache_prefix_gpu_mib == 0) { params.cache_prefix_gpu_mib = 512; }
     }
     if (!params.fit_set && params.n_gpu_layers == -1 && params.kv_paged && !params.fit_params_print) {
         params.n_gpu_layers = -2;
         params.fit_params = false;
+    }
+    const auto enabled = [](const char * key) {
+        const char * value = std::getenv(key);
+        return value && std::atoi(value) != 0;
+    };
+    if (paged_fp8 && params.n_ubatch >= 1024 && info.tied_q4_embeddings &&
+            (params.n_gpu_layers < 0 || params.n_gpu_layers > 30) && !params.fit_params &&
+            params.tensor_buft_overrides.size() >= 2 && !params.tensor_buft_overrides.front().pattern &&
+            enabled("GGML_CUDA_VOLTA_Q4_PACKED") && !enabled("GGML_CUDA_VOLTA_Q4_EXACT")) {
+        set_default("GGML_CUDA_VOLTA_Q4_GET_ROWS", "1");
+        if (enabled("GGML_CUDA_VOLTA_Q4_GET_ROWS")) {
+            params.tensor_buft_overrides.front() = {"^token_embd[.]weight$", ggml_backend_dev_buffer_type(device)};
+        }
     }
     SRV_INF("Gemma 4 MoE Q4_0 on %s, paged KV = %d, K/V = %s/%s, ubatch = %d, GPU prefix cache = %d\n",
             ggml_backend_dev_name(device), params.kv_paged, ggml_type_name(params.cache_type_k),
@@ -244,7 +258,7 @@ static bool server_prepare_params(common_params & params, server_role_type role_
 
         // TODO @ngxson : fix this after the refactoring of the mtmd_encode interface, so the slots can run in parallel
         const auto info = common_get_gguf_info(params.model.path);
-        if (standalone && info.gemma4_moe_q4) { server_volta_defaults(params); }
+        if (standalone && info.gemma4_moe_q4) { server_volta_defaults(params, info); }
         if (params.n_parallel != 1 && info.is_enc_dec) {
             SRV_WRN("%s", "encoder-decoder model, using n_parallel = 1\n");
             params.n_parallel = 1;

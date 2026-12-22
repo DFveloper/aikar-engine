@@ -131,7 +131,10 @@ int ggml_cuda_volta_q4_parts(int m, int, int k) {
 void ggml_cuda_volta_packed_q4(const half * x, const void * weights, float * dst, int m, int n, int k, float * tmp, cudaStream_t stream) {
     if (m >= 128 && n % 64 == 0) {
         const half * b = static_cast<const half *>(weights);
-        if (m == 128 && k == 2816 && n <= 2112) {
+        if (m >= 1536 && uintptr_t(dst)%16 == 0 && ((k == 2816 && (n == 1024 || n == 2048 || n == 4096 || n == 8192)) ||
+                (n == 2816 && (k == 2112 || k == 4096 || k == 8192)))) {
+            launch<128,128,64,64,1,Weight::direct_q4,true>(x, b, dst, m, stream, n, k);
+        } else if (m == 128 && k == 2816 && n <= 2112) {
             launch<64,64,32,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);
         } else if (m == 1024 && k == 2816 && n == 512) {
             launch<64,64,32,32,8,Weight::packed_q4>(x, b, dst, m, stream, n, k);

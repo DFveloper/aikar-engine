@@ -1170,6 +1170,7 @@ common_decision_type common_get_decision_type(const struct llama_model * model);
 // metadata of a GGUF file, read without loading the model
 struct common_gguf_info {
     bool gemma4_moe_q4 = false;
+    bool tied_q4_embeddings = false;
     common_decision_type decision_type = COMMON_DECISION_TYPE_UNKNOWN; // UNKNOWN if the file is missing, unreadable, or invalid
     uint32_t             n_ctx_train   = 0;                            // 0 if unknown
     bool                 has_chat_tmpl = false;                        // has the default tokenizer.chat_template

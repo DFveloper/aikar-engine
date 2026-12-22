@@ -456,6 +456,12 @@ static __global__ void __launch_bounds__(NCOLS*(D == 512 ? 4 : 2)) volta_fa_tile
 #endif
 }
 
+static __device__ __forceinline__ int volta_fa_next_tile(const uint8_t * flags, int kb, int nk_tiles) {
+    ++kb;
+    while (kb < nk_tiles && flags[kb] == 0) { ++kb; }
+    return kb;
+}
+
 template<int DV, int STRIDE_V, bool packed, bool paged, bool fp8>
 static __device__ __forceinline__ void volta_fa_512_consume(
         tile<32, 4, half2> * const VKQ_C,
@@ -516,10 +522,29 @@ static __device__ __forceinline__ void volta_fa_512_consume(
         }
     };
 
+    if constexpr (packed) {
+        int kb = kb_first;
+        int parity = 0;
+        asm volatile("barrier.sync 2, 512;" ::: "memory");
+        while (kb < nk_tiles) {
+            vkq_tile(parity, kb);
+            ++kb;
+            while (kb < nk_tiles && flags[kb] == 0) { ++kb; }
+            if (kb < nk_tiles) {
+                vkq_tile(parity + 1, kb);
+                ++kb;
+                while (kb < nk_tiles && flags[kb] == 0) { ++kb; }
+            }
+            asm volatile("barrier.sync 2, 512;" ::: "memory");
+            parity ^= 2;
+        }
+        return;
+    }
+
     if (kb_first < nk_tiles) {
         load_v_tile(kb_first);
     }
-    asm volatile("bar.sync 2, 512;" ::: "memory");
+    asm volatile("barrier.sync 2, 512;" ::: "memory");
 
     int kb = kb_first;
     int parity = 0;
@@ -535,7 +560,7 @@ static __device__ __forceinline__ void volta_fa_512_consume(
             __syncwarp();
             load_v_tile(next);
         }
-        asm volatile("bar.sync 2, 512;" ::: "memory");
+        asm volatile("barrier.sync 2, 512;" ::: "memory");
         if (next >= nk_tiles) {
             break;
         }
@@ -583,7 +608,8 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
     half2 * tile_V1 = tile_V0 + nbatch_fa*100;
     half2 * tile_V2 = tile_V1 + nbatch_fa*100;
     uint4 * shared_B = reinterpret_cast<uint4 *>(packed ? tile_Q + ncols*stride_Q : tile_V2 + nbatch_fa*100);
-    half2 * shared_scale = reinterpret_cast<half2 *>(shared_B + 2*4*32);
+    static_assert(ncols*stride_Q + 4*4*32*5 <= volta_fa_512_combine_size);
+    half2 * shared_scale = reinterpret_cast<half2 *>(shared_B + (packed ? 4 : 2)*4*32);
     // Keep the softmax metadata out of the region reused for the output combine.
     float2 * shared_meta = reinterpret_cast<float2 *>(packed ? smem + volta_fa_512_combine_size : shared_scale + 2*4*32);
 
@@ -622,7 +648,7 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
             }
         }
     }
-    asm volatile("bar.sync 0, 512;" ::: "memory");
+    asm volatile("barrier.sync 0, 512;" ::: "memory");
 
     const int nk_tiles = a.nk/nbatch_fa;
     const uint8_t * const flags = a.flags + jt*nk_tiles;
@@ -659,22 +685,27 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
             }
         };
 
-        const auto qk_tile = [&](const int kb, const int parity) {
-            T_C_KQ KQ_C[1];
+        const auto qk_tile = [&](const int kb, const int next, T_C_KQ * KQ_C) {
             T_B_KQ Q_B[1];
 
             if constexpr (contiguous) {
                 // The gather packs eight consecutive keys in MMA lane order.
                 const int row = kb*nbatch_fa + key_part*8;
                 const uint4 * keys = reinterpret_cast<const uint4 *>(K_h2) + row*64 + T_A_KQ::get_i(0);
+                const uint4 * other = keys + (min(next, nk_tiles - 1) - kb)*nbatch_fa*64;
 #pragma unroll
                 for (int j = 0; j < 64; ++j) {
                     const int off = (j + 32) % 64;
-                    T_A_KQ K_A;
+                    T_A_KQ K_A, K_B;
                     const uint4 v = __ldg(keys + off*8);
+                    if constexpr (packed) {
+                        const uint4 v2 = __ldg(other + off*8);
+                        memcpy(K_B.x, &v2, sizeof(v2));
+                    }
                     memcpy(K_A.x, &v, sizeof(v));
                     load_ldmatrix(Q_B[0], tile_Q + off*4, stride_Q);
                     mma(KQ_C[0], Q_B[0], K_A);
+                    if constexpr (packed) { mma(KQ_C[1], Q_B[0], K_B); }
                 }
             } else {
                 store_k_chunk();
@@ -692,13 +723,7 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
                 store_k_chunk();
                 __syncwarp();
 
-                int kb_next = kb + 1;
-                while (kb_next < nk_tiles && flags[kb_next] == 0) {
-                    ++kb_next;
-                }
-                if (kb_next < nk_tiles) {
-                    fetch_k_chunk(kb_next, D/4);
-                }
+                if (next < nk_tiles) { fetch_k_chunk(next, D/4); }
 
 #pragma unroll
                 for (int k = 0; k < D/4; k += T_A_KQ::J) {
@@ -711,8 +736,10 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
                     load_ldmatrix_swizzled<stride_K>(K_A, tile_K, key_part*8*stride_K + k);
                     mma(KQ_C[0], Q_B[0], K_A);
                 }
-
             }
+        };
+
+        const auto write_tile = [&](const int kb, const int parity, T_C_KQ * KQ_C) {
             if (flags[kb] == 2) {
                 const int k_VKQ_0 = kb*nbatch_fa;
                 const int i0 = key_part*T_C_KQ::J;
@@ -765,34 +792,25 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
             shared_B[(parity*4 + key_part)*32 + tx] = *reinterpret_cast<const uint4 *>(&B);
         };
 
-        if (kb_first < nk_tiles) {
-            if constexpr (!contiguous) {
-                fetch_k_chunk(kb_first, D/4);
-            }
-            qk_tile(kb_first, 0);
+        if constexpr (!contiguous) {
+            if (kb_first < nk_tiles) { fetch_k_chunk(kb_first, D/4); }
         }
-        asm volatile("bar.sync 2, 512;" ::: "memory");
-
+        // Reuse each query load across independent dot products. Keep softmax updates in key order.
         int kb = kb_first;
         int parity = 0;
         while (kb < nk_tiles) {
-            int next = kb + 1;
-            while (next < nk_tiles && flags[next] == 0) {
-                ++next;
+            const int next = volta_fa_next_tile(flags, kb, nk_tiles);
+            T_C_KQ KQ_C[packed ? 2 : 1];
+            qk_tile(kb, next, KQ_C);
+            write_tile(kb, parity, KQ_C);
+            if constexpr (packed) {
+                if (next < nk_tiles) { write_tile(next, parity + 1, KQ_C + 1); }
             }
-            if (next >= nk_tiles) {
-                next = -1;
-            }
-            if (next >= 0) {
-                qk_tile(next, parity ^ 1);
-            }
-            asm volatile("bar.sync 2, 512;" ::: "memory");
-            if (next < 0) {
-                break;
-            }
-            kb = next;
-            parity ^= 1;
+            asm volatile("barrier.sync 2, 512;" ::: "memory");
+            kb = packed ? volta_fa_next_tile(flags, next, nk_tiles) : next;
+            parity ^= packed ? 2 : 1;
         }
+        asm volatile("barrier.sync 2, 512;" ::: "memory");
 
 #pragma unroll
         for (int col = 0; col < 2; ++col) {
@@ -800,7 +818,7 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
         }
         const int col = (tx & 2)/2;
         shared_meta[key_part*32 + tx] = make_float2(col == 0 ? KQ_max[0] : KQ_max[1], col == 0 ? KQ_rowsum[0] : KQ_rowsum[1]);
-        asm volatile("bar.sync 3, 128;" ::: "memory");
+        asm volatile("barrier.sync 3, 128;" ::: "memory");
         if (ty == 0) {
             constexpr int nmeta = 4;
             float2 meta[nmeta];
@@ -828,25 +846,22 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
                 shared_meta[imeta*32 + tx] = make_float2(KQ_cms[imeta], KQ_crs);
             }
         }
-        asm volatile("bar.sync 3, 128;" ::: "memory");
-        asm volatile("bar.sync 2, 512;" ::: "memory");
+        asm volatile("barrier.sync 3, 128;" ::: "memory");
+        asm volatile("barrier.sync 2, 512;" ::: "memory");
         return;
     }
 
     T_C_VKQ VKQ_C[22];
     {
-        if (v_slice == 0) {
+        if (v_slice < 2) {
             volta_fa_512_consume<176, 100, packed, paged, fp8>(VKQ_C, V_h2, a.v1, a.rows, flags, nk_tiles, kb_first,
-                tile_V0, shared_B, shared_scale, key_part, tx, 0);
-        } else if (v_slice == 1) {
-            volta_fa_512_consume<176, 100, packed, paged, fp8>(VKQ_C, V_h2, a.v1, a.rows, flags, nk_tiles, kb_first,
-                tile_V1, shared_B, shared_scale, key_part, tx, 88);
+                v_slice == 0 ? tile_V0 : tile_V1, shared_B, shared_scale, key_part, tx, v_slice*88);
         } else {
             volta_fa_512_consume<160, 100, packed, paged, fp8>(VKQ_C, V_h2, a.v1, a.rows, flags, nk_tiles, kb_first,
                 tile_V2, shared_B, shared_scale, key_part, tx, 176);
         }
     }
-    asm volatile("bar.sync 2, 512;" ::: "memory");
+    asm volatile("barrier.sync 2, 512;" ::: "memory");
 
     half2 * const tile_C = smem;
     constexpr int combine_stride = volta_fa_512_combine_stride;
@@ -872,7 +887,7 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
                 }
             }
         }
-        asm volatile("bar.sync 1, 384;" ::: "memory");
+        asm volatile("barrier.sync 1, 384;" ::: "memory");
 
         const int width_half2 = slice < 2 ? 88 : 80;
         const int dst_offset = slice == 0 ? 0 : (slice == 1 ? 88 : 176);
@@ -910,7 +925,7 @@ static __global__ void __launch_bounds__(512) volta_fa_tile_512_ws(volta_fa_args
             }
         }
         if (slice < 2) {
-            asm volatile("bar.sync 1, 384;" ::: "memory");
+            asm volatile("barrier.sync 1, 384;" ::: "memory");
         }
     }
 #endif
@@ -2224,12 +2239,15 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
                     }
 #ifdef GGML_CUDA_VOLTA_FP8
                     if (k->type == GGML_TYPE_F8_E4M3) {
-                        if (k->ne[0] == 256 && k->ne[2] == 8) { return volta_fa_launch<256, 2, 256, 128, false, false, true, true>(ctx, dst); }
+                        static const bool pack_paged = [] {
+                            const char * value = std::getenv("GGML_CUDA_VOLTA_PAGED_FP8_PACK");
+                            return value && std::atoi(value) != 0;
+                        }();
+                        if (k->ne[0] == 256 && k->ne[2] == 8) {
+                            if (pack_paged && q->ne[1] >= 1024 && dst->src[5]->ne[0] <= 4096 && volta_try_pack_fa<256, true>(ctx, dst)) { return; }
+                            return volta_fa_launch<256, 2, 256, 128, false, false, true, true>(ctx, dst);
+                        }
                         if (k->ne[0] == 512 && k->ne[2] == 2) {
-                            static const bool pack_paged = [] {
-                                const char * value = std::getenv("GGML_CUDA_VOLTA_PAGED_FP8_PACK");
-                                return value && std::atoi(value) != 0;
-                            }();
                             if (pack_paged && volta_try_pack_fa<512, true>(ctx, dst)) { return; }
                             return volta_fa_launch<512, 8, 256, 64, true, false, true, true>(ctx, dst);
                         }

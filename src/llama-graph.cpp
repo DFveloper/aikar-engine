@@ -30,6 +30,7 @@
 #include <random>
 #include <sstream>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 
 static bool is_turbo_kv_type(ggml_type type) {
@@ -3942,7 +3943,11 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         }
     }
 
-    ggml_build_forward_expand(gf, cur);
+    if (kv_rows && cparams.kv_paged && kq_mask && kq_mask->type == GGML_TYPE_I32) {
+        ggml_build_forward_order(gf, cur);
+    } else {
+        ggml_build_forward_expand(gf, cur);
+    }
 
     return cur;
 }
@@ -5661,12 +5666,19 @@ void llm_graph_input_attn_kv_paged::set_input(const llama_ubatch *) {
             if (causal[dom] && !plan.decode_masks[dom].empty()) {
                 GGML_ASSERT(plan.decode_masks[dom].size() == size_t(ggml_nelements(mask[dom])));
                 ggml_backend_tensor_set(mask[dom], plan.decode_masks[dom].data(), 0, ggml_nbytes(mask[dom]));
-            } else if (is_host_tensor(mask[dom])) {
-                plan.fill_mask(dom, dom ? mctx->kv->window : 0, causal[dom], static_cast<ggml_fp16_t *>(mask[dom]->data));
             } else {
-                std::vector<ggml_fp16_t> tmp(ggml_nelements(mask[dom]));
-                plan.fill_mask(dom, dom ? mctx->kv->window : 0, causal[dom], tmp.data());
-                ggml_backend_tensor_set(mask[dom], tmp.data(), 0, ggml_nbytes(mask[dom]));
+                const auto fill = [&](auto * data) {
+                    const auto window = dom ? mctx->kv->window : 0;
+                    if (is_host_tensor(mask[dom])) {
+                        plan.fill_mask(dom, window, causal[dom], data);
+                    } else {
+                        std::vector<std::remove_pointer_t<decltype(data)>> tmp(ggml_nelements(mask[dom]));
+                        plan.fill_mask(dom, window, causal[dom], tmp.data());
+                        ggml_backend_tensor_set(mask[dom], tmp.data(), 0, ggml_nbytes(mask[dom]));
+                    }
+                };
+                if (mask[dom]->type == GGML_TYPE_I32) { fill(static_cast<uint32_t *>(mask[dom]->data)); }
+                else { fill(static_cast<ggml_fp16_t *>(mask[dom]->data)); }
             }
             ggml_backend_tensor_set(writes[dom], plan.writes[dom].data(), 0, ggml_nbytes(writes[dom]));
             continue;
@@ -5700,7 +5712,8 @@ llm_graph_input_i * llm_graph_context::build_attn_inp_kv_paged() const {
                 ggml_set_name(inp->tables[d], "attn_block_table");
             }
             inp->rows[d] = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, width, slices);
-            inp->mask[d] = ggml_new_tensor_4d(ctx0, GGML_TYPE_F16, width, n_tokens/slices, 1, slices);
+            const bool packed = mc->kv->packed_mask && inp->tables[d] && slices == 1 && n_tokens >= 128 && n_tokens <= 65535*4;
+            inp->mask[d] = ggml_new_tensor_4d(ctx0, packed ? GGML_TYPE_I32 : GGML_TYPE_F16, packed ? width/32 : width, n_tokens/slices, 1, slices);
             inp->writes[d] = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, nw);
             ggml_set_input(inp->rows[d]);
             ggml_set_input(inp->mask[d]);
@@ -5759,7 +5772,11 @@ ggml_tensor * llm_graph_context::build_attn(
                 if (ggml_backend_get_device(backend) == layer.device) { layer.backend = backend; break; }
             }
         }
-        ggml_build_forward_expand(gf, q);
+        if (paged->mask[dom]->type == GGML_TYPE_I32) {
+            ggml_build_forward_order(gf, q);
+        } else {
+            ggml_build_forward_expand(gf, q);
+        }
         if (k) {
             ggml_build_forward_expand(gf, k);
             ggml_build_forward_expand(gf, v);

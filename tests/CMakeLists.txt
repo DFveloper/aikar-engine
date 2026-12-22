@@ -519,7 +519,7 @@ if (GGML_CUDA AND NOT GGML_BACKEND_DL)
         llama_build(bench-volta-q4.cpp LINK ggml ggml-cuda CUDA::cudart CUDA::cublas)
         add_test(NAME test-volta-q4-packed COMMAND bench-volta-q4)
         set_tests_properties(test-volta-q4-packed PROPERTIES LABELS cuda SKIP_RETURN_CODE 77
-            ENVIRONMENT "GGML_CUDA_VOLTA_Q4_EXACT=0;GGML_CUDA_VOLTA_Q4_PACKED=1;GGML_CUDA_VOLTA_Q4_FP16=0;GGML_CUDA_DISABLE_VOLTA_FP16=0")
+            ENVIRONMENT "GGML_CUDA_VOLTA_Q4_EXACT=0;GGML_CUDA_VOLTA_Q4_PACKED=1;GGML_CUDA_VOLTA_Q4_GET_ROWS=1;GGML_CUDA_VOLTA_Q4_FP16=0;GGML_CUDA_DISABLE_VOLTA_FP16=0")
         llama_build(test-volta-fp16.cpp LINK ggml ggml-cuda CUDA::cudart CUDA::cublas)
         llama_test(test-volta-fp16 LABEL cuda)
         set_tests_properties(test-volta-fp16 PROPERTIES SKIP_RETURN_CODE 77

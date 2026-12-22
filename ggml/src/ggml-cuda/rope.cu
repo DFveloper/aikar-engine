@@ -952,11 +952,11 @@ static void rms_norm_mul_rope_cuda(
 static __global__ void volta_inplace_neox_256(float * x, const float * weight, const int32_t * pos, float eps,
                                              float theta_scale, float freq_scale, float ext, float attn, rope_corr_dims corr) {
     const int i = threadIdx.x;
-    x += blockIdx.x*256;
+    x += (int64_t(blockIdx.y)*gridDim.x + blockIdx.x)*256;
     // Read both halves before the reduction barrier. Each thread owns one rotary pair.
     const float a = x[i], b = x[i+128];
     const float w0 = weight[i], w1 = weight[i+128];
-    const float theta = pos[0]*powf(theta_scale, float(i));
+    const float theta = pos[blockIdx.y]*powf(theta_scale, float(i));
     float cs, sn;
     rope_yarn<true>(theta, freq_scale, corr, 2*i, ext, attn, cs, sn);
     const float4 v = i < 64 ? reinterpret_cast<const float4 *>(x)[i] : float4{};
@@ -1049,10 +1049,11 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     if (!set_rows && dst_d == x->data && n_dims == 256 && x->ne[0] == 256 && mode == GGML_ROPE_TYPE_NEOX &&
-            !freq_factors && ggml_is_matrix(x) && ggml_is_contiguous(x) && ggml_is_contiguous(rope) &&
+            !freq_factors && x->ne[3] == 1 && x->ne[2] <= 65535 && ggml_is_contiguous(x) && ggml_is_contiguous(rope) &&
+            ggml_is_contiguous(rope->src[1]) && ggml_nelements(rope->src[1]) >= x->ne[2] &&
             ggml_is_contiguous(mul_src) && ggml_nelements(mul_src) == 256 && uintptr_t(x->data)%16 == 0 &&
             ggml_cuda_info().devices[ctx.device].cc == GGML_CUDA_CC_VOLTA) {
-        volta_inplace_neox_256<<<x->ne[1],128,0,stream>>>(static_cast<float *>(dst_d),
+        volta_inplace_neox_256<<<dim3(x->ne[1], x->ne[2]),128,0,stream>>>(static_cast<float *>(dst_d),
             static_cast<const float *>(mul_src->data), pos, eps, powf(freq_base, -2.f/256.f),
             freq_scale, ext_factor, attn_factor, corr_dims);
         return;

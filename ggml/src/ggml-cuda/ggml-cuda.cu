@@ -1905,6 +1905,32 @@ static ggml_backend_buffer_t ggml_backend_cuda_managed_buffer_type_alloc_buffer(
 #endif
 }
 
+static void ggml_backend_cuda_prefetch_kv(const ggml_tensor * cache, size_t offset, size_t size) {
+#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+    GGML_UNUSED(cache);
+    GGML_UNUSED(offset);
+    GGML_UNUSED(size);
+#else
+    if (cache->buffer->buft->iface.alloc_buffer != ggml_backend_cuda_managed_buffer_type_alloc_buffer) {
+        return;
+    }
+    static const int limit = ggml_cuda_env_int("GGML_CUDA_VOLTA_KV_PREFETCH_MIB", 0);
+    if (limit <= 0 || size > size_t(limit)*1024*1024) {
+        return;
+    }
+    const auto * ctx = static_cast<ggml_backend_cuda_buffer_context *>(cache->buffer->context);
+    ggml_cuda_set_device(ctx->device);
+    const int device = ggml_cuda_get_physical_device(ctx->device);
+    const auto * ptr = static_cast<const char *>(cache->data) + offset;
+#if CUDART_VERSION >= 13000
+    const cudaMemLocation location = {cudaMemLocationTypeDevice, device};
+    CUDA_CHECK(cudaMemPrefetchAsync(ptr, size, location, 0, cudaStreamPerThread));
+#else
+    CUDA_CHECK(cudaMemPrefetchAsync(ptr, size, device, cudaStreamPerThread));
+#endif
+#endif
+}
+
 static ggml_backend_buffer_type_t ggml_backend_cuda_managed_buffer_type(ggml_backend_dev_t dev) {
 #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
     GGML_UNUSED(dev);
@@ -3315,6 +3341,29 @@ static bool ggml_cuda_can_use_volta_q4_g16(const ggml_backend_cuda_context & ctx
 }
 
 #ifdef GGML_CUDA_VOLTA_FP16
+static bool packed_q4_get_rows_supported(const ggml_tensor * dst, int device) {
+    static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_VOLTA_Q4_GET_ROWS");
+    if (!enabled || dst->op != GGML_OP_GET_ROWS || !packed_q4_eligible(dst->src[0], device) ||
+            dst->ne[0] > 65535*256 ||
+            dst->src[1]->type != GGML_TYPE_I32 || !ggml_is_vector(dst->src[1]) || !ggml_is_contiguous(dst->src[1]) ||
+            dst->type != GGML_TYPE_F32 || !ggml_is_contiguous(dst) || dst->ne[1] > INT_MAX/dst->ne[0]) {
+        return false;
+    }
+    bool up;
+    return ggml_cuda_volta_q4_cached(dst->src[0]) && !ggml_cuda_volta_q4_pair(dst->src[0], up);
+}
+
+static __global__ void packed_q4_get_rows(const uint4 * weights, const int * ids, float * dst, int n, int k) {
+    const int col = blockIdx.y*blockDim.x + threadIdx.x;
+    const int id = ids[blockIdx.x];
+    if (col >= k || id < 0 || id >= n) { return; }
+    const int block = col/32*n + id;
+    const int shift = (col%8/2 + (col%2)*4)*4;
+    const unsigned bits = reinterpret_cast<const unsigned *>(weights)[block*4 + col%32/8];
+    const float d = __half2float(reinterpret_cast<const half *>(weights + n*(k/32))[block]);
+    dst[blockIdx.x*k + col] = (int((bits >> shift) & 15) - 8)*d;
+}
+
 static bool packed_q4_supported(const ggml_tensor * dst, int device) {
     const auto * w = dst->src[0];
     const auto * x = dst->src[1];
@@ -3968,6 +4017,15 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             ggml_cuda_op_repeat_back(ctx, dst);
             break;
         case GGML_OP_GET_ROWS:
+#ifdef GGML_CUDA_VOLTA_FP16
+            if (packed_q4_get_rows_supported(dst, ctx.device)) {
+                const auto * w = dst->src[0];
+                packed_q4_get_rows<<<dim3(dst->ne[1], (w->ne[0]+255)/256), 256, 0, ctx.stream()>>>(
+                    static_cast<const uint4 *>(w->data), static_cast<const int *>(dst->src[1]->data),
+                    static_cast<float *>(dst->data), w->ne[1], w->ne[0]);
+                break;
+            }
+#endif
             ggml_cuda_op_get_rows(ctx, dst);
             break;
         case GGML_OP_GET_ROWS_BACK:
@@ -5499,7 +5557,8 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 #ifdef GGML_CUDA_VOLTA_FP16
             const auto * x = rms_norm->src[0];
             const auto * w = mul->src[1];
-            if (rope->data == x->data && x->ne[0] == 256 && ggml_is_matrix(x) && ggml_is_contiguous(x) &&
+            if (rope->data == x->data && x->ne[0] == 256 && x->ne[3] == 1 && x->ne[2] <= 65535 && ggml_is_contiguous(x) &&
+                    ggml_is_contiguous(rope->src[1]) && ggml_nelements(rope->src[1]) >= x->ne[2] &&
                     ggml_is_contiguous(rope) && uintptr_t(x->data)%16 == 0 && mul->src[0] == rms_norm &&
                     ggml_is_vector(w) && w->ne[0] == 256 && ggml_is_contiguous(w) && uintptr_t(w->data)%16 == 0 &&
                     w->op == GGML_OP_NONE && !rope->src[2] && rope->src[1]->op == GGML_OP_NONE &&
@@ -5861,12 +5920,13 @@ static __global__ void volta_store_kv(const float * k, const float * v, const in
 static bool volta_try_qkv(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, int i) {
     static const bool vec = (ggml_cuda_env_int("GGML_CUDA_VOLTA_Q4_VEC_FP16", 0) & 1) != 0;
     auto ** n = graph->nodes + i;
-    if (!vec || i + 2 >= graph->n_nodes || n[0]->ne[0] != 4096 || !ggml_is_vector(n[0]) ||
+    const bool prefill = n[0]->ne[1] >= 1024;
+    if (!vec || i + 2 >= graph->n_nodes || n[0]->ne[0] != 4096 || (!prefill && !ggml_is_vector(n[0])) ||
             n[1]->op != GGML_OP_MUL_MAT || n[2]->op != GGML_OP_MUL_MAT) {
         return false;
     }
     const auto * x = n[0]->src[1];
-    if (x->ne[0] != 2816 || !ggml_is_vector(x) || uintptr_t(x->data) % 16) {
+    if (x->ne[0] != 2816 || (!prefill && !ggml_is_vector(x)) || uintptr_t(x->data) % 16) {
         return false;
     }
     for (int j = 0; j < 3; ++j) {
@@ -5884,10 +5944,23 @@ static bool volta_try_qkv(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, 
     }
     const int outputs[] = { i, i+1, i+2 };
     if (!ggml_cuda_check_fusion_memory_ranges(graph, i, 3, outputs, 3)) { return false; }
-    ggml_cuda_pool_alloc<half> tmp(ctx.pool(), 2816);
-    ggml_cuda_volta_q4_qkv(static_cast<const float *>(x->data), tmp.get(),
-        n[0]->src[0]->data, n[1]->src[0]->data, n[2]->src[0]->data,
-        static_cast<float *>(n[0]->data), static_cast<float *>(n[1]->data), static_cast<float *>(n[2]->data), ctx.stream());
+    const int tokens = x->ne[1];
+    const int rows = prefill ? GGML_PAD(tokens, 128) : tokens;
+    ggml_cuda_pool_alloc<half> tmp(ctx.pool(), rows*2816);
+    if (prefill) {
+        ggml_get_to_fp16_cuda(x->type)(x->data, tmp.get(), ggml_nelements(x), ctx.stream());
+        if (rows > tokens) {
+            CUDA_CHECK(cudaMemsetAsync(tmp.get() + tokens*2816, 0, (rows-tokens)*2816*sizeof(half), ctx.stream()));
+        }
+        for (int j = 0; j < 3; ++j) {
+            ggml_cuda_volta_packed_q4(tmp.get(), n[j]->src[0]->data, static_cast<float *>(n[j]->data),
+                    tokens, n[j]->ne[0], 2816, nullptr, ctx.stream());
+        }
+    } else {
+        ggml_cuda_volta_q4_qkv(static_cast<const float *>(x->data), tmp.get(),
+            n[0]->src[0]->data, n[1]->src[0]->data, n[2]->src[0]->data,
+            static_cast<float *>(n[0]->data), static_cast<float *>(n[1]->data), static_cast<float *>(n[2]->data), ctx.stream());
+    }
     CUDA_CHECK(cudaGetLastError());
     return true;
 }
@@ -8027,7 +8100,7 @@ static void prepare_fp4_graph(ggml_backend_cuda_context * ctx, const ggml_cgraph
                 continue;
             }
             if (src && packed_q4_enabled() && (src->view_src ? src->view_src : src)->type == GGML_TYPE_Q4_0) {
-                if (src != node->src[0] || !packed_q4_supported(node, ctx->device)) {
+                if (src != node->src[0] || (!packed_q4_supported(node, ctx->device) && !packed_q4_get_rows_supported(node, ctx->device))) {
                     restore_fp4(src, ctx->stream());
                 }
                 continue;
@@ -9579,6 +9652,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_managed_buffer_type") == 0) {
         return (void *)ggml_backend_cuda_managed_buffer_type;
+    }
+    if (strcmp(name, "ggml_backend_cuda_prefetch_kv") == 0) {
+        return (void *)ggml_backend_cuda_prefetch_kv;
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;

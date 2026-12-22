@@ -522,10 +522,6 @@ task_params eval_llama_cmpl_schema(
         f->eval(ctx, data);
     }
 
-    if (params_base.cache_prompt) {
-        params.cache_prompt = true;
-    }
-
     // Keep the multi-output startup probe and constrained requests on the default sampler.
     static const bool backend_greedy = [] {
         const char * value = std::getenv("LLAMA_SERVER_BACKEND_GREEDY");

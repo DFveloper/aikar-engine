@@ -41,7 +41,8 @@ public:
         struct span { llama_seq_id seq; llama_pos begin, end; size_t column; };
         std::array<std::vector<std::vector<span>>, 2> spans;
         std::array<std::vector<ggml_fp16_t>, 2> decode_masks;
-        void fill_mask(int dom, llama_pos window, bool causal, ggml_fp16_t * data) const;
+        template<typename T>
+        void fill_mask(int dom, llama_pos window, bool causal, T * data) const;
         std::vector<int32_t> write_tokens;
         uint32_t slices = 1;
         std::vector<page_copy> copies;
@@ -88,6 +89,7 @@ public:
     uint32_t swa_ring_size;
     ggml_tensor * table_input(ggml_context * ctx, bool swa) const;
     bool flash = false;
+    bool packed_mask = false;
     std::vector<uint32_t> layer_index;
     std::vector<layer> layers;
     state current;

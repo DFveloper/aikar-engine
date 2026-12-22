@@ -23,6 +23,8 @@ static void check(ggml_backend_t backend, cublasHandle_t handle, int rows, int n
     auto graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, y);
     auto unpack = !expanded && n == 37 ? ggml_cast(ctx, w, GGML_TYPE_F32) : nullptr;
+    auto ids = unpack && std::getenv("GGML_CUDA_VOLTA_Q4_GET_ROWS") && std::atoi(std::getenv("GGML_CUDA_VOLTA_Q4_GET_ROWS")) ? ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4) : nullptr;
+    auto gathered = ids ? ggml_get_rows(ctx, w, ids) : nullptr;
     auto buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     GGML_ASSERT(buffer);
     auto weight_buffer = ggml_backend_alloc_ctx_tensors(weights, backend);
@@ -49,6 +51,22 @@ static void check(ggml_backend_t backend, cublasHandle_t handle, int rows, int n
     }
     if (n == 4096 && k == 4096 && !expanded) {
         GGML_ASSERT(ggml_backend_buffer_get_alloc_size(weight_buffer, w) == packed.size());
+    }
+    if (gathered) {
+        const int32_t tokens[] = { n - 1, 0, 7, 7 };
+        ggml_backend_tensor_set(ids, tokens, 0, sizeof(tokens));
+        auto lookup = ggml_new_graph(ctx);
+        ggml_build_forward_expand(lookup, gathered);
+        std::vector<uint8_t> before(packed.size()), after(packed.size());
+        GGML_ASSERT(cudaMemcpy(before.data(), w->data, before.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+        GGML_ASSERT(ggml_backend_graph_compute(backend, lookup) == GGML_STATUS_SUCCESS);
+        std::vector<float> result(ggml_nelements(gathered));
+        ggml_backend_tensor_get(gathered, result.data(), 0, ggml_nbytes(gathered));
+        for (int i = 0; i < ids->ne[0]; ++i) {
+            GGML_ASSERT(!std::memcmp(result.data() + i*k, values.data() + tokens[i]*k, k*sizeof(float)));
+        }
+        GGML_ASSERT(cudaMemcpy(after.data(), w->data, after.size(), cudaMemcpyDeviceToHost) == cudaSuccess);
+        GGML_ASSERT(before == after);
     }
     values.resize(rows * k);
     data.resize(rows * k);

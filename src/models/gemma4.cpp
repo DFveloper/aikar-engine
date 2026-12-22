@@ -1,4 +1,5 @@
 #include "models.h"
+#include <algorithm>
 #include <cstdlib>
 #include <sstream>
 #include "llama-impl.h"
@@ -405,6 +406,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     if (full_sequence) { inp_attn = build_attn_inp_no_cache(); }
     else if (cparams.kv_paged) { inp_attn = build_attn_inp_kv_paged(); }
     else { inp_attn = build_attn_inp_kv_iswa(); }
+    const auto * paged = cparams.kv_paged && !full_sequence ? static_cast<llm_graph_input_attn_kv_paged *>(inp_attn) : nullptr;
+    const bool packed_mask = paged && paged->mask[0] && paged->mask[0]->type == GGML_TYPE_I32;
 
     std::vector<ggml_tensor *> sequence_k(n_layer, nullptr), sequence_v(n_layer, nullptr);
 
@@ -601,8 +604,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
                 Vcur = model.layers[il].wv
                        ? build_lora_mm(model.layers[il].wv, cur)
                        : Kcur; // if v_proj is not present, use Kcur as Vcur
-                // Keep independent decode projections adjacent for the packed Q4 kernel.
-                if (!training && n_tokens == 1 && q_proj->op == GGML_OP_MUL_MAT && q_proj->src[0]->type == GGML_TYPE_Q4_0 &&
+                // Keep projections adjacent to share the input conversion on packed Q4.
+                if (!training && (n_tokens == 1 || (packed_mask && n_tokens >= 1024)) && q_proj->op == GGML_OP_MUL_MAT && q_proj->src[0]->type == GGML_TYPE_Q4_0 &&
                         q_proj->ne[0] == 4096 && Kcur->ne[0] == 2048 && Vcur != Kcur &&
                         Kcur->op == GGML_OP_MUL_MAT && Vcur->op == GGML_OP_MUL_MAT) {
                     ggml_build_forward_expand(gf, q_proj);
@@ -667,6 +670,15 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
         // keep all rows when extracting unmasked nextn embeddings (MTP target needs the hidden state for every token)
         if (!prune_shared && last_layer && crop_before_nextn(inp_out_ids)) {
+            // Prompt chunks without output rows only need the final layer's cache writes.
+            if (n_outputs == 0 && hparams.recurrent_loop && packed_mask &&
+                    cparams.flash_attn && cparams.causal_attn && !training &&
+                    !cparams.embeddings && !cparams.embeddings_nextn && !cparams.pipeline_parallel &&
+                    !cparams.cb_eval && params.samplers.empty() &&
+                    std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool enabled) { return enabled; })) {
+                ggml_build_forward_order(gf, cur);
+                cur = inpL;
+            }
             cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
         }
