@@ -1,6 +1,12 @@
 #pragma once
 
-#include "common.cuh"
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
+#include "common-float.cuh"
 
 // Algorithm constants follow TheTom/llama-cpp-turboquant commit df7f5472949ce37cdc6a2155ef6b8836a8c10bac (MIT).
 

@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "ggml-impl.h"
 #include "opt-step-adamw.cuh"
 

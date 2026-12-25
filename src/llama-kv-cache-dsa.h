@@ -28,7 +28,9 @@ public:
                llama_swa_type   swa_type,
         const layer_filter_cb & filter_mla,
         const layer_filter_cb & filter_lid,
-        const  layer_reuse_cb & reuse);
+        const  layer_reuse_cb & reuse,
+                 const char *   mmap_dir = nullptr,
+        const layer_filter_cb & filter_mmap = nullptr);
 
     ~llama_kv_cache_dsa() = default;
 
@@ -60,6 +62,8 @@ public:
 
     std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const override;
     void set_kv_hadamard_policy(bool k, bool v, bool k_swa, bool v_swa, bool explicit_policy) override;
+
+    uint32_t n_layers_in_file() const override;
 
     // state write/load
 

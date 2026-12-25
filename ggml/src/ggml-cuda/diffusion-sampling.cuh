@@ -1,6 +1,12 @@
 #pragma once
 
-#include "common.cuh"
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
+#include "common-float.cuh"
 
 // Stage-1 dense device sampler for DiffusionGemma. Reads per-position canvas logits straight from a
 // device tensor [n_vocab, n_tokens] (row-major per position) and returns the small per-position arrays,

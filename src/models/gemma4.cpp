@@ -240,6 +240,16 @@ void llama_model_gemma4::load_arch_tensors(llama_model_loader & ml) {
     }
 }
 
+llama_model::memory_layers llama_model_gemma4::get_memory_layers(const llama_memory_params &, const llama_cparams &) const {
+    memory_layers res;
+
+    res.reuse = [this](int32_t il) -> int32_t {
+        return hparams.has_kv(il) ? -1 : (int32_t) hparams.kv_source(il);
+    };
+
+    return res;
+}
+
 std::unique_ptr<llm_graph_context> llama_model_gemma4::build_arch_graph(const llm_graph_params & params) const {
     return std::make_unique<graph>(params);
 }
@@ -400,17 +410,6 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     std::vector<ggml_tensor *> sequence_k(n_layer, nullptr), sequence_v(n_layer, nullptr);
 
     std::unique_ptr<llm_graph_input_attn_kv_iswa> inp_attn_prune;
-
-    if (model.per_layer_tok_embd) {
-        // fold per_layer_input_scale (1/sqrt(2)) from project_per_layer_inputs() into tok_embd_scale
-        const float tok_embd_scale = sqrtf((float) n_embd_per_layer) / sqrtf(2.0f);
-
-        inp_per_layer = ggml_scale     (ctx0, inp_per_layer, tok_embd_scale);
-        inp_per_layer = ggml_reshape_3d(ctx0, inp_per_layer, n_embd_per_layer, n_layer, inp_per_layer->ne[1]);
-
-        // inp_per_layer shape: [n_embd_per_layer, n_tokens, n_layer]
-        inp_per_layer = project_per_layer_inputs(inpL, inp_per_layer);
-    }
 
     const int passes = hparams.recurrent_passes;
     const int core_start = hparams.recurrent_core_start;
@@ -645,6 +644,17 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         if (adapt) {
             const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
             cur = ops.project(layer_name + "_o_proj", build_lora_mm(model.layers[il].wo, cur), cur, modulation);
+        }
+
+        if (il == 0 && inp_per_layer) {
+            // fold per_layer_input_scale (1/sqrt(2)) from project_per_layer_inputs() into tok_embd_scale
+            const float tok_embd_scale = sqrtf((float) n_embd_per_layer) / sqrtf(2.0f);
+
+            inp_per_layer = ggml_scale     (ctx0, inp_per_layer, tok_embd_scale);
+            inp_per_layer = ggml_reshape_3d(ctx0, inp_per_layer, n_embd_per_layer, n_layer, inp_per_layer->ne[1]);
+
+            // inp_per_layer shape: [n_embd_per_layer, n_tokens, n_layer]
+            inp_per_layer = project_per_layer_inputs(inpL, inp_per_layer);
         }
 
         // keep all rows when extracting unmasked nextn embeddings (MTP target needs the hidden state for every token)

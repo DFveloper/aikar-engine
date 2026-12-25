@@ -187,7 +187,7 @@ static void run_expert_activation(ggml_backend_cuda_context & ctx, ggml_tensor *
     CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, size_t(tiles)*sizeof(ggml_cuda_mm_id_tile_spec), stream));
     ggml_cuda_launch_mm_ids_helper(static_cast<const int32_t *>(ids->data), source_rows.get(), output_rows.get(),
         tile_spec.get(), experts, tokens, used, a->ne[1], tile_m, ids->nb[1]/sizeof(int32_t), a->ne[1], false,
-        static_cast<float *>(dst->data), dst->ne[0], dst->nb[1]/sizeof(float), dst->nb[2]/sizeof(float), stream);
+        static_cast<float *>(dst->data), dst->ne[0], dst->nb[1]/sizeof(float), dst->nb[2]/sizeof(float), GGML_TYPE_F32, stream);
     const size_t bytes = ACT == 2 ? size_t(rows)*k*sizeof(half) : size_t(rows)*(k/32)*sizeof(block_q8_1);
     ggml_cuda_pool_alloc<uint8_t> staging(ctx.pool(), bytes);
     gather_expert_activation<ACT><<<(rows*(k/32) + 3)/4, 128, 0, stream>>>(
@@ -465,7 +465,7 @@ void ggml_cuda_mul_mat_volta_q4_g16(ggml_backend_cuda_context & ctx, ggml_tensor
             CUDA_CHECK(cudaMemsetAsync(tile_spec.get(), 0, size_t(tiles)*sizeof(ggml_cuda_mm_id_tile_spec), stream));
             ggml_cuda_launch_mm_ids_helper(static_cast<const int32_t *>(ids->data), source_rows.get(), output_rows.get(),
                 tile_spec.get(), experts, tokens, used, a->ne[1], tile_m, ids->nb[1]/sizeof(int32_t), a->ne[1], false,
-                static_cast<float *>(out->data), n, out->nb[1]/sizeof(float), out->nb[2]/sizeof(float), stream);
+                static_cast<float *>(out->data), n, out->nb[1]/sizeof(float), out->nb[2]/sizeof(float), GGML_TYPE_F32, stream);
             const dim3 grid((n + 63)/64, tiles);
             if (tile_m == 64) {
                 mul_mat_q4_g16_mma_id<64><<<grid, 128, (32/8)*(64 + 64)*sizeof(uint4), stream>>>(

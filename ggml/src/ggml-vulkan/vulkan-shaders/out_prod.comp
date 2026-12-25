@@ -4,39 +4,14 @@
 #extension GL_EXT_control_flow_attributes : require
 
 #include "types.glsl"
+#include "generic_binary_head.glsl"
 
-layout (push_constant) uniform parameter
-{
-    uint ne;
-    uint ne00; uint ne01; uint ne02; uint ne03; uint nb00; uint nb01; uint nb02; uint nb03;
-    uint ne10; uint ne11; uint ne12; uint ne13; uint nb10; uint nb11; uint nb12; uint nb13;
-    uint ne20; uint ne21; uint ne22; uint ne23; uint nb20; uint nb21; uint nb22; uint nb23;
-    uint misalign_offsets;
-    float param1; float param2; int param3;
-} p;
-
-layout (binding = 0) readonly buffer A {A_TYPE data_a[];};
-#if defined(A_TYPE_PACKED16)
-layout (binding = 0) readonly buffer A_PACKED16 {A_TYPE_PACKED16 data_a_packed16[];};
-#endif
-#if defined(A_TYPE_PACKED32)
-layout (binding = 0) readonly buffer A_PACKED32 {A_TYPE_PACKED32 data_a_packed32[];};
-#endif
-#if defined(A_TYPE_PACKED64)
-layout (binding = 0) readonly buffer A_PACKED64 {A_TYPE_PACKED64 data_a_packed64[];};
-#endif
-layout (binding = 1) readonly buffer B {float data_b[];};
-layout (binding = 2) writeonly buffer D {float data_d[];};
+// main() sets d_element to the element's offset in data_d
+uint d_element;
+#define STORE_DEFAULT(idx, value) data_d[d_element] = D_TYPE(value)
+#include "store_hook.glsl"
 
 #include "dequant_funcs.glsl"
-
-uint get_idx() {
-    return gl_GlobalInvocationID.z * 262144 + gl_GlobalInvocationID.y * 512 + gl_GlobalInvocationID.x;
-}
-
-uint get_aoffset() { return p.misalign_offsets >> 16; }
-uint get_boffset() { return (p.misalign_offsets >> 8) & 0xFF; }
-uint get_doffset() { return p.misalign_offsets & 0xFF; }
 
 layout(local_size_x = 512, local_size_y = 1, local_size_z = 1) in;
 
@@ -90,6 +65,6 @@ void main() {
         sum += av * data_b[boff];
     }
 
-    uint doff = get_doffset() + i3*p.nb23 + i2*p.nb22 + i1*p.nb21 + i0*p.nb20;
-    data_d[doff] = sum;
+    d_element = get_doffset() + i3*p.nb23 + i2*p.nb22 + i1*p.nb21 + i0*p.nb20;
+    store_result(idx, sum);
 }

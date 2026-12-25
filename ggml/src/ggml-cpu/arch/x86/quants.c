@@ -533,6 +533,26 @@ static inline __m128i get_scale_shuffle(int i) {
 }
 #endif
 
+#if defined(__AVX2__)
+static inline __m256i q1_0_add_q8_0_avx2(const __m256i qy, const __m256i sign_mask, const __m256i ones_8) {
+    const __m256i pos_mask = _mm256_andnot_si256(sign_mask, ones_8);
+    const __m256i neg_mask = _mm256_and_si256(sign_mask, ones_8);
+    const __m256i pos_sum = _mm256_maddubs_epi16(pos_mask, qy);
+    const __m256i neg_sum = _mm256_maddubs_epi16(neg_mask, qy);
+    return _mm256_sub_epi16(pos_sum, neg_sum);
+}
+#endif
+
+#if defined(__AVX__) || defined(__SSSE3__)
+static inline __m128i q1_0_add_q8_0_sse(const __m128i qy, const __m128i sign_mask, const __m128i ones_8) {
+    const __m128i pos_mask = _mm_andnot_si128(sign_mask, ones_8);
+    const __m128i neg_mask = _mm_and_si128(sign_mask, ones_8);
+    const __m128i pos_sum = _mm_maddubs_epi16(pos_mask, qy);
+    const __m128i neg_sum = _mm_maddubs_epi16(neg_mask, qy);
+    return _mm_sub_epi16(pos_sum, neg_sum);
+}
+#endif
+
 void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     const int qk = QK1_0;
     const int nb = n / qk;
@@ -569,16 +589,14 @@ void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
             const __m256i qy = _mm256_loadu_si256((const __m256i *) y_ptr[0].qs);
             const __m256i sm = _mm256_cmpeq_epi8(
                     _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) qs32[0]), byte_shuf), bit_masks), zero);
-            const __m256i sy = _mm256_sub_epi8(_mm256_xor_si256(qy, sm), sm);
-            const __m256i s32 = _mm256_madd_epi16(_mm256_maddubs_epi16(ones_8, sy), ones_16);
+            const __m256i s32 = _mm256_madd_epi16(q1_0_add_q8_0_avx2(qy, sm, ones_8), ones_16);
             acc_block = _mm256_mul_ps(_mm256_set1_ps(GGML_CPU_FP16_TO_FP32(y_ptr[0].d)), _mm256_cvtepi32_ps(s32));
         }
         for (int K = 1; K < 4; ++K) {
             const __m256i qy = _mm256_loadu_si256((const __m256i *) y_ptr[K].qs);
             const __m256i sm = _mm256_cmpeq_epi8(
                     _mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) qs32[K]), byte_shuf), bit_masks), zero);
-            const __m256i sy = _mm256_sub_epi8(_mm256_xor_si256(qy, sm), sm);
-            const __m256i s32 = _mm256_madd_epi16(_mm256_maddubs_epi16(ones_8, sy), ones_16);
+            const __m256i s32 = _mm256_madd_epi16(q1_0_add_q8_0_avx2(qy, sm, ones_8), ones_16);
             acc_block = _mm256_fmadd_ps(_mm256_set1_ps(GGML_CPU_FP16_TO_FP32(y_ptr[K].d)), _mm256_cvtepi32_ps(s32), acc_block);
         }
         acc = _mm256_fmadd_ps(_mm256_set1_ps(d0), acc_block, acc);
@@ -603,10 +621,8 @@ void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
             const __m128i qy_1 = _mm_loadu_si128((const __m128i *) &y_ptr[0].qs[16]);
             const __m128i sign_mask_0 = _mm_cmpeq_epi8(bit_mask_0, zero);
             const __m128i sign_mask_1 = _mm_cmpeq_epi8(bit_mask_1, zero);
-            const __m128i sy_0 = _mm_sub_epi8(_mm_xor_si128(qy_0, sign_mask_0), sign_mask_0);
-            const __m128i sy_1 = _mm_sub_epi8(_mm_xor_si128(qy_1, sign_mask_1), sign_mask_1);
-            const __m128i sum16_0 = _mm_maddubs_epi16(ones_8, sy_0);
-            const __m128i sum16_1 = _mm_maddubs_epi16(ones_8, sy_1);
+            const __m128i sum16_0 = q1_0_add_q8_0_sse(qy_0, sign_mask_0, ones_8);
+            const __m128i sum16_1 = q1_0_add_q8_0_sse(qy_1, sign_mask_1, ones_8);
             const __m128i sum32_0 = _mm_madd_epi16(sum16_0, ones_16);
             const __m128i sum32_1 = _mm_madd_epi16(sum16_1, ones_16);
             const __m256 q = _mm256_cvtepi32_ps(MM256_SET_M128I(sum32_1, sum32_0));
@@ -620,10 +636,8 @@ void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
             const __m128i qy_1 = _mm_loadu_si128((const __m128i *) &y_ptr[(K)].qs[16]);
             const __m128i sign_mask_0 = _mm_cmpeq_epi8(bit_mask_0, zero);
             const __m128i sign_mask_1 = _mm_cmpeq_epi8(bit_mask_1, zero);
-            const __m128i sy_0 = _mm_sub_epi8(_mm_xor_si128(qy_0, sign_mask_0), sign_mask_0);
-            const __m128i sy_1 = _mm_sub_epi8(_mm_xor_si128(qy_1, sign_mask_1), sign_mask_1);
-            const __m128i sum16_0 = _mm_maddubs_epi16(ones_8, sy_0);
-            const __m128i sum16_1 = _mm_maddubs_epi16(ones_8, sy_1);
+            const __m128i sum16_0 = q1_0_add_q8_0_sse(qy_0, sign_mask_0, ones_8);
+            const __m128i sum16_1 = q1_0_add_q8_0_sse(qy_1, sign_mask_1, ones_8);
             const __m128i sum32_0 = _mm_madd_epi16(sum16_0, ones_16);
             const __m128i sum32_1 = _mm_madd_epi16(sum16_1, ones_16);
             const __m256 q = _mm256_cvtepi32_ps(MM256_SET_M128I(sum32_1, sum32_0));
@@ -656,10 +670,8 @@ void ggml_vec_dot_q1_0_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const voi
             const __m128i qy_1 = _mm_loadu_si128((const __m128i *) &y_ptr[(Y_IDX)].qs[16]); \
             const __m128i sign_mask_0 = _mm_cmpeq_epi8(bit_mask_0, zero); \
             const __m128i sign_mask_1 = _mm_cmpeq_epi8(bit_mask_1, zero); \
-            const __m128i sy_0 = _mm_sub_epi8(_mm_xor_si128(qy_0, sign_mask_0), sign_mask_0); \
-            const __m128i sy_1 = _mm_sub_epi8(_mm_xor_si128(qy_1, sign_mask_1), sign_mask_1); \
-            const __m128i sum_0 = _mm_madd_epi16(_mm_maddubs_epi16(ones_8, sy_0), ones_16); \
-            const __m128i sum_1 = _mm_madd_epi16(_mm_maddubs_epi16(ones_8, sy_1), ones_16); \
+            const __m128i sum_0 = _mm_madd_epi16(q1_0_add_q8_0_sse(qy_0, sign_mask_0, ones_8), ones_16); \
+            const __m128i sum_1 = _mm_madd_epi16(q1_0_add_q8_0_sse(qy_1, sign_mask_1, ones_8), ones_16); \
             const __m128 q = _mm_cvtepi32_ps(_mm_add_epi32(sum_0, sum_1)); \
             (ACC) = _mm_add_ps((ACC), _mm_mul_ps(_mm_mul_ps(d0, _mm_set1_ps(GGML_CPU_FP16_TO_FP32(y_ptr[(Y_IDX)].d))), q)); \
         }

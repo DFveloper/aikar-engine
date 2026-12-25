@@ -1,6 +1,12 @@
 #pragma once
 
-#include "common.cuh"
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
+#include "common-float.cuh"
 
 bool ggml_cuda_volta_q4_g16_supported(const ggml_tensor * dst, int cc);
 

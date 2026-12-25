@@ -1841,7 +1841,7 @@ void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggm
     const int sis1 = int(a->nb[2] / a->nb[1]);
     ggml_cuda_launch_mm_ids_helper(static_cast<const int32_t *>(ids->data), ids_src1.get(), ids_dst.get(), tile_spec.get(),
         experts, tokens, used, int(a->ne[1]), tile_m, si1, sis1, /*write_inverse =*/ false,
-        static_cast<float *>(dst->data), n, dst->nb[1]/sizeof(float), dst->nb[2]/sizeof(float), stream);
+        static_cast<float *>(dst->data), n, dst->nb[1]/sizeof(float), dst->nb[2]/sizeof(float), GGML_TYPE_F32, stream);
     CUDA_CHECK(cudaGetLastError());
 
     const size_t packed_bytes = size_t(rows)*(k/16)*9;

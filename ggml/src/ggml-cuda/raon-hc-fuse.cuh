@@ -1,5 +1,11 @@
 #pragma once
-#include "common.cuh"
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
+#include "common-float.cuh"
 
 // Raon mHC and RDA graph fusions.
 // Each function returns true when the pattern matched and the fused kernel was launched.

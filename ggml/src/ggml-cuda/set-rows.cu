@@ -1,3 +1,6 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-fastdiv.cuh"
 #include "set-rows.cuh"
 #include "nvfp4.cuh"
 #include "cpy-utils.cuh"
@@ -154,7 +157,7 @@ static __global__ void k_set_rows_q8_kv(
         dst_block->d = __float2half(scale);
     }
     const float inv_scale = scale ? 1.0f/scale : 0.0f;
-    dst_block->qs[threadIdx.x] = (int8_t) max(-127, min(127, __float2int_rn(value*inv_scale)));
+    dst_block->qs[threadIdx.x] = (int8_t) max(-127, min(127, (int) roundf(value*inv_scale)));
 }
 
 template <typename src_t, typename idx_t>
@@ -225,7 +228,7 @@ static __global__ void k_rms_norm_set_rows(
                 dst_block->d = __float2half(scale);
             }
             const float inv_scale = scale ? 1.0f/scale : 0.0f;
-            dst_block->qs[lane] = (int8_t) max(-127, min(127, __float2int_rn(value*inv_scale)));
+            dst_block->qs[lane] = (int8_t) max(-127, min(127, (int) roundf(value*inv_scale)));
             __syncthreads();
         }
     } else {
