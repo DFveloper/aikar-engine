@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-28",
+  "engine_revision": "1e5373946a10dd61327b3b78b6c29c2713d5828d",
+  "index_revision": "7c9aac5c (6 days older; current source read directly)",
+  "official_revision": "fc751bd765354a0b58c81af2ec67a7637b8071bd",
+  "paper": "https://arxiv.org/html/2612.40502v1",
+  "original_changes": [
+    " M convert_gguf_to_hf.py",
+    "?? benches/q4-f-s/",
+    "?? scripts/convert_ct_with_gguf_embedding.py"
+  ],
+  "observed_tests": {
+    "no_alloc_load_model_1": 0,
+    "no_alloc_load_model_2": 1,
+    "no_alloc_load_model_3": 0,
+    "test_paged_attn_zero": "PASS; CPU backend; existing binary; not KVBits"
+  },
+  "limitations": [
+    "No inference, codec training, or KVBits benchmark performed",
+    "No model payload full checksum; descriptors do not prove equal weights",
+    "Existing binaries not rebuilt; source registration independently checked"
+  ],
+  "official_license": "LicenseRef-MITNC-1.0"
+}
