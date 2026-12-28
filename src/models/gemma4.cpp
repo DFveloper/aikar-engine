@@ -3,19 +3,27 @@
 #include <sstream>
 #include "llama-impl.h"
 #include "llama-adapter.h"
+#include "llama-decision.h"
 
 void llama_model_gemma4::load_arch_hparams(llama_model_loader & ml) {
     if (split_mode() == LLAMA_SPLIT_MODE_EXPERT && hparams.n_expert == 0) {
         throw std::runtime_error("expert split mode requires a routed-expert model");
     }
     hparams.recurrent_core_end = hparams.n_layer_all;
-    hparams.recurrent_loop = ml.arch_name == "looped_gemma4";
-    if (hparams.recurrent_loop) {
+    const bool lumen = ml.arch_name == "lumen4moe";
+    if (lumen && !hparams.n_expert) {
+        throw std::runtime_error("Lumen 4 MoE requires a Gemma 4 MoE base");
+    }
+    hparams.recurrent_loop = ml.arch_name == "looped_gemma4" ||
+        (lumen && gguf_find_key(ml.metadata, "gemma4.recurrent.adapter.version") >= 0);
+    if (lumen || hparams.recurrent_loop) {
         std::string base_arch;
-        ml.get_key("looped_gemma4.base_architecture", base_arch);
+        ml.get_key(ml.arch_name + ".base_architecture", base_arch);
         if (base_arch != "gemma4") {
-            throw std::runtime_error("unsupported looped_gemma4 base architecture");
+            throw std::runtime_error("unsupported Gemma 4 base architecture");
         }
+    }
+    if (hparams.recurrent_loop) {
         ml.get_key("gemma4.recurrent.core_start", hparams.recurrent_core_start);
         ml.get_key("gemma4.recurrent.core_end", hparams.recurrent_core_end);
         ml.get_key("gemma4.recurrent.default_passes", hparams.recurrent_passes);
@@ -233,11 +241,12 @@ void llama_model_gemma4::load_arch_tensors(llama_model_loader & ml) {
             layer.per_layer_post_norm  = create_tensor(tn(LLM_TENSOR_PER_LAYER_POST_NORM, "weight", i), {n_embd}, 0);
         }
     }
-    if (ml.arch_name == "looped_gemma4") {
+    if (hparams.recurrent_loop && recurrent_adapter_path.empty()) {
         llama_load_embedded_recurrent_adapter(*this, ml);
     } else if (!recurrent_adapter_path.empty()) {
         llama_load_external_recurrent_adapter(*this, ml.no_alloc);
     }
+    llama_load_decision_head(*this, ml);
 }
 
 llama_model::memory_layers llama_model_gemma4::get_memory_layers(const llama_memory_params &, const llama_cparams &) const {
@@ -404,6 +413,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     // TODO: is causal == true correct? might need some changes
     llm_graph_input_i * inp_attn;
     if (full_sequence) { inp_attn = build_attn_inp_no_cache(); }
+    else if (!cparams.kvbits_codec.empty()) { inp_attn = build_attn_inp_kv_latent(); }
     else if (cparams.kv_paged) { inp_attn = build_attn_inp_kv_paged(); }
     else { inp_attn = build_attn_inp_kv_iswa(); }
 
@@ -411,12 +421,12 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
     std::unique_ptr<llm_graph_input_attn_kv_iswa> inp_attn_prune;
 
-    const int passes = hparams.recurrent_passes;
+    const int passes = cparams.loop_passes ? cparams.loop_passes : hparams.recurrent_passes;
     const int core_start = hparams.recurrent_core_start;
     const int core_end = hparams.recurrent_core_end;
     const int core_width = core_end - core_start;
     const int extra_layers = (passes - 1) * core_width;
-    const int logical_layers = n_layer + extra_layers;
+    const int logical_layers = (int) hparams.recurrent_logical_layer_count(passes);
     if (passes > 1 && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 || core_end > n_layer)) {
         throw std::runtime_error("Gemma 4 recurrence requires an inference graph with the complete recurrent core");
     }
@@ -433,7 +443,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     if (hparams.recurrent_loop && !adapter) {
         throw std::runtime_error("Gemma 4 Loop requires a trained recurrent adapter");
     }
-    if (adapter && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 || cparams.kv_paged || core_end > n_layer)) {
+    if (adapter && ((training && !full_sequence) || cparams.ream_calibration_layer >= 0 ||
+            (cparams.kv_paged && cparams.kvbits_codec.empty()) || core_end > n_layer)) {
         throw std::runtime_error("Gemma 4 Loop requires standard KV replay and a complete inference graph");
     }
     ggml_tensor * anchor = nullptr;
@@ -445,7 +456,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         cparams.embeddings_nextn && !cparams.embeddings_nextn_masked;
 
     // KV-shared layers do not write to the KV cache, so prune non-output token rows before the first KV-shared layer
-    bool prune_shared = !adapter && passes == 1 && !training && !full_sequence && !cparams.kv_paged && !hparams.kv_global_only &&
+    bool prune_shared = !adapter && passes == 1 && !training && !full_sequence && !cparams.kv_paged && cparams.kvbits_codec.empty() && !hparams.kv_global_only &&
                         cparams.ream_calibration_layer < 0 && !needs_unmasked_nextn &&
                         hparams.n_layer_kv_from_start > 0 && hparams.n_layer_kv_from_start < n_layer &&
                         !cparams.embeddings;
@@ -460,12 +471,11 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     ggml_tensor * inp_out_ids = prune_shared || cparams.ream_calibration_layer >= 0 ? nullptr : build_inp_out_ids();
 
     for (int logical = 0; logical < logical_layers; ++logical) {
-        const bool replay = logical >= core_end && logical < core_end + extra_layers;
-        const int il = replay ? core_start + (logical - core_end) % core_width
-            : logical >= core_end + extra_layers ? logical - extra_layers : logical;
+        const bool replay = hparams.recurrent_logical_is_replay(logical, passes);
+        const int il = hparams.recurrent_logical_to_physical(logical, passes);
         const bool last_layer = logical == logical_layers - 1;
         const bool core = il >= core_start && il < core_end;
-        const int iteration = std::min(std::max(logical - core_start, 0) / core_width, passes - 1);
+        const int iteration = hparams.recurrent_logical_iteration(logical, passes);
         const bool adapt = adapter && il >= core_start && (core || adapter->recurrent_coda);
         if (adapt && logical < core_end + extra_layers && il == core_start) {
             const gemma4_recurrent_ops ops{ctx0, *adapter, n_embd, adapter->recurrent_streams, passes};
@@ -845,6 +855,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
+
+    if (model.decision_head && cparams.embeddings && cparams.pooling_type == LLAMA_POOLING_TYPE_NONE && !training) {
+        return;
+    }
 
     // lm_head
     const char * fused_head = std::getenv("GGML_DISTILL_FUSED_HEAD");

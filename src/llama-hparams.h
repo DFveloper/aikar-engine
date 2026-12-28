@@ -601,6 +601,16 @@ struct llama_hparams {
     // number of effective layers (excludes nextn layers)
     uint32_t n_layer() const;
 
+    // Loop logical layer mapping. A zero passes argument selects the model default.
+    // Logical layers list every attention execution in order; physical layers identify the
+    // unique weights and KV writers. Replay logical layers read first-pass KV without writing.
+    uint32_t recurrent_effective_passes(uint32_t passes = 0) const;
+    uint32_t recurrent_logical_layer_count(uint32_t passes = 0) const;
+    int32_t  recurrent_logical_to_physical(int32_t logical, uint32_t passes = 0) const;
+    int32_t  recurrent_logical_iteration(int32_t logical, uint32_t passes = 0) const;
+    bool     recurrent_logical_is_replay(int32_t logical, uint32_t passes = 0) const;
+    int32_t  recurrent_physical_writer_logical(int32_t physical, uint32_t passes = 0) const;
+
     // note that this function uses different SWA parameters from those in the hparams
     // note: inlined on purpose for performance reasons
     // TODO: think of a better place for this function

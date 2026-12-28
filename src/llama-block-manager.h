@@ -39,6 +39,8 @@ class llama_block_manager {
     physical_block_ids checkout_cpu_blocks(uint32_t num_blocks);
 
     void release_gpu_blocks(const physical_block_ids & freed_blocks);
+    void claim_gpu_block(uint32_t block);
+    bool try_claim_gpu_block(uint32_t block);
     void release_cpu_blocks(const physical_block_ids & freed_blocks);
 
     bool is_gpu(uint32_t block) const;

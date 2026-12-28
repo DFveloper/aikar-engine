@@ -1069,6 +1069,10 @@ test_group test_op_group(ggml_op op) {
         case GGML_OP_FLASH_ATTN_EXT:
         case GGML_OP_FLASH_ATTN_BACK:
         case GGML_OP_PAGED_ATTN:
+        case GGML_OP_KVBITS_WRITE:
+        case GGML_OP_KVBITS_ATTN:
+        case GGML_OP_KVBITS_GATHER:
+        case GGML_OP_KVBITS_PACK:
         case GGML_OP_TURBOQUANT_ATTN:
         case GGML_OP_SOFT_MAX:
         case GGML_OP_SOFT_MAX_BACK:

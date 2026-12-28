@@ -2670,6 +2670,18 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         case GGML_OP_PAGED_ATTN:
             ggml_compute_forward_paged_attn(params, tensor);
             break;
+        case GGML_OP_KVBITS_WRITE:
+            ggml_compute_forward_kvbits_write(params, tensor);
+            break;
+        case GGML_OP_KVBITS_ATTN:
+            ggml_compute_forward_kvbits_attn(params, tensor);
+            break;
+        case GGML_OP_KVBITS_GATHER:
+            ggml_compute_forward_kvbits_gather(params, tensor);
+            break;
+        case GGML_OP_KVBITS_PACK:
+            ggml_compute_forward_kvbits_pack(params, tensor);
+            break;
         case GGML_OP_COUNT:
             {
                 GGML_ABORT("fatal error");
@@ -3026,6 +3038,12 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
             } break;
         case GGML_OP_PAGED_ATTN:
             n_tasks = n_threads;
+            break;
+        case GGML_OP_KVBITS_WRITE:
+        case GGML_OP_KVBITS_ATTN:
+        case GGML_OP_KVBITS_GATHER:
+        case GGML_OP_KVBITS_PACK:
+            n_tasks = 1;
             break;
         case GGML_OP_COUNT:
             {
@@ -3527,6 +3545,13 @@ struct ggml_cplan ggml_graph_plan(
                 case GGML_OP_PAGED_ATTN:
                     {
                         cur = ggml_paged_attn_work_size(node, n_tasks);
+                    } break;
+                case GGML_OP_KVBITS_WRITE:
+                case GGML_OP_KVBITS_ATTN:
+                case GGML_OP_KVBITS_GATHER:
+                case GGML_OP_KVBITS_PACK:
+                    {
+                        cur = ggml_kvbits_work_size(node, n_tasks);
                     } break;
                 case GGML_OP_FLASH_ATTN_EXT:
                     {

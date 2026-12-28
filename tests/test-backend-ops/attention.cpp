@@ -1,4 +1,5 @@
 #include "common.h"
+#include "ggml-kvbits-common.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -1977,6 +1978,336 @@ struct test_flash_attn_ext_grad : public test_case {
 };
 
 // GGML_OP_FLASH_ATTN_EXT with an indexed bias: mask[key, query] += bias[bias_idxs[key, query], head, query]
+struct test_kvbits_attn : public test_case {
+    test_group group(ggml_tensor *) override { return TEST_GROUP_ATTENTION; }
+    ggml_type cache_type;
+    int dim, heads_kv, heads_q, r, r_a, n_rot, tokens, max_tokens, mode, window, page_size, pages;
+    ggml_tensor * map = nullptr;
+    ggml_tensor * queries = nullptr;
+    ggml_tensor * payload = nullptr;
+
+    test_kvbits_attn(ggml_type type, int d, int hk, int hq, int rank, int rank_a, int rot,
+            int nt, int max_tok, int md, int win, int ps, int np) :
+        cache_type(type), dim(d), heads_kv(hk), heads_q(hq), r(rank), r_a(rank_a), n_rot(rot),
+        tokens(nt), max_tokens(max_tok), mode(md), window(win), page_size(ps), pages(np) {}
+
+    std::string vars() override {
+        return VARS_TO_STR8(cache_type, dim, heads_kv, r, n_rot, mode, window, page_size) +
+            ",heads_q=" + std::to_string(heads_q) + ",r_a=" + std::to_string(r_a) +
+            ",tokens=" + std::to_string(tokens) + ",max_tokens=" + std::to_string(max_tokens);
+    }
+
+    double max_nmse_err() override { return 1e-5; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, dim, heads_q, tokens);
+        ggml_tensor * exact_k = ggml_new_tensor_4d(ctx, cache_type, dim, page_size, heads_kv, pages);
+        ggml_tensor * exact_v = ggml_new_tensor_4d(ctx, cache_type, dim, page_size, heads_kv, pages);
+        const int row_bytes = (r/2 + 31)/32*32;
+        ggml_tensor * code = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, row_bytes, page_size, pages);
+        map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, max_tokens, 1);
+        queries = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, tokens);
+        const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, dim, dim, r_a, n_rot);
+        payload = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, mode ? int64_t(layout.total) : 1);
+        return ggml_kvbits_attn(ctx, q, payload, code, exact_k, exact_v, map, queries, nullptr,
+                mode, mode ? r_a : 0, mode ? r : 0, heads_kv, dim, dim, mode ? n_rot : 0, window,
+                true, true, 10000.0f, 1.0f);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_case::initialize_tensors(ctx);
+        std::vector<int32_t> map_data(size_t(max_tokens)*GGML_KVBITS_MAP_FIELDS, 0);
+        for (int i = 0; i < max_tokens; ++i) {
+            int32_t * row = map_data.data() + size_t(i)*GGML_KVBITS_MAP_FIELDS;
+            const bool coded = mode && (i % 2 == 1);
+            row[GGML_KVBITS_MAP_FLAGS] = GGML_KVBITS_REC_VALID | (coded ? GGML_KVBITS_REC_CODED : GGML_KVBITS_REC_EXACT);
+            row[GGML_KVBITS_MAP_POS_VIS] = i;
+            row[GGML_KVBITS_MAP_POS_ENC] = i;
+            row[GGML_KVBITS_MAP_CODE_PAGE] = coded ? (i/page_size)%pages : -1;
+            row[GGML_KVBITS_MAP_CODE_ROW] = coded ? i%page_size : -1;
+            row[GGML_KVBITS_MAP_EXACT_PAGE] = coded ? -1 : (i/page_size)%pages;
+            row[GGML_KVBITS_MAP_EXACT_ROW] = coded ? -1 : i%page_size;
+        }
+        ggml_backend_tensor_set(map, map_data.data(), 0, map_data.size()*sizeof(int32_t));
+        std::vector<int32_t> query_data(size_t(4)*tokens);
+        for (int i = 0; i < tokens; ++i) {
+            query_data[4*i + 0] = 0;
+            query_data[4*i + 1] = max_tokens - 1;
+            query_data[4*i + 2] = max_tokens;
+            query_data[4*i + 3] = max_tokens - 1;
+        }
+        ggml_backend_tensor_set(queries, query_data.data(), 0, query_data.size()*sizeof(int32_t));
+        if (mode) {
+            const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, dim, dim, r_a, n_rot);
+            std::vector<uint8_t> bytes(layout.total, 0);
+            std::vector<ggml_fp16_t> ak(size_t(heads_kv)*r_a*dim), av(size_t(heads_kv)*dim*r_a);
+            for (size_t i = 0; i < ak.size(); ++i) { ak[i] = ggml_fp32_to_fp16(0.01f*float((i%17) + 1)); }
+            for (size_t i = 0; i < av.size(); ++i) { av[i] = ggml_fp32_to_fp16(0.02f*float((i%13) + 1)); }
+            std::memcpy(bytes.data() + layout.off_ak, ak.data(), ak.size()*sizeof(ggml_fp16_t));
+            std::memcpy(bytes.data() + layout.off_av, av.data(), av.size()*sizeof(ggml_fp16_t));
+            for (size_t i = 0; i < size_t(heads_kv)*dim; ++i) {
+                reinterpret_cast<float *>(bytes.data() + layout.off_bk)[i] = 0.005f*float((i%7) + 1);
+                reinterpret_cast<float *>(bytes.data() + layout.off_bv)[i] = -0.004f*float((i%5) + 1);
+                reinterpret_cast<float *>(bytes.data() + layout.off_mu)[i] = 0.003f*float((i%11) + 1);
+            }
+            for (int i = 0; i < n_rot/2; ++i) {
+                reinterpret_cast<float *>(bytes.data() + layout.off_freq)[i] = std::pow(10000.0f, -2.0f*i/n_rot);
+            }
+            for (int i = 0; i < r_a; ++i) {
+                reinterpret_cast<int32_t *>(bytes.data() + layout.off_indices)[i] = (i*3) % r;
+            }
+            ggml_backend_tensor_set(payload, bytes.data(), 0, bytes.size());
+        }
+    }
+};
+
+struct test_kvbits_write : public test_case {
+    ggml_type cache_type;
+    int d, heads_kv, page_size, pages, n_writes;
+    ggml_tensor * verify = nullptr;
+    ggml_tensor * map = nullptr;
+    ggml_tensor * writes = nullptr;
+    ggml_tensor * refs = nullptr;
+
+    test_kvbits_write(ggml_type type, int dim, int hk, int ps, int np, int nw) :
+        cache_type(type), d(dim), heads_kv(hk), page_size(ps), pages(np), n_writes(nw) {}
+
+    test_group group(ggml_tensor *) override { return TEST_GROUP_ATTENTION; }
+    std::string op_desc(ggml_tensor *) override { return "KVBITS_WRITE"; }
+    bool run_whole_graph() override { return true; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return {verify}; }
+    double max_nmse_err() override { return 1e-6; }
+
+    std::string vars() override {
+        return VARS_TO_STR4(cache_type, d, page_size, pages) + ",heads_kv=" + std::to_string(heads_kv) +
+            ",n_writes=" + std::to_string(n_writes);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int max_tokens = std::max(page_size*pages, n_writes);
+        ggml_tensor * k_new = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, d, heads_kv, n_writes);
+        ggml_tensor * v_new = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, d, heads_kv, n_writes);
+        ggml_tensor * exact_k = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
+        ggml_tensor * exact_v = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
+        map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, max_tokens, 1);
+        writes = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 3, n_writes);
+        refs = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n_writes);
+        ggml_tensor * write = ggml_kvbits_write(ctx, k_new, v_new, exact_k, exact_v, map, writes, n_writes);
+        ggml_tensor * gather = ggml_kvbits_gather(ctx, exact_k, exact_v, map, refs, nullptr,
+                heads_kv, d, d, 1, 0, 10000.0f);
+        verify = gather;
+        ggml_tensor * dep = ggml_repeat(ctx, write, gather);
+        return ggml_add(ctx, dep, gather);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_case::initialize_tensors(ctx);
+        std::vector<int32_t> map_data(size_t(ggml_nelements(map)), 0);
+        std::vector<int32_t> write_data(size_t(ggml_nelements(writes)), 0);
+        for (int i = 0; i < n_writes; ++i) {
+            int32_t * row = map_data.data() + size_t(i)*GGML_KVBITS_MAP_FIELDS;
+            row[GGML_KVBITS_MAP_FLAGS] = GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_EXACT;
+            row[GGML_KVBITS_MAP_POS_VIS] = i;
+            row[GGML_KVBITS_MAP_POS_ENC] = i;
+            row[GGML_KVBITS_MAP_CODE_PAGE] = -1;
+            row[GGML_KVBITS_MAP_CODE_ROW] = -1;
+            row[GGML_KVBITS_MAP_EXACT_PAGE] = i/page_size;
+            row[GGML_KVBITS_MAP_EXACT_ROW] = i%page_size;
+            write_data[3*i + 0] = i;
+            write_data[3*i + 1] = 0;
+            write_data[3*i + 2] = i;
+        }
+        ggml_backend_tensor_set(map, map_data.data(), 0, map_data.size()*sizeof(int32_t));
+        ggml_backend_tensor_set(writes, write_data.data(), 0, write_data.size()*sizeof(int32_t));
+        std::vector<int32_t> ref_data(size_t(ggml_nelements(refs)), -1);
+        for (int i = 0; i < n_writes; ++i) {
+            int32_t * row = ref_data.data() + size_t(i)*GGML_KVBITS_ENCODE_FIELDS;
+            row[GGML_KVBITS_ENCODE_SEQ] = 0;
+            row[GGML_KVBITS_ENCODE_ORDINAL] = i;
+            row[GGML_KVBITS_ENCODE_EXACT_PAGE] = i/page_size;
+            row[GGML_KVBITS_ENCODE_EXACT_ROW] = i%page_size;
+        }
+        ggml_backend_tensor_set(refs, ref_data.data(), 0, ref_data.size()*sizeof(int32_t));
+    }
+};
+
+struct test_kvbits_gather : public test_case {
+    ggml_type cache_type;
+    int d, heads_kv, page_size, pages, n_refs, r_a, n_rot;
+    ggml_tensor * refs = nullptr;
+    ggml_tensor * payload = nullptr;
+
+    test_kvbits_gather(ggml_type type, int dim, int hk, int ps, int np, int nr, int ra, int rot) :
+        cache_type(type), d(dim), heads_kv(hk), page_size(ps), pages(np), n_refs(nr), r_a(ra), n_rot(rot) {}
+
+    test_group group(ggml_tensor *) override { return TEST_GROUP_ATTENTION; }
+    double max_nmse_err() override { return 1e-6; }
+
+    std::string vars() override {
+        return VARS_TO_STR4(cache_type, d, page_size, pages) + ",heads_kv=" + std::to_string(heads_kv) +
+            ",n_refs=" + std::to_string(n_refs) + ",r_a=" + std::to_string(r_a) + ",n_rot=" + std::to_string(n_rot);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int max_tokens = std::max(page_size*pages, n_refs);
+        ggml_tensor * exact_k = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
+        ggml_tensor * exact_v = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
+        ggml_tensor * map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, max_tokens, 1);
+        refs = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n_refs);
+        const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, d, d, r_a, n_rot);
+        payload = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, int64_t(layout.total));
+        return ggml_kvbits_gather(ctx, exact_k, exact_v, map, refs, payload,
+                heads_kv, d, d, r_a, n_rot, 10000.0f);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_case::initialize_tensors(ctx);
+        ggml_tensor * map = nullptr;
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->op == GGML_OP_KVBITS_GATHER) {
+                map = t->src[2];
+                break;
+            }
+        }
+        const int max_tokens = int(map->ne[1]);
+        std::vector<int32_t> map_data(size_t(ggml_nelements(map)), 0);
+        for (int i = 0; i < max_tokens; ++i) {
+            int32_t * row = map_data.data() + size_t(i)*GGML_KVBITS_MAP_FIELDS;
+            row[GGML_KVBITS_MAP_FLAGS] = GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_EXACT;
+            row[GGML_KVBITS_MAP_POS_VIS] = i;
+            row[GGML_KVBITS_MAP_POS_ENC] = i;
+            row[GGML_KVBITS_MAP_CODE_PAGE] = -1;
+            row[GGML_KVBITS_MAP_CODE_ROW] = -1;
+            row[GGML_KVBITS_MAP_EXACT_PAGE] = i/page_size;
+            row[GGML_KVBITS_MAP_EXACT_ROW] = i%page_size;
+        }
+        ggml_backend_tensor_set(map, map_data.data(), 0, map_data.size()*sizeof(int32_t));
+        std::vector<int32_t> ref_data(size_t(ggml_nelements(refs)), -1);
+        for (int i = 0; i < n_refs; ++i) {
+            const int ordinal = (i*3) % max_tokens;
+            int32_t * row = ref_data.data() + size_t(i)*GGML_KVBITS_ENCODE_FIELDS;
+            row[GGML_KVBITS_ENCODE_SEQ] = 0;
+            row[GGML_KVBITS_ENCODE_ORDINAL] = ordinal;
+            row[GGML_KVBITS_ENCODE_EXACT_PAGE] = ordinal/page_size;
+            row[GGML_KVBITS_ENCODE_EXACT_ROW] = ordinal%page_size;
+        }
+        ggml_backend_tensor_set(refs, ref_data.data(), 0, ref_data.size()*sizeof(int32_t));
+        const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, d, d, r_a, n_rot);
+        std::vector<uint8_t> bytes(layout.total, 0);
+        for (size_t i = 0; i < size_t(heads_kv)*d; ++i) {
+            reinterpret_cast<float *>(bytes.data() + layout.off_mu)[i] = 0.003f*float((i%11) + 1);
+        }
+        for (int i = 0; i < n_rot/2; ++i) {
+            reinterpret_cast<float *>(bytes.data() + layout.off_freq)[i] = std::pow(10000.0f, -2.0f*i/n_rot);
+        }
+        for (int i = 0; i < r_a; ++i) {
+            reinterpret_cast<int32_t *>(bytes.data() + layout.off_indices)[i] = i % 16;
+        }
+        ggml_backend_tensor_set(payload, bytes.data(), 0, bytes.size());
+    }
+};
+
+struct test_kvbits_pack : public test_case {
+    ggml_type cache_type;
+    int d, heads_kv, heads_q, r, r_a, n_rot, page_size, pages, n_tokens;
+    ggml_tensor * map = nullptr;
+    ggml_tensor * code = nullptr;
+    ggml_tensor * h = nullptr;
+    ggml_tensor * refs = nullptr;
+
+    test_kvbits_pack(ggml_type type, int dim, int hk, int hq, int rank, int rank_a, int rot, int ps, int np, int nt) :
+        cache_type(type), d(dim), heads_kv(hk), heads_q(hq), r(rank), r_a(rank_a), n_rot(rot),
+        page_size(ps), pages(np), n_tokens(nt) {}
+
+    test_group group(ggml_tensor *) override { return TEST_GROUP_ATTENTION; }
+    std::string op_desc(ggml_tensor *) override { return "KVBITS_PACK"; }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 1e-5; }
+
+    std::string vars() override {
+        return VARS_TO_STR4(cache_type, d, page_size, pages) + ",r=" + std::to_string(r) +
+            ",n_tokens=" + std::to_string(n_tokens);
+    }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int max_tokens = std::max(page_size*pages, n_tokens);
+        ggml_tensor * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, d, heads_q, 1);
+        ggml_tensor * exact_k = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
+        ggml_tensor * exact_v = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
+        const int row_bytes = (r/2 + 31)/32*32;
+        code = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, row_bytes, page_size, pages);
+        map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, max_tokens, 1);
+        refs = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n_tokens);
+        h = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, r, n_tokens);
+        ggml_tensor * queries = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, 1);
+        const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, d, d, r_a, n_rot);
+        ggml_tensor * payload = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, int64_t(layout.total));
+        ggml_tensor * pack = ggml_kvbits_pack(ctx, h, code, map, refs, r);
+        return ggml_kvbits_attn(ctx, q, payload, code, exact_k, exact_v, map, queries, pack,
+                1, r_a, r, heads_kv, d, d, n_rot, 0, true, true, 10000.0f, 1.0f);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_case::initialize_tensors(ctx);
+        std::vector<int32_t> map_data(size_t(ggml_nelements(map)), 0);
+        std::vector<int32_t> ref_data(size_t(ggml_nelements(refs)), -1);
+        for (int i = 0; i < n_tokens; ++i) {
+            int32_t * row = map_data.data() + size_t(i)*GGML_KVBITS_MAP_FIELDS;
+            row[GGML_KVBITS_MAP_FLAGS] = GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_CODED;
+            row[GGML_KVBITS_MAP_POS_VIS] = i;
+            row[GGML_KVBITS_MAP_POS_ENC] = i;
+            row[GGML_KVBITS_MAP_CODE_PAGE] = i/page_size;
+            row[GGML_KVBITS_MAP_CODE_ROW] = i%page_size;
+            row[GGML_KVBITS_MAP_EXACT_PAGE] = -1;
+            row[GGML_KVBITS_MAP_EXACT_ROW] = -1;
+            int32_t * ref = ref_data.data() + size_t(i)*GGML_KVBITS_ENCODE_FIELDS;
+            ref[GGML_KVBITS_ENCODE_SEQ] = 0;
+            ref[GGML_KVBITS_ENCODE_ORDINAL] = i;
+            ref[GGML_KVBITS_ENCODE_CODE_PAGE] = i/page_size;
+            ref[GGML_KVBITS_ENCODE_CODE_ROW] = i%page_size;
+        }
+        ggml_backend_tensor_set(map, map_data.data(), 0, map_data.size()*sizeof(int32_t));
+        ggml_backend_tensor_set(refs, ref_data.data(), 0, ref_data.size()*sizeof(int32_t));
+        std::vector<float> h_data(size_t(r)*n_tokens);
+        for (size_t i = 0; i < h_data.size(); ++i) {
+            h_data[i] = 18.0f*std::sin(0.37f*float(i) + 0.11f) - 0.5f;
+        }
+        ggml_backend_tensor_set(h, h_data.data(), 0, h_data.size()*sizeof(float));
+        ggml_tensor * payload = nullptr, * queries = nullptr;
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->op == GGML_OP_KVBITS_ATTN) {
+                payload = t->src[1];
+                queries = t->src[6];
+                break;
+            }
+        }
+        if (queries) {
+            std::vector<int32_t> qdata = {0, n_tokens, n_tokens, n_tokens};
+            ggml_backend_tensor_set(queries, qdata.data(), 0, qdata.size()*sizeof(int32_t));
+        }
+        if (payload) {
+            const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, d, d, r_a, n_rot);
+            std::vector<uint8_t> bytes(layout.total, 0);
+            std::vector<ggml_fp16_t> ak(size_t(heads_kv)*r_a*d), av(size_t(heads_kv)*d*r_a);
+            for (size_t i = 0; i < ak.size(); ++i) { ak[i] = ggml_fp32_to_fp16(0.01f*float((i%17) + 1)); }
+            for (size_t i = 0; i < av.size(); ++i) { av[i] = ggml_fp32_to_fp16(0.02f*float((i%13) + 1)); }
+            std::memcpy(bytes.data() + layout.off_ak, ak.data(), ak.size()*sizeof(ggml_fp16_t));
+            std::memcpy(bytes.data() + layout.off_av, av.data(), av.size()*sizeof(ggml_fp16_t));
+            for (size_t i = 0; i < size_t(heads_kv)*d; ++i) {
+                reinterpret_cast<float *>(bytes.data() + layout.off_bk)[i] = 0.005f*float((i%7) + 1);
+                reinterpret_cast<float *>(bytes.data() + layout.off_bv)[i] = -0.004f*float((i%5) + 1);
+                reinterpret_cast<float *>(bytes.data() + layout.off_mu)[i] = 0.003f*float((i%11) + 1);
+            }
+            for (int i = 0; i < n_rot/2; ++i) {
+                reinterpret_cast<float *>(bytes.data() + layout.off_freq)[i] = std::pow(10000.0f, -2.0f*i/n_rot);
+            }
+            for (int i = 0; i < r_a; ++i) {
+                reinterpret_cast<int32_t *>(bytes.data() + layout.off_indices)[i] = (i*3) % r;
+            }
+            ggml_backend_tensor_set(payload, bytes.data(), 0, bytes.size());
+        }
+    }
+};
 
 void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cases) {
     std::default_random_engine rng(0);
@@ -3046,6 +3377,20 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     }
     test_cases.emplace_back(new test_paged_attn_hadamard(512, 2));
     test_cases.emplace_back(new test_paged_attn_hadamard(256, 8));
+
+    for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_Q8_KV}) {
+        test_cases.emplace_back(new test_kvbits_write(type, 64, 2, 4, 2, 3));
+        test_cases.emplace_back(new test_kvbits_gather(type, 64, 2, 4, 2, 4, 4, 8));
+        test_cases.emplace_back(new test_kvbits_pack(type, 64, 2, 4, 16, 8, 8, 2, 2, 4));
+        for (int mode : {0, 1}) {
+            for (int ps : {1, 3, 7, 16}) {
+                test_cases.emplace_back(new test_kvbits_attn(type, 64, 2, 4, 16, 8, 8,
+                        1, 32, mode, mode ? 0 : 8, ps, 4));
+            }
+        }
+        test_cases.emplace_back(new test_kvbits_attn(type, 64, 2, 4, 16, 8, 8,
+                1, 32, 1, 8, 4, 4));
+    }
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)

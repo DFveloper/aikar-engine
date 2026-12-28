@@ -1846,6 +1846,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
+        {"--kvbits-codec"}, "PATH", "KVBits codec sidecar path (default: disabled)",
+        [](common_params & params, const std::string & value) {
+            if (value.empty()) {
+                throw std::invalid_argument("KVBits codec path must not be empty");
+            }
+            params.kvbits_codec = value;
+        }
+    ));
+    add_opt(common_arg(
         {"--cache-prefix-gpu"},
         "retain compatible text prompt prefixes in the paged KV pool",
         [](common_params & params) { params.cache_prefix_gpu = true; }

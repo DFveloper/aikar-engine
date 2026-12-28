@@ -10,6 +10,7 @@
 #include "vec.h"
 #include "quants.h"
 #include "ggml-turboquant.h"
+#include "ggml-kvbits-common.h"
 
 #include <algorithm>
 #include <array>
@@ -397,6 +398,603 @@ void ggml_compute_forward_paged_attn(const ggml_compute_params * params, ggml_te
             }
         }
     }
+}
+
+namespace {
+
+constexpr float KVBITS_LOG2E = 1.4426950408889634f;
+
+static inline const int32_t * kvbits_map_record(const ggml_tensor * map, int32_t seq, int32_t ordinal) {
+    return (const int32_t *) ((const char *) map->data + size_t(seq)*map->nb[2] + size_t(ordinal)*map->nb[1]);
+}
+
+static inline const char * kvbits_page_row(const ggml_tensor * tensor, int32_t page, int32_t row, int32_t head) {
+    return (const char *) tensor->data + size_t(page)*tensor->nb[3] + size_t(head)*tensor->nb[2] + size_t(row)*tensor->nb[1];
+}
+
+static inline float kvbits_read_exact(const char * row, ggml_type type, int64_t index) {
+    if (type == GGML_TYPE_F16) {
+        return GGML_FP16_TO_FP32(((const ggml_fp16_t *) row)[index]);
+    }
+    GGML_ASSERT(type == GGML_TYPE_Q8_KV && index % QK8_KV >= 0);
+    const block_q8_kv * block = (const block_q8_kv *) row + index / QK8_KV;
+    return GGML_FP16_TO_FP32(block->d)*block->qs[index % QK8_KV];
+}
+
+static void kvbits_write_exact(char * row, ggml_type type, const float * values, int64_t dim) {
+    if (type == GGML_TYPE_F16) {
+        ggml_fp16_t * out = (ggml_fp16_t *) row;
+        for (int64_t i = 0; i < dim; ++i) {
+            out[i] = GGML_FP32_TO_FP16(values[i]);
+        }
+        return;
+    }
+    GGML_ASSERT(type == GGML_TYPE_Q8_KV && dim % QK8_KV == 0);
+    block_q8_kv * out = (block_q8_kv *) row;
+    for (int64_t ib = 0; ib < dim / QK8_KV; ++ib) {
+        float amax = 0.0f;
+        for (int i = 0; i < QK8_KV; ++i) {
+            amax = std::max(amax, std::fabs(values[ib*QK8_KV + i]));
+        }
+        const float d = amax / 127.0f;
+        const float id = d != 0.0f ? 1.0f / d : 0.0f;
+        out[ib].d = GGML_FP32_TO_FP16(d);
+        for (int i = 0; i < QK8_KV; ++i) {
+            out[ib].qs[i] = (int8_t) std::min(127, std::max(-127, (int) roundf(values[ib*QK8_KV + i]*id)));
+        }
+    }
+}
+
+static void kvbits_mu_rope(const float * mu, const float * inv_freq, int d_k, int n_rot,
+        int pos, std::vector<float> & out) {
+    out.resize(d_k);
+    const int half = n_rot / 2;
+    for (int i = 0; i < half; ++i) {
+        const double angle = double(pos)*double(inv_freq[i]);
+        const float c = float(std::cos(angle));
+        const float s = float(std::sin(angle));
+        const float a = mu[i];
+        const float b = mu[i + half];
+        out[i]        = a*c - b*s;
+        out[i + half] = a*s + b*c;
+    }
+    for (int i = n_rot; i < d_k; ++i) {
+        out[i] = mu[i];
+    }
+}
+
+static float kvbits_dot_q_mu(const float * q, const float * mu, const float * inv_freq, int d_k, int n_rot, int pos) {
+    float dot = 0.0f;
+    const int half = n_rot / 2;
+    for (int i = 0; i < half; ++i) {
+        const double angle = double(pos)*double(inv_freq[i]);
+        const float c = float(std::cos(angle));
+        const float s = float(std::sin(angle));
+        const float a = mu[i];
+        const float b = mu[i + half];
+        dot += q[i]*(a*c - b*s) + q[i + half]*(a*s + b*c);
+    }
+    for (int i = n_rot; i < d_k; ++i) {
+        dot += q[i]*mu[i];
+    }
+    return dot;
+}
+
+static void kvbits_rope_rotate(const float * q, float * out, int d_k, int n_rot, float freq_base,
+        const float * inv_freq, int delta) {
+    const int half = n_rot / 2;
+    for (int i = 0; i < half; ++i) {
+        const float freq = inv_freq ? inv_freq[i] : std::pow(freq_base, -2.0f * float(i) / float(n_rot));
+        const double angle = double(delta) * double(freq);
+        const float c = float(std::cos(angle));
+        const float s = float(std::sin(angle));
+        const float a = q[i];
+        const float b = q[i + half];
+        out[i] = a*c - b*s;
+        out[i + half] = a*s + b*c;
+    }
+    for (int i = n_rot; i < d_k; ++i) {
+        out[i] = q[i];
+    }
+}
+
+static float kvbits_tree_max(const float * values, int count) {
+    int size = 1;
+    while (size < count) {
+        size <<= 1;
+    }
+    std::vector<float> work(size, -INFINITY);
+    for (int i = 0; i < count; ++i) {
+        work[i] = values[i];
+    }
+    for (int stride = 1; stride < size; stride <<= 1) {
+        for (int base = 0; base + stride < size; base += 2*stride) {
+            for (int j = 0; j < stride; ++j) {
+                work[base + j] = std::max(work[base + j], work[base + j + stride]);
+            }
+        }
+    }
+    return work[0];
+}
+
+static float kvbits_tree_sum(const float * values, int count) {
+    int size = 1;
+    while (size < count) {
+        size <<= 1;
+    }
+    std::vector<float> work(size, 0.0f);
+    for (int i = 0; i < count; ++i) {
+        work[i] = values[i];
+    }
+    for (int stride = 1; stride < size; stride <<= 1) {
+        for (int base = 0; base + stride < size; base += 2*stride) {
+            for (int j = 0; j < stride; ++j) {
+                work[base + j] += work[base + j + stride];
+            }
+        }
+    }
+    return work[0];
+}
+
+static bool kvbits_visible(int q_pos, int k_pos, int window, bool causal, bool causal_swa) {
+    if (window > 0) {
+        if (causal_swa && k_pos > q_pos) {
+            return false;
+        }
+        if (q_pos - k_pos >= window) {
+            return false;
+        }
+    } else if (causal && k_pos > q_pos) {
+        return false;
+    }
+    return true;
+}
+
+static inline int kvbits_code_z(const uint8_t * row, const int32_t * indices, int a) {
+    const int32_t index = indices[a];
+    const uint8_t byte = row[index >> 1];
+    const int u = (index & 1) ? (byte >> 4) : (byte & 15);
+    return 2*u - 15;
+}
+
+static void kvbits_softmax_stats(const std::vector<float> & scores, int n, float & global_max, float & global_sum) {
+    const int n_tiles = (n + GGML_KVBITS_ATTN_TILE - 1) / GGML_KVBITS_ATTN_TILE;
+    std::vector<float> tile_max(n_tiles, -INFINITY);
+    std::vector<float> tile_sum(n_tiles, 0.0f);
+    std::array<float, GGML_KVBITS_ATTN_TILE> tile_scores;
+    std::array<float, GGML_KVBITS_ATTN_TILE> tile_exp;
+    for (int tile = 0; tile < n_tiles; ++tile) {
+        for (int i = 0; i < GGML_KVBITS_ATTN_TILE; ++i) {
+            const int index = tile*GGML_KVBITS_ATTN_TILE + i;
+            tile_scores[i] = index < n ? scores[index] : -INFINITY;
+        }
+        const float maximum = kvbits_tree_max(tile_scores.data(), GGML_KVBITS_ATTN_TILE);
+        tile_max[tile] = maximum;
+        if (maximum == -INFINITY) {
+            continue;
+        }
+        for (int i = 0; i < GGML_KVBITS_ATTN_TILE; ++i) {
+            tile_exp[i] = tile_scores[i] == -INFINITY ? 0.0f : exp2f((tile_scores[i] - maximum)*KVBITS_LOG2E);
+        }
+        tile_sum[tile] = kvbits_tree_sum(tile_exp.data(), GGML_KVBITS_ATTN_TILE);
+    }
+    const int chunk_tiles = 256;
+    const int n_chunks = std::max(1, (n_tiles + chunk_tiles - 1) / chunk_tiles);
+    std::vector<float> chunk_max(n_chunks, -INFINITY);
+    std::vector<float> chunk_sum(n_chunks, 0.0f);
+    std::vector<float> rescale;
+    for (int chunk = 0; chunk < n_chunks; ++chunk) {
+        const int begin = chunk*chunk_tiles;
+        const int count = std::min(chunk_tiles, n_tiles - begin);
+        const float maximum = kvbits_tree_max(tile_max.data() + begin, count);
+        chunk_max[chunk] = maximum;
+        if (maximum == -INFINITY) {
+            continue;
+        }
+        rescale.resize(count);
+        for (int i = 0; i < count; ++i) {
+            rescale[i] = tile_max[begin + i] == -INFINITY ? 0.0f :
+                tile_sum[begin + i] * exp2f((tile_max[begin + i] - maximum)*KVBITS_LOG2E);
+        }
+        chunk_sum[chunk] = kvbits_tree_sum(rescale.data(), count);
+    }
+    global_max = kvbits_tree_max(chunk_max.data(), n_chunks);
+    if (global_max == -INFINITY) {
+        global_sum = 0.0f;
+        return;
+    }
+    rescale.resize(n_chunks);
+    for (int i = 0; i < n_chunks; ++i) {
+        rescale[i] = chunk_max[i] == -INFINITY ? 0.0f :
+            chunk_sum[i] * exp2f((chunk_max[i] - global_max)*KVBITS_LOG2E);
+    }
+    global_sum = kvbits_tree_sum(rescale.data(), n_chunks);
+}
+
+}
+
+size_t ggml_kvbits_work_size(const ggml_tensor *, int) {
+    return 0;
+}
+
+void ggml_compute_forward_kvbits_write(const ggml_compute_params * params, ggml_tensor * dst) {
+    if (params->ith != 0) {
+        return;
+    }
+    const ggml_tensor * k_new = dst->src[0];
+    const ggml_tensor * v_new = dst->src[1];
+    ggml_tensor * exact_k = dst->src[2];
+    ggml_tensor * exact_v = dst->src[3];
+    const ggml_tensor * map = dst->src[4];
+    const ggml_tensor * writes = dst->src[5];
+    const int32_t n_writes = ggml_get_op_params_i32(dst, 0);
+    const int64_t d_k = k_new->ne[0];
+    const int64_t d_v = v_new->ne[0];
+    const int64_t h_kv = k_new->ne[1];
+    const int64_t n_tokens = k_new->ne[2];
+    const int64_t n_seq = map->ne[2];
+    std::vector<float> temp(std::max(d_k, d_v));
+    if (dst->type == GGML_TYPE_F32) {
+        *(float *) dst->data = 0.0f;
+    }
+    for (int32_t i = 0; i < n_writes; ++i) {
+        const int32_t * entry = (const int32_t *) ((const char *) writes->data + size_t(i)*writes->nb[1]);
+        const int32_t t = entry[0];
+        const int32_t seq = entry[1];
+        const int32_t ordinal = entry[2];
+        if (t < 0 || t >= n_tokens || seq < 0 || seq >= n_seq || ordinal < 0 || ordinal >= map->ne[1]) {
+            continue;
+        }
+        const int32_t * rec = kvbits_map_record(map, seq, ordinal);
+        const int32_t exact_page = rec[GGML_KVBITS_MAP_EXACT_PAGE];
+        const int32_t exact_row = rec[GGML_KVBITS_MAP_EXACT_ROW];
+        if (exact_page < 0 || exact_row < 0 || exact_page >= exact_k->ne[3] || exact_row >= exact_k->ne[1]) {
+            continue;
+        }
+        for (int64_t h = 0; h < h_kv; ++h) {
+            const float * k_src = (const float *) ((const char *) k_new->data + size_t(t)*k_new->nb[2] + size_t(h)*k_new->nb[1]);
+            const float * v_src = (const float *) ((const char *) v_new->data + size_t(t)*v_new->nb[2] + size_t(h)*v_new->nb[1]);
+            char * k_dst = (char *) exact_k->data + size_t(exact_page)*exact_k->nb[3] + size_t(h)*exact_k->nb[2] + size_t(exact_row)*exact_k->nb[1];
+            char * v_dst = (char *) exact_v->data + size_t(exact_page)*exact_v->nb[3] + size_t(h)*exact_v->nb[2] + size_t(exact_row)*exact_v->nb[1];
+            for (int64_t d = 0; d < d_k; ++d) {
+                temp[d] = k_src[d];
+            }
+            kvbits_write_exact(k_dst, exact_k->type, temp.data(), d_k);
+            for (int64_t d = 0; d < d_v; ++d) {
+                temp[d] = v_src[d];
+            }
+            kvbits_write_exact(v_dst, exact_v->type, temp.data(), d_v);
+        }
+    }
+}
+
+void ggml_compute_forward_kvbits_gather(const ggml_compute_params * params, ggml_tensor * dst) {
+    if (params->ith != 0) {
+        return;
+    }
+    const ggml_tensor * exact_k = dst->src[0];
+    const ggml_tensor * exact_v = dst->src[1];
+    const ggml_tensor * map = dst->src[2];
+    const ggml_tensor * refs = dst->src[3];
+    const ggml_tensor * payload = dst->src[4];
+    const int32_t h_kv = ggml_get_op_params_i32(dst, 0);
+    const int32_t d_k = ggml_get_op_params_i32(dst, 1);
+    const int32_t d_v = ggml_get_op_params_i32(dst, 2);
+    const int32_t r_a = ggml_get_op_params_i32(dst, 3);
+    const int32_t n_rot = ggml_get_op_params_i32(dst, 4);
+    const bool has_payload = ggml_get_op_params_i32(dst, 5) != 0;
+    const int32_t n_refs = (int32_t) refs->ne[1];
+    const int64_t f_width = int64_t(h_kv)*(int64_t(d_k) + int64_t(d_v));
+    std::fill((float *) dst->data, (float *) dst->data + size_t(f_width)*n_refs, 0.0f);
+
+    const uint8_t * payload_data = has_payload ? (const uint8_t *) payload->data : nullptr;
+    const auto layout = ggml_kvbits_payload_layout_compute(h_kv, d_k, d_v, r_a, n_rot);
+    const float * mu = has_payload ? (const float *) (payload_data + layout.off_mu) : nullptr;
+    const float * freq = has_payload && n_rot > 0 ? (const float *) (payload_data + layout.off_freq) : nullptr;
+    std::vector<float> mu_rot(d_k);
+
+    for (int32_t n = 0; n < n_refs; ++n) {
+        const int32_t * ref = (const int32_t *) ((const char *) refs->data + size_t(n)*refs->nb[1]);
+        const int32_t seq = ref[GGML_KVBITS_ENCODE_SEQ];
+        const int32_t ordinal = ref[GGML_KVBITS_ENCODE_ORDINAL];
+        const int32_t exact_page = ref[GGML_KVBITS_ENCODE_EXACT_PAGE];
+        const int32_t exact_row = ref[GGML_KVBITS_ENCODE_EXACT_ROW];
+        if (seq < 0 || ordinal < 0 || seq >= map->ne[2] || ordinal >= map->ne[1]) {
+            continue;
+        }
+        const int32_t * rec = kvbits_map_record(map, seq, ordinal);
+        if ((rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_VALID) == 0) {
+            continue;
+        }
+        if (exact_page < 0 || exact_row < 0 || exact_page >= exact_k->ne[3] || exact_row >= exact_k->ne[1]) {
+            continue;
+        }
+        const int32_t pos_enc = rec[GGML_KVBITS_MAP_POS_ENC];
+        float * out = (float *) dst->data + size_t(n)*f_width;
+        for (int32_t h = 0; h < h_kv; ++h) {
+            const char * k_row = kvbits_page_row(exact_k, exact_page, exact_row, h);
+            const char * v_row = kvbits_page_row(exact_v, exact_page, exact_row, h);
+            if (has_payload) {
+                kvbits_mu_rope(mu + size_t(h)*d_k, freq, d_k, n_rot, pos_enc, mu_rot);
+            }
+            for (int32_t d = 0; d < d_k; ++d) {
+                const float k_val = kvbits_read_exact(k_row, exact_k->type, d);
+                out[size_t(h)*d_k + d] = k_val - (has_payload ? mu_rot[d] : 0.0f);
+            }
+            for (int32_t d = 0; d < d_v; ++d) {
+                out[size_t(h_kv)*d_k + size_t(h)*d_v + d] = kvbits_read_exact(v_row, exact_v->type, d);
+            }
+        }
+    }
+}
+
+void ggml_compute_forward_kvbits_pack(const ggml_compute_params * params, ggml_tensor * dst) {
+    if (params->ith != 0) {
+        return;
+    }
+    const ggml_tensor * h = dst->src[0];
+    ggml_tensor * code = dst->src[1];
+    const ggml_tensor * map = dst->src[2];
+    const ggml_tensor * refs = dst->src[3];
+    const int32_t r = ggml_get_op_params_i32(dst, 0);
+    const int32_t n_refs = (int32_t) refs->ne[1];
+    if (dst->type == GGML_TYPE_F32) {
+        *(float *) dst->data = 0.0f;
+    }
+    const int64_t row_bytes = code->ne[0];
+    GGML_ASSERT(code->ne[1] > 0 && row_bytes >= r/2);
+    for (int32_t n = 0; n < n_refs; ++n) {
+        const int32_t * ref = (const int32_t *) ((const char *) refs->data + size_t(n)*refs->nb[1]);
+        const int32_t seq = ref[GGML_KVBITS_ENCODE_SEQ];
+        const int32_t ordinal = ref[GGML_KVBITS_ENCODE_ORDINAL];
+        const int32_t code_page = ref[GGML_KVBITS_ENCODE_CODE_PAGE];
+        const int32_t code_row = ref[GGML_KVBITS_ENCODE_CODE_ROW];
+        if (seq < 0 || ordinal < 0 || seq >= map->ne[2] || ordinal >= map->ne[1]) {
+            continue;
+        }
+        const int32_t * rec = kvbits_map_record(map, seq, ordinal);
+        if ((rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_VALID) == 0) {
+            continue;
+        }
+        if (code_page < 0 || code_row < 0 || code_page >= code->ne[2] || code_row >= code->ne[1]) {
+            continue;
+        }
+        uint8_t * row = (uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
+        std::memset(row, 0, row_bytes);
+        const float * src = (const float *) ((const char *) h->data + size_t(n)*h->nb[1]);
+        for (int32_t byte_index = 0; byte_index < r/2; ++byte_index) {
+            const int32_t i0 = 2*byte_index;
+            const int32_t i1 = i0 + 1;
+            const float q0 = std::nearbyintf((src[i0] + 15.0f) * 0.5f);
+            const float q1 = std::nearbyintf((src[i1] + 15.0f) * 0.5f);
+            const int u0 = !(q0 > 0.0f) ? 0 : (q0 >= 15.0f ? 15 : (int) q0);
+            const int u1 = !(q1 > 0.0f) ? 0 : (q1 >= 15.0f ? 15 : (int) q1);
+            row[byte_index] = uint8_t(u0 | (u1 << 4));
+        }
+    }
+}
+
+void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_tensor * dst) {
+    if (params->ith != 0) {
+        return;
+    }
+    const ggml_tensor * q = dst->src[0];
+    const ggml_tensor * payload = dst->src[1];
+    const ggml_tensor * code = dst->src[2];
+    const ggml_tensor * exact_k = dst->src[3];
+    const ggml_tensor * exact_v = dst->src[4];
+    const ggml_tensor * map = dst->src[5];
+    const ggml_tensor * queries = dst->src[6];
+    const int32_t mode = ggml_get_op_params_i32(dst, 2);
+    const int32_t r_a = ggml_get_op_params_i32(dst, 3);
+    const int32_t r = ggml_get_op_params_i32(dst, 4);
+    const int32_t h_kv = ggml_get_op_params_i32(dst, 5);
+    const int32_t d_k = ggml_get_op_params_i32(dst, 6);
+    const int32_t d_v = ggml_get_op_params_i32(dst, 7);
+    const int32_t n_rot = ggml_get_op_params_i32(dst, 8);
+    const int32_t window = ggml_get_op_params_i32(dst, 9);
+    const bool causal = ggml_get_op_params_i32(dst, 10) != 0;
+    const bool causal_swa = ggml_get_op_params_i32(dst, 11) != 0;
+    const float alpha = ggml_get_op_params_f32(dst, 0);
+    const float freq_base = ggml_get_op_params_f32(dst, 1);
+    const int64_t h_q = q->ne[1];
+    const int64_t n_tokens = q->ne[2];
+    GGML_ASSERT(h_q % h_kv == 0);
+    const int64_t gqa = h_q / h_kv;
+    const int64_t max_tokens = map->ne[1];
+    const int32_t n_seq = (int32_t) map->ne[2];
+    const int64_t row_bytes = code != nullptr ? code->ne[0] : 0;
+
+    const uint8_t * payload_data = payload != nullptr ? (const uint8_t *) payload->data : nullptr;
+    const auto layout = ggml_kvbits_payload_layout_compute(h_kv, d_k, d_v, r_a, n_rot);
+    const ggml_fp16_t * a_k = payload_data != nullptr ? (const ggml_fp16_t *) (payload_data + layout.off_ak) : nullptr;
+    const ggml_fp16_t * a_v = payload_data != nullptr ? (const ggml_fp16_t *) (payload_data + layout.off_av) : nullptr;
+    const float * b_k = payload_data != nullptr ? (const float *) (payload_data + layout.off_bk) : nullptr;
+    const float * b_v = payload_data != nullptr ? (const float *) (payload_data + layout.off_bv) : nullptr;
+    const float * mu = payload_data != nullptr ? (const float *) (payload_data + layout.off_mu) : nullptr;
+    const float * freq = payload_data != nullptr && n_rot > 0 ? (const float *) (payload_data + layout.off_freq) : nullptr;
+    const int32_t * indices = payload_data != nullptr ? (const int32_t *) (payload_data + layout.off_indices) : nullptr;
+
+    std::vector<float> q16(d_k);
+    std::vector<float> qlat(r_a);
+    std::vector<float> scores(max_tokens);
+    std::vector<float> u(r_a);
+    std::vector<float> exact_acc(d_v);
+    struct shift_entry {
+        int delta = 0;
+        std::vector<float> q_eff;
+        std::vector<float> qlat_eff;
+        float q_bias_eff = 0.0f;
+    };
+    std::vector<shift_entry> shift_cache;
+
+    for (int64_t t = 0; t < n_tokens; ++t) {
+        const int32_t * query = (const int32_t *) ((const char *) queries->data + size_t(t)*queries->nb[1]);
+        const int32_t seq = query[0];
+        const int32_t q_pos = query[1];
+        const int32_t n_logical = query[2];
+        GGML_ASSERT(seq >= 0 && seq < n_seq && n_logical >= 0 && n_logical <= max_tokens);
+        for (int64_t hq = 0; hq < h_q; ++hq) {
+            const int32_t hkv = (int32_t) (hq / gqa);
+            const float * q_row = (const float *) ((const char *) q->data + size_t(t)*q->nb[2] + size_t(hq)*q->nb[1]);
+            for (int32_t d = 0; d < d_k; ++d) {
+                q16[d] = GGML_FP16_TO_FP32(GGML_FP32_TO_FP16(q_row[d]));
+            }
+            float q_bias = 0.0f;
+            if (mode == 1) {
+                for (int32_t a = 0; a < r_a; ++a) {
+                    const ggml_fp16_t * ak_row = a_k + (size_t(hkv)*r_a + size_t(a))*d_k;
+                    float dot = 0.0f;
+                    for (int32_t d = 0; d < d_k; ++d) {
+                        dot += q16[d]*GGML_FP16_TO_FP32(ak_row[d]);
+                    }
+                    qlat[a] = dot;
+                }
+                for (int32_t d = 0; d < d_k; ++d) {
+                    q_bias += q_row[d]*b_k[size_t(hkv)*d_k + d];
+                }
+            }
+            shift_cache.clear();
+            std::fill(scores.begin(), scores.begin() + n_logical, -INFINITY);
+            for (int32_t ordinal = 0; ordinal < n_logical; ++ordinal) {
+                const int32_t * rec = kvbits_map_record(map, seq, ordinal);
+                const int32_t flags = rec[GGML_KVBITS_MAP_FLAGS];
+                if ((flags & GGML_KVBITS_REC_VALID) == 0) {
+                    continue;
+                }
+                const int32_t k_pos = rec[GGML_KVBITS_MAP_POS_VIS];
+                if (!kvbits_visible(q_pos, k_pos, window, causal, causal_swa)) {
+                    continue;
+                }
+                float score = -INFINITY;
+                const int delta = rec[GGML_KVBITS_MAP_POS_ENC] - rec[GGML_KVBITS_MAP_POS_VIS];
+                const shift_entry * shifted = nullptr;
+                if (delta != 0) {
+                    for (const auto & entry : shift_cache) {
+                        if (entry.delta == delta) {
+                            shifted = &entry;
+                            break;
+                        }
+                    }
+                    if (!shifted) {
+                        shift_entry entry;
+                        entry.delta = delta;
+                        entry.q_eff.resize(d_k);
+                        kvbits_rope_rotate(q_row, entry.q_eff.data(), d_k, n_rot, freq_base, freq, delta);
+                        if (mode == 1) {
+                            entry.qlat_eff.resize(r_a);
+                            for (int32_t a = 0; a < r_a; ++a) {
+                                const ggml_fp16_t * ak_row = a_k + (size_t(hkv)*r_a + size_t(a))*d_k;
+                                float dot = 0.0f;
+                                for (int32_t d = 0; d < d_k; ++d) {
+                                    dot += GGML_FP16_TO_FP32(GGML_FP32_TO_FP16(entry.q_eff[d])) * GGML_FP16_TO_FP32(ak_row[d]);
+                                }
+                                entry.qlat_eff[a] = dot;
+                            }
+                            for (int32_t d = 0; d < d_k; ++d) {
+                                entry.q_bias_eff += entry.q_eff[d]*b_k[size_t(hkv)*d_k + d];
+                            }
+                        }
+                        shift_cache.push_back(std::move(entry));
+                        shifted = &shift_cache.back();
+                    }
+                }
+                if (mode == 1 && (flags & GGML_KVBITS_REC_CODED) && code != nullptr) {
+                    const int32_t code_page = rec[GGML_KVBITS_MAP_CODE_PAGE];
+                    const int32_t code_row = rec[GGML_KVBITS_MAP_CODE_ROW];
+                    if (code_page < 0 || code_row < 0 || code_page >= code->ne[2] || code_row >= code->ne[1]) {
+                        continue;
+                    }
+                    const uint8_t * code_ptr = (const uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
+                    float dot = 0.0f;
+                    if (shifted) {
+                        for (int32_t a = 0; a < r_a; ++a) {
+                            dot += shifted->qlat_eff[a]*float(kvbits_code_z(code_ptr, indices, a));
+                        }
+                        const float mean = kvbits_dot_q_mu(shifted->q_eff.data(), mu + size_t(hkv)*d_k, freq,
+                                d_k, n_rot, rec[GGML_KVBITS_MAP_POS_ENC]);
+                        score = (dot + shifted->q_bias_eff + mean)*alpha;
+                    } else {
+                        for (int32_t a = 0; a < r_a; ++a) {
+                            dot += qlat[a]*float(kvbits_code_z(code_ptr, indices, a));
+                        }
+                        const float mean = kvbits_dot_q_mu(q_row, mu + size_t(hkv)*d_k, freq, d_k, n_rot, rec[GGML_KVBITS_MAP_POS_ENC]);
+                        score = (dot + q_bias + mean)*alpha;
+                    }
+                } else if (flags & GGML_KVBITS_REC_EXACT) {
+                    const int32_t exact_page = rec[GGML_KVBITS_MAP_EXACT_PAGE];
+                    const int32_t exact_row = rec[GGML_KVBITS_MAP_EXACT_ROW];
+                    if (exact_page < 0 || exact_row < 0 || exact_page >= exact_k->ne[3] || exact_row >= exact_k->ne[1]) {
+                        continue;
+                    }
+                    const char * k_row = kvbits_page_row(exact_k, exact_page, exact_row, hkv);
+                    float dot = 0.0f;
+                    const float * q_use = shifted ? shifted->q_eff.data() : q_row;
+                    for (int32_t d = 0; d < d_k; ++d) {
+                        dot += q_use[d]*kvbits_read_exact(k_row, exact_k->type, d);
+                    }
+                    score = dot*alpha;
+                }
+                scores[ordinal] = score;
+            }
+            float global_max = -INFINITY;
+            float global_sum = 0.0f;
+            kvbits_softmax_stats(scores, n_logical, global_max, global_sum);
+            float * out = (float *) ((char *) dst->data + size_t(t)*dst->nb[2] + size_t(hq)*dst->nb[1]);
+            if (global_max == -INFINITY || global_sum <= 0.0f) {
+                for (int32_t d = 0; d < d_v; ++d) {
+                    out[d] = 0.0f;
+                }
+                continue;
+            }
+            std::fill(u.begin(), u.end(), 0.0f);
+            std::fill(exact_acc.begin(), exact_acc.end(), 0.0f);
+            float mass = 0.0f;
+            for (int32_t ordinal = 0; ordinal < n_logical; ++ordinal) {
+                if (scores[ordinal] == -INFINITY) {
+                    continue;
+                }
+                const int32_t * rec = kvbits_map_record(map, seq, ordinal);
+                const int32_t flags = rec[GGML_KVBITS_MAP_FLAGS];
+                const float p = exp2f((scores[ordinal] - global_max)*KVBITS_LOG2E) / global_sum;
+                if (mode == 1 && (flags & GGML_KVBITS_REC_CODED) && code != nullptr) {
+                    const int32_t code_page = rec[GGML_KVBITS_MAP_CODE_PAGE];
+                    const int32_t code_row = rec[GGML_KVBITS_MAP_CODE_ROW];
+                    if (code_page < 0 || code_row < 0 || code_page >= code->ne[2] || code_row >= code->ne[1]) {
+                        continue;
+                    }
+                    const uint8_t * code_ptr = (const uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
+                    mass += p;
+                    for (int32_t a = 0; a < r_a; ++a) {
+                        u[a] += p*float(kvbits_code_z(code_ptr, indices, a));
+                    }
+                } else if (flags & GGML_KVBITS_REC_EXACT) {
+                    const int32_t exact_page = rec[GGML_KVBITS_MAP_EXACT_PAGE];
+                    const int32_t exact_row = rec[GGML_KVBITS_MAP_EXACT_ROW];
+                    if (exact_page < 0 || exact_row < 0 || exact_page >= exact_v->ne[3] || exact_row >= exact_v->ne[1]) {
+                        continue;
+                    }
+                    const char * v_row = kvbits_page_row(exact_v, exact_page, exact_row, hkv);
+                    for (int32_t d = 0; d < d_v; ++d) {
+                        exact_acc[d] += p*kvbits_read_exact(v_row, exact_v->type, d);
+                    }
+                }
+            }
+            for (int32_t d = 0; d < d_v; ++d) {
+                float value = exact_acc[d];
+                if (mode == 1) {
+                    value += mass*b_v[size_t(hkv)*d_v + d];
+                    const ggml_fp16_t * av_row = a_v + (size_t(hkv)*d_v + size_t(d))*r_a;
+                    for (int32_t a = 0; a < r_a; ++a) {
+                        value += u[a]*GGML_FP16_TO_FP32(av_row[a]);
+                    }
+                }
+                out[d] = value;
+            }
+        }
+    }
+    GGML_UNUSED(row_bytes);
+    GGML_UNUSED(r);
 }
 
 void ggml_compute_forward_turbo_wht(

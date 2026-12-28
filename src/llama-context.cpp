@@ -411,8 +411,10 @@ llama_context::llama_context(
     cparams.kv_paged = params.kv_paged;
     cparams.kv_paged_block_size = params.kv_paged_block_size;
     cparams.kv_paged_n_blocks = params.kv_paged_n_blocks;
-    cparams.kv_unified = params.kv_unified || params.kv_paged;
-    if (params.kv_paged && (!params.kv_paged_block_size || (params.kv_paged_block_size > 32 && params.kv_paged_block_size != 64 && params.kv_paged_block_size != 128))) {
+    cparams.kvbits_codec = params.kvbits_codec ? params.kvbits_codec : "";
+    cparams.kv_unified = params.kv_unified || params.kv_paged || !cparams.kvbits_codec.empty();
+    if ((params.kv_paged || !cparams.kvbits_codec.empty()) &&
+            (!params.kv_paged_block_size || (params.kv_paged_block_size > 32 && params.kv_paged_block_size != 64 && params.kv_paged_block_size != 128))) {
         throw std::runtime_error("paged KV block size must be between 1 and 32, or 64 or 128");
     }
     cparams.kv_hadamard_k = params.kv_hadamard_k;
@@ -1812,6 +1814,18 @@ void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void
             }
         }
     }
+}
+
+bool llama_context::set_loop_passes(uint32_t passes) {
+    if (passes > 4 || (passes && !model.hparams.recurrent_loop)) {
+        return false;
+    }
+    const auto effective = passes == model.hparams.recurrent_passes ? 0u : passes;
+    if (cparams.loop_passes != effective) {
+        cparams.loop_passes = effective;
+        sched_need_reserve = true;
+    }
+    return true;
 }
 
 void llama_context::set_embeddings(bool value) {
@@ -3583,7 +3597,7 @@ uint32_t llama_context::graph_max_nodes() const {
         }
     }
     res = std::max(res, std::max<uint32_t>(1024u, model.graph_nodes_per_tensor()*model.n_tensors()));
-    res *= model.hparams.recurrent_passes;
+    res *= model.hparams.recurrent_loop ? 4 : 1;
     if (cparams.moe_cache_size > 0) {
         res += 32u*model.hparams.n_layer_all;
     }
@@ -6083,6 +6097,7 @@ llama_context_params llama_context_default_params() {
         /*.abort_callback_data         =*/ nullptr,
         /*.kv_paged_block_size         =*/ 16,
         /*.kv_paged_n_blocks           =*/ 0,
+        /*.kvbits_codec                =*/ nullptr,
         /*.embeddings                  =*/ false,
         /*.offload_kqv                 =*/ true,
         /*.no_perf                     =*/ true,
@@ -6472,6 +6487,10 @@ int32_t llama_n_threads_batch(llama_context * ctx) {
 
 void llama_set_abort_callback(llama_context * ctx, bool (*abort_callback)(void * data), void * abort_callback_data) {
     ctx->set_abort_callback(abort_callback, abort_callback_data);
+}
+
+bool llama_set_loop_passes(llama_context * ctx, uint32_t passes) {
+    return ctx->set_loop_passes(passes);
 }
 
 void llama_set_embeddings(llama_context * ctx, bool embeddings) {

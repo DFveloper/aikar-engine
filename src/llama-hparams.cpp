@@ -402,6 +402,72 @@ uint32_t llama_hparams::n_layer() const {
     return n_layer_all - n_layer_nextn;
 }
 
+uint32_t llama_hparams::recurrent_effective_passes(uint32_t passes) const {
+    if (!recurrent_loop) {
+        return 1;
+    }
+    return passes ? passes : recurrent_passes;
+}
+
+static uint32_t recurrent_core_width(const llama_hparams & hparams) {
+    if (!hparams.recurrent_loop || hparams.recurrent_core_end <= hparams.recurrent_core_start) {
+        return 0;
+    }
+    return hparams.recurrent_core_end - hparams.recurrent_core_start;
+}
+
+uint32_t llama_hparams::recurrent_logical_layer_count(uint32_t passes) const {
+    const uint32_t effective = recurrent_effective_passes(passes);
+    const uint32_t width = recurrent_core_width(*this);
+    if (!width || effective <= 1) {
+        return n_layer();
+    }
+    return n_layer() + (effective - 1) * width;
+}
+
+int32_t llama_hparams::recurrent_logical_to_physical(int32_t logical, uint32_t passes) const {
+    const uint32_t effective = recurrent_effective_passes(passes);
+    const uint32_t width = recurrent_core_width(*this);
+    if (!width || effective <= 1 || logical < (int32_t) recurrent_core_end) {
+        return logical;
+    }
+    const int32_t extra = (int32_t) ((effective - 1) * width);
+    if (logical < (int32_t) recurrent_core_end + extra) {
+        return (int32_t) recurrent_core_start + (logical - (int32_t) recurrent_core_end) % (int32_t) width;
+    }
+    return logical - extra;
+}
+
+int32_t llama_hparams::recurrent_logical_iteration(int32_t logical, uint32_t passes) const {
+    const uint32_t effective = recurrent_effective_passes(passes);
+    const uint32_t width = recurrent_core_width(*this);
+    if (!width) {
+        return 0;
+    }
+    const int32_t iteration = std::max(logical - (int32_t) recurrent_core_start, 0) / (int32_t) width;
+    return std::min<int32_t>(iteration, (int32_t) effective - 1);
+}
+
+bool llama_hparams::recurrent_logical_is_replay(int32_t logical, uint32_t passes) const {
+    const uint32_t effective = recurrent_effective_passes(passes);
+    const uint32_t width = recurrent_core_width(*this);
+    if (!width || effective <= 1) {
+        return false;
+    }
+    const int32_t extra = (int32_t) ((effective - 1) * width);
+    return logical >= (int32_t) recurrent_core_end && logical < (int32_t) recurrent_core_end + extra;
+}
+
+int32_t llama_hparams::recurrent_physical_writer_logical(int32_t physical, uint32_t passes) const {
+    const uint32_t effective = recurrent_effective_passes(passes);
+    const uint32_t width = recurrent_core_width(*this);
+    if (!width || effective <= 1) {
+        return physical;
+    }
+    const int32_t extra = (int32_t) ((effective - 1) * width);
+    return physical < (int32_t) recurrent_core_end ? physical : physical + extra;
+}
+
 bool llama_hparams::use_mrope() const {
     return rope_sections[0] > 0 && rope_sections[1] > 0;
 }

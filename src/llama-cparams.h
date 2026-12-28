@@ -11,12 +11,14 @@
 struct llama_cparams {
     uint32_t kv_paged_block_size;
     uint32_t kv_paged_n_blocks;
+    std::string kvbits_codec;
     uint32_t n_ctx;           // context size used during inference
     uint32_t n_ctx_seq;       // context for a single sequence
     uint32_t n_batch;
     uint32_t n_ubatch;
     uint32_t n_seq_max;
     const float * effort_alpha = nullptr; // [n_seq_max] reasoning effort steering alpha per sequence (owned by the context)
+    uint32_t loop_passes = 0;
     uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
     bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
     uint32_t n_outputs_max;   // max outputs supported by the context

@@ -451,6 +451,11 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
     switch (op->op) {
         case GGML_OP_PAGED_ATTN:
             return op->src[7] == nullptr;
+        case GGML_OP_KVBITS_WRITE:
+        case GGML_OP_KVBITS_ATTN:
+        case GGML_OP_KVBITS_GATHER:
+        case GGML_OP_KVBITS_PACK:
+            return true;
         case GGML_OP_FLASH_ATTN_EXT:
             if (ggml_flash_attn_ext_has_bias(op) && !ggml_flash_attn_ext_bias_is_indexed(op)) {
                 return false;

@@ -10,7 +10,9 @@
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-paged.h"
+#include "llama-kv-cache-latent.h"
 #include "llama-kv-cache-iswa.h"
+#include "llama-kvbits.h"
 #include "llama-memory-hybrid.h"
 #include "llama-memory-hybrid-iswa.h"
 #include "llama-memory-hybrid-idx.h"
@@ -3187,6 +3189,13 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
 }
 
 llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    if (!cparams.kvbits_codec.empty()) {
+        auto codec = llama_kvbits_codec_load(cparams.kvbits_codec.c_str());
+        auto adapter = llama_kvbits_model_adapter_build(*this, cparams,
+                params.type_k, params.type_v, params.type_k_swa, params.type_v_swa, *codec);
+        return new llama_kv_cache_latent(*this, params, cparams, std::move(codec), std::move(adapter));
+    }
+
     if (cparams.kv_paged) {
         if (hparams.recurrent_loop) {
             throw std::runtime_error("Gemma 4 Loop requires standard KV replay; paged KV is unsupported");
@@ -3471,6 +3480,14 @@ bool llama_model_reasoning_effort_alpha(const llama_model * model, const char * 
 
 int32_t llama_model_reasoning_effort_count(const llama_model * model) {
     return model->hparams.effort_steering ? (int32_t) model->hparams.n_effort : 0;
+}
+
+uint32_t llama_model_loop_passes(const llama_model * model) {
+    return model->hparams.recurrent_loop ? model->hparams.recurrent_passes : 0;
+}
+
+bool llama_model_has_decision_head(const llama_model * model) {
+    return model->decision_head != nullptr;
 }
 
 const char * llama_model_reasoning_effort_name(const llama_model * model, int32_t i) {

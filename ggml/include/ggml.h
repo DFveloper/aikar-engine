@@ -452,6 +452,10 @@ extern "C" {
         GGML_OP_GLU_BACK,
 
         GGML_OP_PAGED_ATTN,
+        GGML_OP_KVBITS_WRITE,
+        GGML_OP_KVBITS_ATTN,
+        GGML_OP_KVBITS_GATHER,
+        GGML_OP_KVBITS_PACK,
 
         GGML_OP_DISTILLATION,
         GGML_OP_DISTILLATION_BACK,
@@ -2387,6 +2391,61 @@ extern "C" {
 
     GGML_API void ggml_paged_attn_set_n_kv(struct ggml_tensor * a, int32_t n_kv);
     GGML_API void ggml_paged_attn_set_causal(struct ggml_tensor * a, bool causal);
+
+    GGML_API struct ggml_tensor * ggml_kvbits_write(
+            struct ggml_context * ctx,
+            struct ggml_tensor * k_new,
+            struct ggml_tensor * v_new,
+            struct ggml_tensor * exact_k,
+            struct ggml_tensor * exact_v,
+            struct ggml_tensor * map,
+            struct ggml_tensor * writes,
+            int32_t n_writes);
+
+    GGML_API struct ggml_tensor * ggml_kvbits_attn(
+            struct ggml_context * ctx,
+            struct ggml_tensor * q,
+            struct ggml_tensor * payload,
+            struct ggml_tensor * code,
+            struct ggml_tensor * exact_k,
+            struct ggml_tensor * exact_v,
+            struct ggml_tensor * map,
+            struct ggml_tensor * queries,
+            struct ggml_tensor * fence,
+            int32_t mode,
+            int32_t r_a,
+            int32_t r,
+            int32_t h_kv,
+            int32_t d_k,
+            int32_t d_v,
+            int32_t n_rot,
+            int32_t window,
+            bool causal,
+            bool causal_swa,
+            float freq_base,
+            float alpha);
+
+    GGML_API struct ggml_tensor * ggml_kvbits_gather(
+            struct ggml_context * ctx,
+            struct ggml_tensor * exact_k,
+            struct ggml_tensor * exact_v,
+            struct ggml_tensor * map,
+            struct ggml_tensor * refs,
+            struct ggml_tensor * payload,
+            int32_t h_kv,
+            int32_t d_k,
+            int32_t d_v,
+            int32_t r_a,
+            int32_t n_rot,
+            float freq_base);
+
+    GGML_API struct ggml_tensor * ggml_kvbits_pack(
+            struct ggml_context * ctx,
+            struct ggml_tensor * h,
+            struct ggml_tensor * code,
+            struct ggml_tensor * map,
+            struct ggml_tensor * refs,
+            int32_t r);
 
     // q:    [n_embd_k, n_batch, n_head,    ne3 ]
     // k:    [n_embd_k, n_kv,    n_head_kv, ne3 ]

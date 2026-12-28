@@ -11,6 +11,8 @@ file(GLOB LLAMA_MODELS_SOURCES "models/*.cpp")
 set(LLAMA_CORE_SOURCES
     llama.cpp
     llama-adapter.cpp
+    llama-decision.cpp
+    llama-kvbits.cpp
     llama-qlion-adapter.cpp
     llama-arch.cpp
     llama-batch.cpp
@@ -25,6 +27,7 @@ set(LLAMA_CORE_SOURCES
     llama-io.cpp
     llama-block-manager.cpp
     llama-kv-cache-paged.cpp
+    llama-kv-cache-latent.cpp
     llama-kv-cache.cpp
     llama-kv-cache-iswa.cpp
     llama-kv-cache-dsa.cpp

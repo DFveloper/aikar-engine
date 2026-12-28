@@ -5,6 +5,7 @@
 #include "ggml-backend.h"
 #include "ggml-impl.h"
 #include "ggml-paged-prope.h"
+#include "ggml-kvbits-common.h"
 #include "ggml-threading.h"
 #include "ggml-cpu.h"
 #include "ggml.h"
@@ -1173,6 +1174,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "GLU",
     "GLU_BACK",
     "PAGED_ATTN",
+    "KVBITS_WRITE",
+    "KVBITS_ATTN",
+    "KVBITS_GATHER",
+    "KVBITS_PACK",
     "DISTILLATION",
     "DISTILLATION_BACK",
     "TOP_K_STATS",
@@ -1182,7 +1187,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "SIGMOID_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 120, "GGML_OP_COUNT != 120");
+static_assert(GGML_OP_COUNT == 124, "GGML_OP_COUNT != 124");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1308,6 +1313,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "glu(x)",
     "glu_back(dy,x,y)",
     "paged_attn(q,k,v,cache,table,slots,queries)",
+    "kvbits_write(k,v,exact_k,exact_v,map,writes)",
+    "kvbits_attn(q,payload,code,exact_k,exact_v,map,queries,fence)",
+    "kvbits_gather(exact_k,exact_v,map,refs,payload)",
+    "kvbits_pack(h,code,map,refs)",
     "distillation(logits,ids,logp,weights)",
     "distillation_back(logits,ids,logp,weights,grad)",
     "top_k_stats(logits,ids)",
@@ -1317,7 +1326,7 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "sigmoid_back(x)",
 };
 
-static_assert(GGML_OP_COUNT == 120, "GGML_OP_COUNT != 120");
+static_assert(GGML_OP_COUNT == 124, "GGML_OP_COUNT != 124");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -10001,4 +10010,180 @@ void ggml_paged_attn_set_causal(struct ggml_tensor * a, bool causal) {
 void ggml_paged_attn_set_n_kv(struct ggml_tensor * a, int32_t n_kv) {
     GGML_ASSERT(a->op == GGML_OP_PAGED_ATTN && n_kv > 0 && n_kv <= a->src[4]->ne[1]*MIN(ggml_get_op_params_i32(a, 1), 32));
     ggml_set_op_params_i32(a, 3, n_kv);
+}
+
+struct ggml_tensor * ggml_kvbits_write(
+        struct ggml_context * ctx,
+        struct ggml_tensor * k_new,
+        struct ggml_tensor * v_new,
+        struct ggml_tensor * exact_k,
+        struct ggml_tensor * exact_v,
+        struct ggml_tensor * map,
+        struct ggml_tensor * writes,
+        int32_t n_writes) {
+    GGML_ASSERT(k_new->type == GGML_TYPE_F32 && v_new->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(k_new) && ggml_is_contiguous(v_new) && ggml_is_contiguous(map) && ggml_is_contiguous(writes));
+    GGML_ASSERT(k_new->ne[3] == 1 && v_new->ne[3] == 1);
+    GGML_ASSERT(k_new->ne[1] == v_new->ne[1] && k_new->ne[2] == v_new->ne[2]);
+    GGML_ASSERT(exact_k->type == exact_v->type && (exact_k->type == GGML_TYPE_F16 || exact_k->type == GGML_TYPE_Q8_KV));
+    GGML_ASSERT(exact_k->ne[0] == k_new->ne[0] && exact_v->ne[0] == v_new->ne[0]);
+    GGML_ASSERT(exact_k->ne[1] == exact_v->ne[1] && exact_k->ne[2] == k_new->ne[1] && exact_v->ne[2] == v_new->ne[1]);
+    if (exact_k->type == GGML_TYPE_Q8_KV) {
+        GGML_ASSERT(k_new->ne[0] % QK8_KV == 0 && v_new->ne[0] % QK8_KV == 0);
+    }
+    GGML_ASSERT(map->type == GGML_TYPE_I32 && map->ne[0] == GGML_KVBITS_MAP_FIELDS);
+    GGML_ASSERT(writes->type == GGML_TYPE_I32 && writes->ne[0] == 3 && n_writes >= 0 && n_writes <= writes->ne[1]);
+    GGML_ASSERT(k_new->ne[2] <= INT32_MAX && n_writes <= INT32_MAX);
+
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+    result->op      = GGML_OP_KVBITS_WRITE;
+    result->src[0]  = k_new;
+    result->src[1]  = v_new;
+    result->src[2]  = exact_k;
+    result->src[3]  = exact_v;
+    result->src[4]  = map;
+    result->src[5]  = writes;
+    ggml_set_op_params_i32(result, 0, n_writes);
+    return result;
+}
+
+struct ggml_tensor * ggml_kvbits_attn(
+        struct ggml_context * ctx,
+        struct ggml_tensor * q,
+        struct ggml_tensor * payload,
+        struct ggml_tensor * code,
+        struct ggml_tensor * exact_k,
+        struct ggml_tensor * exact_v,
+        struct ggml_tensor * map,
+        struct ggml_tensor * queries,
+        struct ggml_tensor * fence,
+        int32_t mode,
+        int32_t r_a,
+        int32_t r,
+        int32_t h_kv,
+        int32_t d_k,
+        int32_t d_v,
+        int32_t n_rot,
+        int32_t window,
+        bool causal,
+        bool causal_swa,
+        float freq_base,
+        float alpha) {
+    GGML_ASSERT(mode == 0 || mode == 1);
+    GGML_ASSERT(q->type == GGML_TYPE_F32 && ggml_is_contiguous(q));
+    GGML_ASSERT(q->ne[3] == 1 && q->ne[0] == d_k && q->ne[2] <= INT32_MAX);
+    GGML_ASSERT(exact_k->type == exact_v->type && (exact_k->type == GGML_TYPE_F16 || exact_k->type == GGML_TYPE_Q8_KV));
+    GGML_ASSERT(exact_k->ne[0] == d_k && exact_k->ne[2] == h_kv && exact_v->ne[0] == d_v && exact_v->ne[2] == h_kv);
+    GGML_ASSERT(exact_k->ne[1] == exact_v->ne[1] && exact_k->ne[1] > 0);
+    if (exact_k->type == GGML_TYPE_Q8_KV) {
+        GGML_ASSERT(d_k % QK8_KV == 0 && d_v % QK8_KV == 0);
+    }
+    GGML_ASSERT(map->type == GGML_TYPE_I32 && map->ne[0] == GGML_KVBITS_MAP_FIELDS && ggml_is_contiguous(map));
+    GGML_ASSERT(queries->type == GGML_TYPE_I32 && queries->ne[0] == 4 && queries->ne[1] == q->ne[2] && ggml_is_contiguous(queries));
+    if (fence != NULL) {
+        GGML_ASSERT((fence->type == GGML_TYPE_I32 || fence->type == GGML_TYPE_F32) && ggml_nelements(fence) == 1);
+    }
+    GGML_ASSERT(n_rot >= 0 && n_rot <= d_k && n_rot % 2 == 0);
+    GGML_ASSERT(isfinite(freq_base) && freq_base > 0.0f);
+    GGML_ASSERT(isfinite(alpha));
+    if (mode == 1) {
+        GGML_ASSERT(payload != NULL && payload->type == GGML_TYPE_I8);
+        GGML_ASSERT(code != NULL && code->type == GGML_TYPE_I8 && code->ne[1] > 0);
+        GGML_ASSERT(r > 0 && r % 2 == 0 && r_a > 0 && r_a <= r && code->ne[0] >= r / 2);
+    } else {
+        GGML_ASSERT(r_a == 0 && r == 0);
+    }
+    GGML_ASSERT(window >= 0);
+
+    struct ggml_tensor * result = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, d_v, q->ne[1], q->ne[2]);
+    result->op     = GGML_OP_KVBITS_ATTN;
+    result->src[0] = q;
+    result->src[1] = payload;
+    result->src[2] = code;
+    result->src[3] = exact_k;
+    result->src[4] = exact_v;
+    result->src[5] = map;
+    result->src[6] = queries;
+    result->src[7] = fence;
+    ggml_set_op_params_f32(result, 0, alpha);
+    ggml_set_op_params_f32(result, 1, freq_base);
+    ggml_set_op_params_i32(result, 2, mode);
+    ggml_set_op_params_i32(result, 3, r_a);
+    ggml_set_op_params_i32(result, 4, r);
+    ggml_set_op_params_i32(result, 5, h_kv);
+    ggml_set_op_params_i32(result, 6, d_k);
+    ggml_set_op_params_i32(result, 7, d_v);
+    ggml_set_op_params_i32(result, 8, n_rot);
+    ggml_set_op_params_i32(result, 9, window);
+    ggml_set_op_params_i32(result, 10, causal ? 1 : 0);
+    ggml_set_op_params_i32(result, 11, causal_swa ? 1 : 0);
+    return result;
+}
+
+struct ggml_tensor * ggml_kvbits_gather(
+        struct ggml_context * ctx,
+        struct ggml_tensor * exact_k,
+        struct ggml_tensor * exact_v,
+        struct ggml_tensor * map,
+        struct ggml_tensor * refs,
+        struct ggml_tensor * payload,
+        int32_t h_kv,
+        int32_t d_k,
+        int32_t d_v,
+        int32_t r_a,
+        int32_t n_rot,
+        float freq_base) {
+    GGML_ASSERT(exact_k->type == exact_v->type && (exact_k->type == GGML_TYPE_F16 || exact_k->type == GGML_TYPE_Q8_KV));
+    GGML_ASSERT(h_kv > 0 && d_k > 0 && d_v > 0 && r_a > 0 && n_rot >= 0 && n_rot <= d_k && n_rot % 2 == 0);
+    GGML_ASSERT(exact_k->ne[0] == d_k && exact_k->ne[2] == h_kv && exact_v->ne[0] == d_v && exact_v->ne[2] == h_kv);
+    GGML_ASSERT(exact_k->ne[1] == exact_v->ne[1] && exact_k->ne[1] > 0);
+    if (exact_k->type == GGML_TYPE_Q8_KV) {
+        GGML_ASSERT(d_k % QK8_KV == 0 && d_v % QK8_KV == 0);
+    }
+    GGML_ASSERT(map->type == GGML_TYPE_I32 && map->ne[0] == GGML_KVBITS_MAP_FIELDS && ggml_is_contiguous(map));
+    GGML_ASSERT(refs->type == GGML_TYPE_I32 && refs->ne[0] == GGML_KVBITS_ENCODE_FIELDS && ggml_is_contiguous(refs));
+    GGML_ASSERT(payload == NULL || payload->type == GGML_TYPE_I8);
+    if (payload != NULL) {
+        GGML_ASSERT(isfinite(freq_base) && freq_base > 0.0f);
+    }
+
+    const int64_t f_width = (int64_t) h_kv * ((int64_t) d_k + (int64_t) d_v);
+    GGML_ASSERT(f_width > 0 && f_width <= INT32_MAX && refs->ne[1] <= INT32_MAX);
+    struct ggml_tensor * result = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, f_width, refs->ne[1]);
+    result->op     = GGML_OP_KVBITS_GATHER;
+    result->src[0] = exact_k;
+    result->src[1] = exact_v;
+    result->src[2] = map;
+    result->src[3] = refs;
+    result->src[4] = payload;
+    ggml_set_op_params_i32(result, 0, h_kv);
+    ggml_set_op_params_i32(result, 1, d_k);
+    ggml_set_op_params_i32(result, 2, d_v);
+    ggml_set_op_params_i32(result, 3, r_a);
+    ggml_set_op_params_i32(result, 4, n_rot);
+    ggml_set_op_params_i32(result, 5, payload != NULL ? 1 : 0);
+    ggml_set_op_params_f32(result, 6, freq_base);
+    return result;
+}
+
+struct ggml_tensor * ggml_kvbits_pack(
+        struct ggml_context * ctx,
+        struct ggml_tensor * h,
+        struct ggml_tensor * code,
+        struct ggml_tensor * map,
+        struct ggml_tensor * refs,
+        int32_t r) {
+    GGML_ASSERT(h->type == GGML_TYPE_F32 && ggml_is_contiguous(h));
+    GGML_ASSERT(code->type == GGML_TYPE_I8 && ggml_is_contiguous(code) && code->ne[1] > 0);
+    GGML_ASSERT(r > 0 && r % 2 == 0 && h->ne[0] == r && code->ne[0] >= r / 2);
+    GGML_ASSERT(map->type == GGML_TYPE_I32 && map->ne[0] == GGML_KVBITS_MAP_FIELDS && ggml_is_contiguous(map));
+    GGML_ASSERT(refs->type == GGML_TYPE_I32 && refs->ne[0] == GGML_KVBITS_ENCODE_FIELDS && refs->ne[1] == h->ne[1] && ggml_is_contiguous(refs));
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
+    result->op     = GGML_OP_KVBITS_PACK;
+    result->src[0] = h;
+    result->src[1] = code;
+    result->src[2] = map;
+    result->src[3] = refs;
+    ggml_set_op_params_i32(result, 0, r);
+    return result;
 }

@@ -644,6 +644,7 @@ struct common_params {
     bool kv_paged           = false;
     uint32_t kv_paged_block_size = 16;
     uint32_t kv_paged_n_blocks = 0;
+    std::string kvbits_codec;
     bool kv_unified        = false; // enable unified KV cache
 
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix

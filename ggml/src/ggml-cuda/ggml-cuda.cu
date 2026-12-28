@@ -86,6 +86,7 @@
 #include "ggml-cuda/set-rows.cuh"
 #include "ggml-cuda/pad_reflect_1d.cuh"
 #include "ggml-cuda/pagedattn.cuh"
+#include "ggml-cuda/kvbits.cuh"
 #include "ggml-cuda/solve_tri.cuh"
 #include "ggml-cuda/tri.cuh"
 #include "ggml-cuda/cumsum.cuh"
@@ -2647,6 +2648,18 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_PAGED_ATTN:
             ggml_cuda_op_paged_attn(ctx, dst);
             break;
+        case GGML_OP_KVBITS_WRITE:
+            ggml_cuda_op_kvbits_write(ctx, dst);
+            break;
+        case GGML_OP_KVBITS_ATTN:
+            ggml_cuda_op_kvbits_attn(ctx, dst);
+            break;
+        case GGML_OP_KVBITS_GATHER:
+            ggml_cuda_op_kvbits_gather(ctx, dst);
+            break;
+        case GGML_OP_KVBITS_PACK:
+            ggml_cuda_op_kvbits_pack(ctx, dst);
+            break;
         case GGML_OP_SOLVE_TRI:
             ggml_cuda_op_solve_tri(ctx, dst);
             break;
@@ -4774,6 +4787,34 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return op->src[0]->ne[0] <= 1024 && op->src[0]->ne[0] % 32 == 0 &&
                 (op->src[3]->type == GGML_TYPE_F16 || op->src[3]->type == GGML_TYPE_Q8_KV ||
                  op->src[3]->type == GGML_TYPE_Q4_0 || op->src[3]->type == GGML_TYPE_IQ4_NL);
+        case GGML_OP_KVBITS_WRITE:
+            return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                (op->src[2]->type == GGML_TYPE_F16 || op->src[2]->type == GGML_TYPE_Q8_KV) &&
+                op->src[2]->type == op->src[3]->type && op->src[4]->type == GGML_TYPE_I32 &&
+                op->src[5]->type == GGML_TYPE_I32;
+        case GGML_OP_KVBITS_ATTN: {
+            const int r_a = ggml_get_op_params_i32(op, 3);
+            const int d_k = op->src[0]->ne[0];
+            const int d_v = op->ne[0];
+            const bool q8 = op->src[3]->type == GGML_TYPE_Q8_KV;
+            const bool type_ok = (op->src[3]->type == GGML_TYPE_F16 || q8) && op->src[3]->type == op->src[4]->type;
+            const bool dims_ok = (!q8 || (d_k % QK8_KV == 0 && d_v % QK8_KV == 0));
+            const bool shared_ok = r_a >= 0 && r_a <= 4096 && d_k <= 4096 && d_v <= 4096;
+            if (!(type_ok && dims_ok && shared_ok && op->src[0]->type == GGML_TYPE_F32 &&
+                    op->src[5]->type == GGML_TYPE_I32 && op->src[6]->type == GGML_TYPE_I32)) {
+                return false;
+            }
+            const size_t shared_bytes = (2*size_t(d_k) + 3*size_t(r_a) + size_t(d_v) + 1096)*sizeof(float);
+            return shared_bytes <= ggml_cuda_info().devices[dev_ctx->device].smpbo;
+        }
+        case GGML_OP_KVBITS_GATHER:
+            return (op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_Q8_KV) &&
+                op->src[0]->type == op->src[1]->type && op->src[2]->type == GGML_TYPE_I32 &&
+                op->src[3]->type == GGML_TYPE_I32 &&
+                (op->src[4] == nullptr || op->src[4]->type == GGML_TYPE_I8);
+        case GGML_OP_KVBITS_PACK:
+            return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_I8 &&
+                op->src[2]->type == GGML_TYPE_I32 && op->src[3]->type == GGML_TYPE_I32;
         case GGML_OP_FLASH_ATTN_EXT:
             return op->src[0]->type == GGML_TYPE_F32 && ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
         case GGML_OP_FLASH_ATTN_BACK:

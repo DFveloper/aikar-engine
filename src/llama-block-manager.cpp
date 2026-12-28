@@ -2,6 +2,7 @@
 
 #include "llama-impl.h"
 
+#include <algorithm>
 #include <cmath>
 
 void llama_block_manager::init(uint32_t n_gpu, uint32_t n_cpu, float watermark) {
@@ -95,6 +96,23 @@ void llama_block_manager::release_gpu_blocks(const physical_block_ids & freed_bl
             free_gpu_ids.push_back(id);
         }
     }
+}
+
+void llama_block_manager::claim_gpu_block(uint32_t block) {
+    GGML_ASSERT(try_claim_gpu_block(block));
+}
+
+bool llama_block_manager::try_claim_gpu_block(uint32_t block) {
+    if (block >= gpu_registry.size() || gpu_registry[block].ref_count != 0) {
+        return false;
+    }
+    const auto it = std::find(free_gpu_ids.begin(), free_gpu_ids.end(), block);
+    if (it == free_gpu_ids.end()) {
+        return false;
+    }
+    free_gpu_ids.erase(it);
+    gpu_registry[block].ref_count = 1;
+    return true;
 }
 
 void llama_block_manager::release_cpu_blocks(const physical_block_ids & freed_blocks_ids) {
