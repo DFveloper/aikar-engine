@@ -1,6 +1,7 @@
 #include "llama-kvbits.h"
 #include "llama-model.h"
 #include "llama-cparams.h"
+#include "ggml-alloc.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -75,6 +76,7 @@ int main(int argc, char ** argv) {
         std::fprintf(stderr, "usage: %s ADAPTER_SIDECAR\n", argv[0]);
         return 2;
     }
+    ggml_backend_load_all();
     llama_backend_init();
     auto codec = llama_kvbits_codec_load(argv[1]);
     require(codec->sources.size() == 5, "adapter source count");
@@ -118,6 +120,41 @@ int main(int argc, char ** argv) {
         require(one_pass.n_logical_readers == 30, "non-loop reader count");
         require(one_pass.n_full_readers == 5 && one_pass.n_swa_readers == 25, "non-loop reader split");
         (void) bad_scale;
+    }
+
+    {
+        auto params = llama_model_default_params();
+        params.no_alloc = true;
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_GEMMA4, params));
+        init_gemma4_model(*model, false);
+        const auto cp = default_cparams();
+        auto factors_codec = *codec;
+        factors_codec.sources[0].freq_factors = {2.0f, 3.0f};
+        ggml_context_ptr ctx(ggml_init({2*ggml_tensor_overhead(), nullptr, true}));
+        require(bool(ctx), "RoPE tensor context");
+        auto * factors = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 2);
+        model->layers[5].rope_freqs = factors;
+        require(!rejected(*model, cp, GGML_TYPE_F16, factors_codec), "memory estimation must not read unallocated RoPE factors");
+        factors_codec.sources[0].freq_factors.push_back(4.0f);
+        require(rejected(*model, cp, GGML_TYPE_F16, factors_codec), "memory estimation must reject wrong RoPE factor count");
+        factors_codec.sources[0].freq_factors.pop_back();
+        factors->type = GGML_TYPE_F16;
+        require(rejected(*model, cp, GGML_TYPE_F16, factors_codec), "memory estimation must reject wrong RoPE factor type");
+        factors->type = GGML_TYPE_F32;
+
+        auto * cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+        require(cpu != nullptr, "CPU backend");
+        ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_dev_buffer_type(cpu)));
+        require(bool(buffer), "RoPE tensor buffer");
+        const float values[] = {2.0f, 3.0f};
+        ggml_backend_tensor_set(factors, values, 0, sizeof(values));
+        params.no_alloc = false;
+        std::unique_ptr<llama_model> loaded(llama_model_create(LLM_ARCH_GEMMA4, params));
+        init_gemma4_model(*loaded, false);
+        loaded->layers[5].rope_freqs = factors;
+        require(!rejected(*loaded, cp, GGML_TYPE_F16, factors_codec), "allocated matching RoPE factors");
+        factors_codec.sources[0].freq_factors[0] = 1.0f;
+        require(rejected(*loaded, cp, GGML_TYPE_F16, factors_codec), "allocated mismatched RoPE factors must fail");
     }
 
     llama_backend_free();

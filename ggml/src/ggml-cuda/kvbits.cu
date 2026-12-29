@@ -69,7 +69,13 @@ static __device__ __forceinline__ int kvbits_tree_size(int count) {
     return size;
 }
 
-static __device__ __forceinline__ int kvbits_code_z(const uint8_t * row, int index) {
+static __device__ __forceinline__ float kvbits_code_z(const uint8_t * row, int index, bool q4) {
+    if (q4) {
+        const block_q4_0 * block = reinterpret_cast<const block_q4_0 *>(row) + index / QK4_0;
+        const int j = index % QK4_0;
+        const int u = j < 16 ? block->qs[j] & 15 : block->qs[j - 16] >> 4;
+        return __half2float(block->d)*float(u - 8);
+    }
     const uint8_t byte = row[index >> 1];
     const int u = (index & 1) ? (byte >> 4) : (byte & 15);
     return 2*u - 15;
@@ -246,7 +252,7 @@ static __global__ void kvbits_pack_kernel(
         const float * h, size_t h_stride, uint8_t * code, size_t code_row_stride, size_t code_page_stride,
         int code_row_bytes, int code_rows, int code_pages,
         const char * map, size_t map_row_stride, size_t map_seq_stride,
-        const int32_t * refs, size_t refs_stride, int r, float * fence) {
+        const int32_t * refs, size_t refs_stride, int r, bool q4, float * fence) {
     if (blockIdx.x == 0 && threadIdx.x == 0 && fence != nullptr) {
         fence[0] = 0.0f;
     }
@@ -272,6 +278,29 @@ static __global__ void kvbits_pack_kernel(
     }
     __syncthreads();
     const float * src = reinterpret_cast<const float *>(reinterpret_cast<const char *>(h) + size_t(n)*h_stride);
+    if (q4) {
+        for (int i = threadIdx.x; i < r/QK4_0; i += blockDim.x) {
+            const float * x = src + i*QK4_0;
+            float amax = 0.0f;
+            float vmax = 0.0f;
+            for (int j = 0; j < QK4_0; ++j) {
+                if (amax < fabsf(x[j])) {
+                    amax = fabsf(x[j]);
+                    vmax = x[j];
+                }
+            }
+            const float d = vmax / -8.0f;
+            const float id = d != 0.0f ? __fdiv_rn(1.0f, d) : 0.0f;
+            block_q4_0 * block = reinterpret_cast<block_q4_0 *>(out) + i;
+            block->d = __float2half_rn(d);
+            for (int j = 0; j < QK4_0/2; ++j) {
+                const int u0 = min(15, int(__fadd_rn(__fmul_rn(x[j], id), 8.5f)));
+                const int u1 = min(15, int(__fadd_rn(__fmul_rn(x[j + 16], id), 8.5f)));
+                block->qs[j] = uint8_t(u0 | (u1 << 4));
+            }
+        }
+        return;
+    }
     for (int i = threadIdx.x; i < r/2; i += blockDim.x) {
         const float q0 = rintf((src[2*i] + 15.0f) * 0.5f);
         const float q1 = rintf((src[2*i + 1] + 15.0f) * 0.5f);
@@ -294,7 +323,7 @@ static __global__ void kvbits_attn_kernel(
         const int32_t * queries, size_t query_stride,
         float * dst, size_t dst_token_stride, size_t dst_head_stride,
         int h_q, int h_kv, int d_k, int d_v, int n_rot, int r_a, int window,
-        bool causal, bool causal_swa, float freq_base, float alpha) {
+        bool causal, bool causal_swa, float freq_base, float alpha, bool q4) {
     const int t = blockIdx.x;
     const int hq = blockIdx.y;
     const int hkv = hq / (h_q / h_kv);
@@ -367,7 +396,7 @@ static __global__ void kvbits_attn_kernel(
                 const uint8_t * row_ptr = code + size_t(page)*code_page_stride + size_t(row)*code_row_stride;
                 float dot = 0.0f;
                 for (int a = 0; a < r_a; ++a) {
-                    dot += qlat[a]*float(kvbits_code_z(row_ptr, indices[a]));
+                    dot += qlat[a]*float(kvbits_code_z(row_ptr, indices[a], q4));
                 }
                 const float mean = kvbits_dot_q_mu(q_ptr, mu + size_t(hkv)*d_k, inv_freq, d_k, n_rot,
                         rec[GGML_KVBITS_MAP_POS_ENC]);
@@ -471,7 +500,7 @@ static __global__ void kvbits_attn_kernel(
                             const uint8_t * row_ptr = code + size_t(page)*code_page_stride + size_t(row)*code_row_stride;
                             float dot = 0.0f;
                             for (int a = 0; a < r_a; ++a) {
-                                dot += qlat_eff[a]*float(kvbits_code_z(row_ptr, indices[a]));
+                                dot += qlat_eff[a]*float(kvbits_code_z(row_ptr, indices[a], q4));
                             }
                             float q_bias = 0.0f;
                             for (int d = 0; d < d_k; ++d) {
@@ -645,7 +674,7 @@ static __global__ void kvbits_attn_kernel(
                     }
                     const uint8_t * row_ptr = code + size_t(page)*code_page_stride + size_t(row)*code_row_stride;
                     for (int a = tid; a < r_a; a += blockDim.x) {
-                        u_acc[a] += p*float(kvbits_code_z(row_ptr, indices[a]));
+                        u_acc[a] += p*float(kvbits_code_z(row_ptr, indices[a], q4));
                     }
                     continue;
                 }
@@ -791,7 +820,7 @@ static void launch_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             (const char *) map->data, map->nb[1], map->nb[2],
             (const int32_t *) queries->data, queries->nb[1],
             (float *) dst->data, dst->nb[2]/sizeof(float), dst->nb[1]/sizeof(float),
-            h_q, h_kv, d_k, d_v, n_rot, r_a, window, causal, causal_swa, freq_base, alpha);
+            h_q, h_kv, d_k, d_v, n_rot, r_a, window, causal, causal_swa, freq_base, alpha, ggml_get_op_params_i32(dst, 12) == 1);
     GGML_UNUSED(r);
     GGML_UNUSED(dst->src[7]);
 }
@@ -847,6 +876,6 @@ void ggml_cuda_op_kvbits_pack(ggml_backend_cuda_context & ctx, ggml_tensor * dst
             (uint8_t *) code->data, code->nb[1], code->nb[2],
             (int) code->ne[0], (int) code->ne[1], (int) code->ne[2],
             (const char *) map->data, map->nb[1], map->nb[2],
-            (const int32_t *) refs->data, refs->nb[1], r, (float *) dst->data);
+            (const int32_t *) refs->data, refs->nb[1], r, ggml_get_op_params_i32(dst, 1) == 1, (float *) dst->data);
     CUDA_CHECK(cudaGetLastError());
 }

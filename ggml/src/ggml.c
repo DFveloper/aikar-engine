@@ -10166,6 +10166,19 @@ struct ggml_tensor * ggml_kvbits_gather(
     return result;
 }
 
+void ggml_kvbits_set_type(struct ggml_tensor * tensor, enum ggml_type type) {
+    GGML_ASSERT(type == GGML_TYPE_I8 || type == GGML_TYPE_Q4_0);
+    GGML_ASSERT(tensor->op == GGML_OP_KVBITS_PACK || tensor->op == GGML_OP_KVBITS_ATTN);
+    const bool pack = tensor->op == GGML_OP_KVBITS_PACK;
+    const int32_t r = ggml_get_op_params_i32(tensor, pack ? 0 : 4);
+    if (type == GGML_TYPE_Q4_0) {
+        const struct ggml_tensor * code = tensor->src[pack ? 1 : 2];
+        GGML_ASSERT(r > 0 && r % QK4_0 == 0 && code != NULL);
+        GGML_ASSERT(code->ne[0] >= (r / QK4_0) * (int64_t) sizeof(block_q4_0));
+    }
+    ggml_set_op_params_i32(tensor, pack ? 1 : 12, type == GGML_TYPE_Q4_0 ? 1 : 0);
+}
+
 struct ggml_tensor * ggml_kvbits_pack(
         struct ggml_context * ctx,
         struct ggml_tensor * h,

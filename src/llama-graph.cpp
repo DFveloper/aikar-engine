@@ -5935,6 +5935,7 @@ ggml_tensor * llm_graph_context::build_kvbits_encode(llm_graph_input_attn_kv_lat
     h = ggml_add(ctx0, h, kv->e_bias_eff());
     ggml_tensor * fence = ggml_kvbits_pack(ctx0, h, kv->code_pool(), kv->map_full(), inp->encode_refs,
             int32_t(codec.r));
+    ggml_kvbits_set_type(fence, codec.quantization == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_I8);
     ggml_set_name(fence, "kvbits_encode_fence");
     cb(fence, "kvbits_encode", -1);
     return fence;
@@ -5997,6 +5998,7 @@ ggml_tensor * llm_graph_context::build_attn(
                 kv->exact_k(il), kv->exact_v(il), kv->map_full(), inp->queries, fence,
                 1, source.r_a, int32_t(kv->codec().r), source.h_kv, source.d_k, source.d_v,
                 source.n_rot, 0, causal, causal_swa, source.freq_base, kq_scale);
+        ggml_kvbits_set_type(cur, kv->codec().quantization == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_I8);
     }
     cb(cur, "kvbits_kqv_out", il);
     cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]);

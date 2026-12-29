@@ -3191,6 +3191,9 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
 llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
     if (!cparams.kvbits_codec.empty()) {
         auto codec = llama_kvbits_codec_load(cparams.kvbits_codec.c_str());
+        if (codec->quantization != cparams.kvbits_type) {
+            throw std::runtime_error("KVBits sidecar quantization does not match --kvbits-type");
+        }
         auto adapter = llama_kvbits_model_adapter_build(*this, cparams,
                 params.type_k, params.type_v, params.type_k_swa, params.type_v_swa, *codec);
         return new llama_kv_cache_latent(*this, params, cparams, std::move(codec), std::move(adapter));

@@ -3308,8 +3308,8 @@ int main(int argc, char ** argv) {
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_FINETUNE_QLORA)) {
         return 1;
     }
-    if (ggml_opt_optimizer_is_qlion(params.optimizer)) {
-        LOG_ERR("%s: qlion is only supported by llama-finetune-qlion\n", __func__);
+    if (ggml_opt_optimizer_is_qat(params.optimizer)) {
+        LOG_ERR("%s: QAT optimizers are only supported by llama-finetune-qlion\n", __func__);
         return 1;
     }
 

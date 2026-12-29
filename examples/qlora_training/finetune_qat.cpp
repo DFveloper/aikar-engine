@@ -7,6 +7,10 @@
 #include "qlion-adapter.h"
 #include "mixed-cache.h"
 
+#include <cerrno>
+#include <cstdlib>
+#include <ctime>
+
 static int64_t train_sample_split_by_conversation(
         const std::vector<training_sample> & samples,
         float                                val_split,
@@ -107,7 +111,7 @@ static bool qat_name_filter(const ggml_tensor * tensor, const qat_param_filter_c
         if (end != tensor->name + 4 && *end == '.' && layer >= 0 && layer < filter.freeze_layers) return false;
     }
     if (filter.loop_only) return strncmp(tensor->name, "recurrent_adapter.", 18) == 0;
-    return !(filter.tied_embedding && strcmp(tensor->name, "token_embd.weight") == 0);
+    return true;
 }
 
 static bool qat_param_filter(const ggml_tensor * tensor, void * userdata) {
@@ -210,6 +214,12 @@ static ggml_opt_optimizer_params qat_opt_lr_pars(
     result.qlion_qat.alpha =
         schedule.current_lr;
 
+    result.adamw.alpha =
+        schedule.current_lr;
+
+    result.adamw.wd =
+        schedule.lr->wd;
+
     result.qlion_qat.wd =
         schedule.lr->wd;
 
@@ -250,6 +260,7 @@ static bool qat_save_state(
     struct ggml_context * tensor_ctx = ggml_init(meta_params);
     struct gguf_context * gctx = gguf_init_empty();
     gguf_set_val_str(gctx, "general.type", "optimizer");
+    const bool adamw_qat = config.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
     gguf_set_val_u32(gctx, "training.qat.version", 1);
     gguf_set_val_str(gctx, "training.qat.quant_type", quant_type.c_str());
     gguf_set_val_str(gctx, "training.qat.optimizer", ggml_opt_optimizer_name(config.optimizer));
@@ -285,8 +296,8 @@ static bool qat_save_state(
         }
     }
     gguf_set_val_u32(gctx, "training.dataset.window_stride", std::max(1, loop_only ? config.n_ctx : config.n_ctx / 2));
-    gguf_set_val_str(gctx, "training.qat.momentum_type", all_float ? "f32" : all_quantized ? momentum_type_name : "per_tensor");
-    gguf_set_val_str(gctx, "training.qat.residual_type", all_float ? "none" : all_quantized ? residual_type_name : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.momentum_type", adamw_qat ? "f32" : all_float ? "f32" : all_quantized ? momentum_type_name : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.residual_type", adamw_qat ? "f32" : all_float ? "none" : all_quantized ? residual_type_name : "per_tensor");
     gguf_set_val_i64(gctx, "training.qat.state_count", count);
     gguf_set_val_i64(gctx, "training.optimizer.step", llama_opt_step(lctx));
     gguf_set_val_i64(gctx, "training.scheduler.step", schedule_step);
@@ -299,6 +310,23 @@ static bool qat_save_state(
         struct ggml_tensor * residual = llama_opt_qat_state_residual(lctx, i);
         const std::string param_key = "training.qat.param." + std::to_string(i);
         gguf_set_val_str(gctx, param_key.c_str(), param->name);
+        if (adamw_qat) {
+            struct ggml_tensor * master = llama_opt_qat_state_master(lctx, i);
+            GGML_ASSERT(master && momentum && residual && master->type == GGML_TYPE_F32);
+            struct ggml_tensor * master_meta = ggml_new_tensor(tensor_ctx, master->type, GGML_MAX_DIMS, master->ne);
+            ggml_format_name(master_meta, "qat.w.%06ld", (long) i);
+            gguf_add_tensor(gctx, master_meta);
+            sources.push_back(master);
+            struct ggml_tensor * momentum_meta = ggml_new_tensor(tensor_ctx, momentum->type, GGML_MAX_DIMS, momentum->ne);
+            ggml_format_name(momentum_meta, "qat.m.%06ld", (long) i);
+            gguf_add_tensor(gctx, momentum_meta);
+            sources.push_back(momentum);
+            struct ggml_tensor * velocity_meta = ggml_new_tensor(tensor_ctx, residual->type, GGML_MAX_DIMS, residual->ne);
+            ggml_format_name(velocity_meta, "qat.v.%06ld", (long) i);
+            gguf_add_tensor(gctx, velocity_meta);
+            sources.push_back(residual);
+            continue;
+        }
         struct ggml_tensor * momentum_meta = ggml_new_tensor(tensor_ctx, momentum->type, GGML_MAX_DIMS, momentum->ne);
         ggml_format_name(momentum_meta, "qat.m.%06ld", (long) i);
         gguf_add_tensor(gctx, momentum_meta);
@@ -468,6 +496,7 @@ static bool qat_load_state(
     const size_t chunk_max = 16 * 1024 * 1024;
     std::vector<uint8_t> data(chunk_max);
     std::vector<uint8_t> check_data(chunk_max);
+    const bool adamw_qat = config.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
     for (int64_t i = 0; i < current_count; ++i) {
         const int64_t saved_index = saved_indices[i];
         if (saved_index < 0) {
@@ -485,16 +514,22 @@ static bool qat_load_state(
         struct ggml_tensor * param = llama_opt_qat_state_param(lctx, i);
         struct ggml_tensor * momentum = llama_opt_qat_state_momentum(lctx, i);
         struct ggml_tensor * residual = llama_opt_qat_state_residual(lctx, i);
+        struct ggml_tensor * master = llama_opt_qat_state_master(lctx, i);
         char momentum_name[32];
         char residual_name[32];
+        char master_name[32];
         snprintf(momentum_name, sizeof(momentum_name), "qat.m.%06ld", (long) saved_index);
-        snprintf(residual_name, sizeof(residual_name), "qat.r.%06ld", (long) saved_index);
+        snprintf(residual_name, sizeof(residual_name), adamw_qat ? "qat.v.%06ld" : "qat.r.%06ld", (long) saved_index);
+        snprintf(master_name, sizeof(master_name), "qat.w.%06ld", (long) saved_index);
         struct ggml_tensor * momentum_saved = ggml_get_tensor(data_ctx, momentum_name);
         struct ggml_tensor * residual_saved = ggml_get_tensor(data_ctx, residual_name);
+        struct ggml_tensor * master_saved = adamw_qat ? ggml_get_tensor(data_ctx, master_name) : nullptr;
         if (key < 0 || strcmp(gguf_get_val_str(gctx, key), param->name) != 0 || !momentum_saved || bool(residual) != bool(residual_saved) ||
             momentum_saved->type != momentum->type || (residual && residual_saved->type != residual->type) ||
             !ggml_are_same_shape(momentum_saved, momentum) || (residual && !ggml_are_same_shape(residual_saved, residual)) ||
-            ggml_nbytes(momentum_saved) != ggml_nbytes(momentum) || (residual && ggml_nbytes(residual_saved) != ggml_nbytes(residual))) {
+            ggml_nbytes(momentum_saved) != ggml_nbytes(momentum) || (residual && ggml_nbytes(residual_saved) != ggml_nbytes(residual)) ||
+            (adamw_qat && (!master || !master_saved || master_saved->type != master->type || !ggml_are_same_shape(master_saved, master) ||
+                ggml_nbytes(master_saved) != ggml_nbytes(master)))) {
             LOG_ERR("state %ld does not match parameter %s\n", (long) i, param->name);
             gguf_free(gctx);
             ggml_free(data_ctx);
@@ -502,20 +537,31 @@ static bool qat_load_state(
         }
         const size_t momentum_bytes = ggml_nbytes(momentum);
         const size_t residual_bytes = residual ? ggml_nbytes(residual) : 0;
-        struct ggml_tensor * lr_state = llama_opt_qat_state_lr_scale(lctx, i);
-        char lr_name[32];
-        snprintf(lr_name, sizeof(lr_name), "qat.lr.%06ld", (long) saved_index);
-        struct ggml_tensor * lr_saved = ggml_get_tensor(data_ctx, lr_name);
-        if (lr_state && (!lr_saved || lr_saved->type != GGML_TYPE_F32 || ggml_nelements(lr_saved) != 2)) {
-            LOG_ERR("checkpoint lacks adaptive LR state for %s\n", param->name);
-            gguf_free(gctx);
-            ggml_free(data_ctx);
-            return false;
+        std::vector<struct ggml_tensor *> targets;
+        std::vector<struct ggml_tensor *> saved;
+        std::vector<size_t> sizes;
+        bool adaptive_lr_state = false;
+        if (adamw_qat) {
+            targets = { master, momentum, residual };
+            saved = { master_saved, momentum_saved, residual_saved };
+            sizes = { ggml_nbytes(master), momentum_bytes, residual_bytes };
+        } else {
+            struct ggml_tensor * lr_state = llama_opt_qat_state_lr_scale(lctx, i);
+            char lr_name[32];
+            snprintf(lr_name, sizeof(lr_name), "qat.lr.%06ld", (long) saved_index);
+            struct ggml_tensor * lr_saved = ggml_get_tensor(data_ctx, lr_name);
+            if (lr_state && (!lr_saved || lr_saved->type != GGML_TYPE_F32 || ggml_nelements(lr_saved) != 2)) {
+                LOG_ERR("checkpoint lacks adaptive LR state for %s\n", param->name);
+                gguf_free(gctx);
+                ggml_free(data_ctx);
+                return false;
+            }
+            targets = { momentum, residual, lr_state };
+            saved = { momentum_saved, residual_saved, lr_saved };
+            sizes = { momentum_bytes, residual_bytes, 2 * sizeof(float) };
+            adaptive_lr_state = lr_state != nullptr;
         }
-        struct ggml_tensor * targets[] = { momentum, residual, lr_state };
-        struct ggml_tensor * saved[] = { momentum_saved, residual_saved, lr_saved };
-        const size_t sizes[] = { momentum_bytes, residual_bytes, 2 * sizeof(float) };
-        for (int state = 0; state < (lr_state ? 3 : 2); ++state) {
+        for (size_t state = 0; state < targets.size(); ++state) {
             if (!targets[state]) continue;
             const int64_t tensor_id = gguf_find_tensor(gctx, saved[state]->name);
             GGML_ASSERT(tensor_id >= 0);
@@ -530,7 +576,7 @@ static bool qat_load_state(
                     ggml_free(data_ctx);
                     return false;
                 }
-                if (state == 2) {
+                if (!adamw_qat && adaptive_lr_state && state == 2) {
                     float lr[2];
                     memcpy(lr, data.data(), sizeof(lr));
                     if (!std::isfinite(lr[0]) || lr[0] < 0 || !std::isfinite(lr[1]) ||
@@ -739,7 +785,10 @@ struct qat_callback_context {
     const common_qlion_snapshot * adapter_base;
     const std::vector<ggml_tensor *> * adapter_tensors;
     double update_loss = 0.0;
+    uint64_t stop_at_unix = 0;
 };
+
+struct qat_stop_requested {};
 
 static thread_local struct qat_callback_context * g_qat_callback = nullptr;
 
@@ -887,15 +936,21 @@ static void qat_epoch_callback(
             LOG_ERR("checkpoint set failed at step %ld window %ld\n", (long) step, (long) window);
         }
     }
+    if (g_qat_callback->stop_at_unix > 0 &&
+            (uint64_t) std::time(nullptr) >= g_qat_callback->stop_at_unix) {
+        throw qat_stop_requested{};
+    }
 }
 
 static void qat_print_memory(struct llama_context * lctx, const struct qat_model_info & model_info) {
+    uint64_t master_bytes = 0;
     uint64_t momentum_bytes = 0;
     uint64_t residual_bytes = 0;
     uint64_t dense_gradient_bytes = 0;
     uint64_t lr_scale_bytes = 0;
     uint64_t sparse_gradient_bytes = 0;
     for (int64_t i = 0; i < llama_opt_qat_state_count(lctx); ++i) {
+        if (auto * master = llama_opt_qat_state_master(lctx, i)) master_bytes += ggml_nbytes(master);
         momentum_bytes += ggml_nbytes(llama_opt_qat_state_momentum(lctx, i));
         if (auto * residual = llama_opt_qat_state_residual(lctx, i)) residual_bytes += ggml_nbytes(residual);
         const auto * lr_scale = llama_opt_qat_state_lr_scale(lctx, i);
@@ -928,13 +983,13 @@ static void qat_print_memory(struct llama_context * lctx, const struct qat_model
             device_used_bytes = total_bytes - free_bytes;
         }
     }
-    LOG_INF("memory: base_quantized=%llu momentum=%llu residual=%llu lr_scale=%llu dense_gradient_q8_0=%llu sparse_gradient_q8_0=%llu nonquantized_model=%llu context=%llu compute_workspace=%llu persistent_qat=%llu device_used=%zu\n",
-        (unsigned long long) model_info.quantized_bytes, (unsigned long long) momentum_bytes,
+    LOG_INF("memory: base_quantized=%llu master_f32=%llu momentum=%llu residual=%llu lr_scale=%llu dense_gradient_q8_0=%llu sparse_gradient_q8_0=%llu nonquantized_model=%llu context=%llu compute_workspace=%llu persistent_qat=%llu device_used=%zu\n",
+        (unsigned long long) model_info.quantized_bytes, (unsigned long long) master_bytes, (unsigned long long) momentum_bytes,
         (unsigned long long) residual_bytes, (unsigned long long) lr_scale_bytes, (unsigned long long) dense_gradient_bytes,
         (unsigned long long) sparse_gradient_bytes,
         (unsigned long long) model_info.nonquantized_bytes,
         (unsigned long long) context_bytes, (unsigned long long) compute_bytes,
-        (unsigned long long) (model_info.quantized_bytes + momentum_bytes + residual_bytes + lr_scale_bytes + dense_gradient_bytes + sparse_gradient_bytes),
+        (unsigned long long) (model_info.quantized_bytes + master_bytes + momentum_bytes + residual_bytes + lr_scale_bytes + dense_gradient_bytes + sparse_gradient_bytes),
         device_used_bytes);
 }
 
@@ -977,6 +1032,18 @@ int main(int argc, char ** argv) {
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_FINETUNE_QAT)) {
         return 1;
     }
+    uint64_t stop_at_unix = 0;
+    if (const char * stop_env = std::getenv("QAT_STOP_AT_UNIX")) {
+        errno = 0;
+        char * end = nullptr;
+        const unsigned long long parsed = std::strtoull(stop_env, &end, 10);
+        if (errno != 0 || !end || *end != '\0' || parsed == 0) {
+            LOG_ERR("QAT_STOP_AT_UNIX must be a positive Unix timestamp\n");
+            return 1;
+        }
+        stop_at_unix = (uint64_t) parsed;
+        LOG_INF("stop_at_unix: %llu\n", (unsigned long long) stop_at_unix);
+    }
     if ((!params.distill_cache.empty() || params.distill_max_windows) &&
             (params.critical_token_mode != "none" || params.mtp_mode != "off")) {
         LOG_ERR("distillation does not support critical-token weighting or MTP\n");
@@ -994,11 +1061,14 @@ int main(int argc, char ** argv) {
         LOG_ERR("training does not accept GRPO or LoRA adapters\n");
         return 1;
     }
-    if (!ggml_opt_optimizer_is_qlion(params.optimizer)) {
-        LOG_ERR("training only supports --optimizer qlion or qlion2\n");
+    if (!ggml_opt_optimizer_is_qat(params.optimizer)) {
+        LOG_ERR("training only supports --optimizer qlion, qlion2, or adamw_ste_qat\n");
         return 1;
     }
-    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && params.qat_lr_scale_unit != 2 && params.qat_lr_scale_unit != 3) {
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) {
+        params.qat_lr_scale_unit = 0;
+        params.qat_lr_scale_warmup = 0;
+    } else if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && params.qat_lr_scale_unit != 2 && params.qat_lr_scale_unit != 3) {
         params.qat_lr_scale_unit = 32;
     }
     if ((params.qat_lr_scale_unit == 2 || params.qat_lr_scale_unit == 3) && (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_warmup)) {
@@ -1372,7 +1442,7 @@ int main(int argc, char ** argv) {
         llama_opt_step(params.mtp_mode == "only" ? mtp.ctx.get() : lctx),
         llama_opt_step(params.mtp_mode == "only" ? mtp.ctx.get() : lctx),
         result_eval, idata_split, ndata,
-        params.save_first_at > schedule.step, &adapter_base, &adapter_tensors
+        params.save_first_at > schedule.step, &adapter_base, &adapter_tensors, 0.0, stop_at_unix
     };
     g_qat_callback = &callback_ctx;
     if (params.shuffle_dataset) {
@@ -1388,9 +1458,12 @@ int main(int argc, char ** argv) {
         const int64_t start = params.lr.epoch == resume.epoch ? resume.window : 0;
         callback_ctx.epoch = params.lr.epoch;
         callback_ctx.window_start = start;
+        bool stopped_early = false;
         try {
             llama_opt_epoch_range(lctx, dataset, result_train, result_eval, start, idata_split,
                 qat_epoch_callback, ggml_opt_epoch_callback_progress_bar, params.shuffle_dataset);
+        } catch (const qat_stop_requested &) {
+            stopped_early = true;
         } catch (const std::exception & e) {
             LOG_ERR("training failed: %s\n", e.what());
             return 1;
@@ -1403,6 +1476,15 @@ int main(int argc, char ** argv) {
             params.mtp_mode == "only" ? mtp.ctx.get() : lctx);
         LOG_INF("epoch: epoch=%d/%d loss=%.8f uncertainty=%.8f optimizer_step=%ld\n",
             params.lr.epoch + 1, params.lr.epochs, train_loss, train_unc, (long) optimizer_step);
+        if (stopped_early) {
+            LOG_INF("stop_at_unix: stopped after completed optimizer step %ld\n", (long) optimizer_step);
+            if (idata_split < ndata) {
+                qat_run_periodic_eval(dataset, optimizer_step);
+            }
+            ggml_opt_result_reset(result_train);
+            ggml_opt_result_reset(result_eval);
+            break;
+        }
         if ((int64_t) params.lr.epoch == resume.epoch) {
             qat_print_memory(lctx, model_info);
         }
@@ -1419,10 +1501,8 @@ int main(int argc, char ** argv) {
             final_save_ok = false;
         } else {
             LOG_INF("model saved to %s\n", params.qat_out.c_str());
-            if (!params.distill_cache.empty()) {
-                final_save_ok = qat_save_state(lctx, params.qat_out, params.lr.epochs, 0,
-                        schedule.step, params.qat_quant_type, params) && final_save_ok;
-            }
+            final_save_ok = qat_save_state(lctx, params.qat_out, params.lr.epochs, 0,
+                    schedule.step, params.qat_quant_type, params) && final_save_ok;
             if (final_save_ok) qat_prune_checkpoints(params.qat_out, params.qat_out);
         }
     }

@@ -93,6 +93,7 @@ struct ggml_opt_context {
     std::vector<struct ggml_tensor *> quantized_params;
     std::vector<struct ggml_tensor *> quantized_grads;
     std::vector<struct ggml_tensor *> qat_params;
+    std::vector<struct ggml_tensor *> qat_adamw_master;
     std::vector<struct ggml_tensor *> qat_momentum;
     std::vector<struct ggml_tensor *> qat_residual;
     std::vector<struct ggml_tensor *> qat_lr_state;
@@ -112,7 +113,7 @@ struct ggml_opt_context {
     struct route_input { ggml_tensor * tensor; void * data; ggml_backend_buffer_t buffer; void * extra; };
     std::vector<route_input> route_inputs;
     std::map<ggml_tensor *, ggml_tensor *> route_tensor_copies;
-    enum class qat_grad_state_kind { unclassified, dense, sparse_rows, sparse_experts };
+    enum class qat_grad_state_kind { unclassified, dense, dense_f32, sparse_rows, sparse_experts };
     struct qat_grad_state {
         qat_grad_state_kind kind = qat_grad_state_kind::unclassified;
         ggml_context * ctx = nullptr;
@@ -294,10 +295,12 @@ static ggml_opt_context::qat_grad_state ggml_opt_qat_make_grad_state(
     state.kind = kind;
     state.capacity = capacity;
     state.input_capacity = input_capacity;
+    const bool is_dense = kind == ggml_opt_context::qat_grad_state_kind::dense ||
+        kind == ggml_opt_context::qat_grad_state_kind::dense_f32;
     if (kind == ggml_opt_context::qat_grad_state_kind::sparse_experts) {
         GGML_ASSERT(param->ne[1] > 0 && param->ne[0] <= INT64_MAX / param->ne[1]);
     }
-    if (kind != ggml_opt_context::qat_grad_state_kind::dense) {
+    if (!is_dense) {
         GGML_ASSERT(capacity > 0 && capacity <= INT32_MAX / 4);
         GGML_ASSERT(input_capacity >= 0 && input_capacity <= INT32_MAX - capacity);
         state.hash_capacity = 1;
@@ -305,11 +308,11 @@ static ggml_opt_context::qat_grad_state ggml_opt_qat_make_grad_state(
             state.hash_capacity *= 2;
         }
     }
-    const size_t n_tensors = kind != ggml_opt_context::qat_grad_state_kind::dense ? 6 : 1;
+    const size_t n_tensors = is_dense ? 1 : 6;
     ggml_init_params init_params = { n_tensors * ggml_tensor_overhead(), nullptr, true };
     state.ctx = ggml_init(init_params);
     GGML_ASSERT(state.ctx);
-    if (kind != ggml_opt_context::qat_grad_state_kind::dense) {
+    if (!is_dense) {
         state.accumulator = ggml_new_tensor_2d(state.ctx, GGML_TYPE_Q8_0,
             kind == ggml_opt_context::qat_grad_state_kind::sparse_experts ? param->ne[0]*param->ne[1] : param->ne[0], capacity);
         state.row_ids = ggml_new_tensor_1d(state.ctx, GGML_TYPE_I32, capacity);
@@ -319,8 +322,9 @@ static ggml_opt_context::qat_grad_state ggml_opt_qat_make_grad_state(
         state.micro_next = ggml_new_tensor_1d(state.ctx, GGML_TYPE_I32, input_capacity);
         ggml_format_name(state.accumulator, "QLion sparse Q8_0 gradient accumulator for %s", param->name);
     } else {
-        state.accumulator = ggml_new_tensor(state.ctx, GGML_TYPE_Q8_0, GGML_MAX_DIMS, param->ne);
-        ggml_format_name(state.accumulator, "QLion Q8_0 gradient accumulator for %s", param->name);
+        const enum ggml_type accumulator_type = kind == ggml_opt_context::qat_grad_state_kind::dense_f32 ? GGML_TYPE_F32 : GGML_TYPE_Q8_0;
+        state.accumulator = ggml_new_tensor(state.ctx, accumulator_type, GGML_MAX_DIMS, param->ne);
+        ggml_format_name(state.accumulator, "QAT %s gradient accumulator for %s", ggml_type_name(accumulator_type), param->name);
     }
     const ggml_backend_buffer_type_t buft = use_cpu ? ggml_backend_cpu_buffer_type() : param->buffer
         ? ggml_backend_buffer_get_type(param->buffer)
@@ -346,7 +350,8 @@ static void ggml_opt_qat_free_grad_state(ggml_opt_context::qat_grad_state & stat
 static void ggml_opt_qat_copy_grad_state(
         const ggml_opt_context::qat_grad_state & src,
         ggml_opt_context::qat_grad_state & dst) {
-    if (src.kind == ggml_opt_context::qat_grad_state_kind::dense) {
+    if (src.kind == ggml_opt_context::qat_grad_state_kind::dense ||
+            src.kind == ggml_opt_context::qat_grad_state_kind::dense_f32) {
         ggml_backend_tensor_copy(src.accumulator, dst.accumulator);
         return;
     }
@@ -406,6 +411,8 @@ static ggml_opt_context::qat_grad_state & ggml_opt_qat_select_grad_state(
         int64_t required_capacity,
         int64_t input_capacity) {
     auto & state = opt_ctx->qat_grad_states[index];
+    const bool is_dense = kind == ggml_opt_context::qat_grad_state_kind::dense ||
+        kind == ggml_opt_context::qat_grad_state_kind::dense_f32;
     if (state.kind == kind && state.capacity >= required_capacity && state.input_capacity >= input_capacity) {
         return state;
     }
@@ -416,11 +423,11 @@ static ggml_opt_context::qat_grad_state & ggml_opt_qat_select_grad_state(
     GGML_ASSERT(required_capacity > 0);
     const auto * param = opt_ctx->qat_params[index];
     const int64_t units = kind == ggml_opt_context::qat_grad_state_kind::sparse_experts ? param->ne[2] : ggml_nrows(param);
-    const int64_t limit = kind == ggml_opt_context::qat_grad_state_kind::dense ? units : std::min<int64_t>(units, INT32_MAX / 4);
+    const int64_t limit = is_dense ? units : std::min<int64_t>(units, INT32_MAX / 4);
     const int64_t capacity = opt_ctx->qat_moe_actual && kind == ggml_opt_context::qat_grad_state_kind::sparse_experts ? required_capacity : state.buffer
         ? std::min<int64_t>(limit, std::max(required_capacity, 2 * state.capacity))
         : required_capacity;
-    const int64_t input_limit = kind == ggml_opt_context::qat_grad_state_kind::dense ? INT64_MAX : INT32_MAX - capacity;
+    const int64_t input_limit = is_dense ? INT64_MAX : INT32_MAX - capacity;
     const int64_t input = state.buffer ? std::max(input_capacity, std::min(input_limit, 2 * state.input_capacity)) : input_capacity;
     if (state.buffer) {
         ggml_backend_sched_synchronize(opt_ctx->backend_sched);
@@ -440,15 +447,37 @@ static ggml_opt_context::qat_grad_state & ggml_opt_qat_select_grad_state(
     GGML_LOG_INFO("QLion QAT: gradient state %s %s capacity=%" PRId64 " input=%" PRId64 " bytes=%zu\n",
         opt_ctx->qat_params[index]->name,
         kind == ggml_opt_context::qat_grad_state_kind::sparse_rows ? "sparse_rows" :
-            kind == ggml_opt_context::qat_grad_state_kind::sparse_experts ? "sparse_experts" : "dense",
+            kind == ggml_opt_context::qat_grad_state_kind::sparse_experts ? "sparse_experts" :
+            kind == ggml_opt_context::qat_grad_state_kind::dense_f32 ? "dense_f32" : "dense",
         state.capacity, state.input_capacity,
         ggml_backend_buffer_get_size(state.buffer));
     return state;
 }
 
+static void ggml_opt_qat_init_f32_master(ggml_opt_context_t opt_ctx, const struct ggml_tensor * param, struct ggml_tensor * master) {
+    GGML_ASSERT(param && ggml_is_contiguous(param));
+    GGML_ASSERT(master && master->type == GGML_TYPE_F32 && ggml_are_same_shape(param, master));
+    if (opt_ctx->backend_sched) {
+        ggml_backend_sched_synchronize(opt_ctx->backend_sched);
+    }
+    const int64_t ne = ggml_nelements(param);
+    std::vector<uint8_t> raw(ggml_nbytes(param));
+    ggml_backend_tensor_get(param, raw.data(), 0, raw.size());
+    if (param->type == GGML_TYPE_F32) {
+        ggml_backend_tensor_set(master, raw.data(), 0, ne * sizeof(float));
+        return;
+    }
+    const ggml_type_traits * traits = ggml_get_type_traits(param->type);
+    GGML_ASSERT(traits && traits->to_float);
+    std::vector<float> values(ne);
+    traits->to_float(raw.data(), values.data(), ne);
+    ggml_backend_tensor_set(master, values.data(), 0, ne * sizeof(float));
+}
+
 void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor * param) {
-    GGML_ASSERT(ggml_opt_optimizer_is_qlion(opt_ctx->optimizer));
-    if (param && (param->type == GGML_TYPE_F16 || param->type == GGML_TYPE_F32)) {
+    GGML_ASSERT(ggml_opt_optimizer_is_qat(opt_ctx->optimizer));
+    const bool adamw_qat = opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
+    if (!adamw_qat && param && (param->type == GGML_TYPE_F16 || param->type == GGML_TYPE_F32)) {
         GGML_ASSERT(ggml_is_contiguous(param));
         GGML_ASSERT(opt_ctx->qat_lr_scale_warmup == 0);
         GGML_ASSERT(opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT);
@@ -463,6 +492,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
         GGML_ASSERT(buffer);
         ggml_backend_buffer_clear(buffer, 0);
         opt_ctx->qat_params.push_back(param);
+        opt_ctx->qat_adamw_master.push_back(nullptr);
         opt_ctx->qat_momentum.push_back(momentum);
         opt_ctx->qat_residual.push_back(nullptr);
         opt_ctx->qat_lr_state.push_back(nullptr);
@@ -473,7 +503,8 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
         opt_ctx->qat_contexts.push_back(state_ctx);
         return;
     }
-    GGML_ASSERT(param && (param->type == GGML_TYPE_MXFP4 || param->type == GGML_TYPE_Q2_0 || param->type == GGML_TYPE_Q4_0 || param->type == GGML_TYPE_Q8_0));
+    GGML_ASSERT(param && (param->type == GGML_TYPE_MXFP4 || param->type == GGML_TYPE_Q2_0 || param->type == GGML_TYPE_Q4_0 || param->type == GGML_TYPE_Q8_0 ||
+        (adamw_qat && (param->type == GGML_TYPE_F16 || param->type == GGML_TYPE_F32))));
     GGML_ASSERT(ggml_is_contiguous(param));
     const bool fp32_residual = opt_ctx->qat_fp32_residual && ggml_is_matrix(param) &&
         strcmp(param->name, "token_embd.weight") != 0 && strcmp(param->name, "output.weight") != 0;
@@ -539,7 +570,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                 //
                 // Create replacement state metadata.
                 //
-                const size_t n_state_tensors = opt_ctx->qat_lr_scale_unit ? 3 : 2;
+                const size_t n_state_tensors = adamw_qat ? 3 : (opt_ctx->qat_lr_scale_unit ? 3 : 2);
                 struct ggml_init_params state_params = {
                     /* .mem_size   = */
                         n_state_tensors * ggml_tensor_overhead(),
@@ -574,6 +605,10 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                         param->ne
                     );
 
+                struct ggml_tensor * new_master = adamw_qat
+                    ? ggml_new_tensor(new_state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne)
+                    : nullptr;
+
                 ggml_format_name(
                     new_momentum,
                     "QLion %s momentum for %s",
@@ -587,6 +622,11 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                     fp32_residual ? ggml_type_name(GGML_TYPE_F32) : ggml_type_name(opt_ctx->qat_residual_type),
                     param->name
                 );
+
+                if (new_master) {
+                    ggml_format_name(new_master, "AdamW STE F32 master for %s", param->name);
+                    new_master->flags |= GGML_TENSOR_FLAG_PARAM;
+                }
 
                 struct ggml_tensor * new_lr_state = opt_ctx->qat_lr_scale_unit
                     ? ggml_new_tensor_1d(new_state_ctx, GGML_TYPE_F32, 2) : nullptr;
@@ -616,6 +656,10 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                     opt_ctx->qat_residual[i],
                     new_residual
                 );
+
+                if (new_master) {
+                    ggml_backend_tensor_copy(opt_ctx->qat_adamw_master[i], new_master);
+                }
 
                 if (new_lr_state) {
                     ggml_backend_tensor_copy(opt_ctx->qat_lr_state[i], new_lr_state);
@@ -664,6 +708,9 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                 //
                 opt_ctx->qat_params[i] =
                     param;
+
+                opt_ctx->qat_adamw_master[i] =
+                    new_master;
 
                 opt_ctx->qat_momentum[i] =
                     new_momentum;
@@ -718,13 +765,37 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
     ggml_backend_buffer_type_t param_buft = param->buffer
         ? ggml_backend_buffer_get_type(param->buffer)
         : ggml_backend_cpu_buffer_type();
-    const size_t n_state_tensors = opt_ctx->qat_lr_scale_unit ? 3 : 2;
+    const size_t n_state_tensors = adamw_qat ? 3 : (opt_ctx->qat_lr_scale_unit ? 3 : 2);
     struct ggml_init_params state_params = {
         /*.mem_size   =*/ n_state_tensors * ggml_tensor_overhead(),
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
     struct ggml_context * state_ctx = ggml_init(state_params);
+    if (adamw_qat) {
+        struct ggml_tensor * master = ggml_new_tensor(state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne);
+        struct ggml_tensor * momentum = ggml_new_tensor(state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne);
+        struct ggml_tensor * velocity = ggml_new_tensor(state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne);
+        ggml_format_name(master, "AdamW STE F32 master for %s", param->name);
+        ggml_format_name(momentum, "AdamW STE F32 m for %s", param->name);
+        ggml_format_name(velocity, "AdamW STE F32 v for %s", param->name);
+        master->flags |= GGML_TENSOR_FLAG_PARAM;
+        ggml_backend_buffer_t state_buffer = ggml_backend_alloc_ctx_tensors_from_buft(state_ctx, param_buft);
+        GGML_ASSERT(state_buffer);
+        ggml_backend_buffer_clear(state_buffer, 0);
+        ggml_opt_qat_init_f32_master(opt_ctx, param, master);
+        opt_ctx->qat_params.push_back(param);
+        opt_ctx->qat_adamw_master.push_back(master);
+        opt_ctx->qat_momentum.push_back(momentum);
+        opt_ctx->qat_residual.push_back(velocity);
+        opt_ctx->qat_lr_state.push_back(nullptr);
+        opt_ctx->qat_grad_accumulator.push_back(nullptr);
+        opt_ctx->qat_grad_states.emplace_back();
+        opt_ctx->qat_aliases.push_back({ param });
+        opt_ctx->qat_buffers.push_back(state_buffer);
+        opt_ctx->qat_contexts.push_back(state_ctx);
+        return;
+    }
     const enum ggml_type residual_type = fp32_residual ? GGML_TYPE_F32 : opt_ctx->qat_residual_type;
     struct ggml_tensor * momentum = ggml_new_tensor(state_ctx, opt_ctx->qat_momentum_type, GGML_MAX_DIMS, param->ne);
     struct ggml_tensor * residual = ggml_new_tensor(state_ctx, residual_type, GGML_MAX_DIMS, param->ne);
@@ -735,6 +806,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
     GGML_ASSERT(state_buffer);
     ggml_backend_buffer_clear(state_buffer, 0);
     opt_ctx->qat_params.push_back(param);
+    opt_ctx->qat_adamw_master.push_back(nullptr);
     opt_ctx->qat_momentum.push_back(momentum);
     opt_ctx->qat_residual.push_back(residual);
     opt_ctx->qat_lr_state.push_back(lr_state);
@@ -1295,7 +1367,7 @@ static ggml_cgraph * ggml_opt_apply_recompute(ggml_opt_context_t opt_ctx, int n_
             gradient_roots.insert(graph->grad_accs[i]);
         }
     }
-    if (ggml_opt_optimizer_is_qlion(opt_ctx->optimizer)) {
+    if (ggml_opt_optimizer_is_qat(opt_ctx->optimizer)) {
         for (int i = 0; i < graph->n_nodes; ++i) {
             const auto * node = graph->nodes[i];
             if (node->view_src) consumed.insert(node->view_src);
@@ -1305,7 +1377,7 @@ static ggml_cgraph * ggml_opt_apply_recompute(ggml_opt_context_t opt_ctx, int n_
         }
     }
     for (int i = 0; i < graph->n_nodes; ++i) {
-        if (ggml_opt_optimizer_is_qlion(opt_ctx->optimizer) && i >= n_nodes_f &&
+        if (ggml_opt_optimizer_is_qat(opt_ctx->optimizer) && i >= n_nodes_f &&
             ggml_op_is_empty(graph->nodes[i]->op) && !gradient_roots.count(graph->nodes[i]) &&
             !(graph->nodes[i]->flags & (GGML_TENSOR_FLAG_PARAM | GGML_TENSOR_FLAG_OUTPUT))) {
             continue;
@@ -1313,7 +1385,7 @@ static ggml_cgraph * ggml_opt_apply_recompute(ggml_opt_context_t opt_ctx, int n_
         if (graph->nodes[i]->flags & GGML_TENSOR_FLAG_COMPUTE) {
             auto * node = graph->nodes[i];
             ggml_build_forward_expand(reordered, node);
-            if (ggml_opt_optimizer_is_qlion(opt_ctx->optimizer) && node->type == GGML_TYPE_F32 &&
+            if (ggml_opt_optimizer_is_qat(opt_ctx->optimizer) && node->type == GGML_TYPE_F32 &&
                 !node->buffer && !node->view_src && !(node->flags & GGML_TENSOR_FLAG_OUTPUT) &&
                 strncmp(node->name, "grad for ", 9) == 0 && !consumed.count(node) && ggml_nelements(node) > 1) {
                 // Consume terminal gradients to release their buffers, including tensor-split gradients.
@@ -1533,6 +1605,45 @@ static ggml_tensor * ggml_opt_stream_gradient(ggml_opt_context_t opt_ctx, ggml_c
     }
     ggml_build_forward_expand(opt_ctx->gb_grad, sum);
     return sum;
+}
+
+static ggml_tensor * ggml_opt_qat_adamw_step(
+        ggml_opt_context_t opt_ctx,
+        ggml_context * ctx,
+        size_t i,
+        ggml_tensor * canonical_param,
+        ggml_tensor * grad,
+        ggml_tensor * step_params) {
+    ggml_tensor * grad_f32 = grad;
+    if (grad_f32->type != GGML_TYPE_F32) {
+        grad_f32 = ggml_cast(ctx, grad_f32, GGML_TYPE_F32);
+        ggml_format_name(grad_f32, "AdamW STE F32 gradient for %s", canonical_param->name);
+    }
+    ggml_tensor * master = opt_ctx->qat_adamw_master[i];
+    ggml_tensor * m = opt_ctx->qat_momentum[i];
+    ggml_tensor * v = opt_ctx->qat_residual[i];
+    GGML_ASSERT(master && m && v);
+    GGML_ASSERT(master->type == GGML_TYPE_F32 && m->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32);
+    ggml_tensor * updated = ggml_opt_step_adamw(ctx, master, grad_f32, m, v, step_params);
+    ggml_format_name(updated, "AdamW STE F32 master step for %s", canonical_param->name);
+    ggml_tensor * writeback = ggml_cpy(ctx, updated, canonical_param);
+    ggml_format_name(writeback, "AdamW STE Q4_0 requantization for %s", canonical_param->name);
+    return writeback;
+}
+
+static ggml_tensor * ggml_opt_qat_acc_f32(
+        ggml_opt_context_t opt_ctx,
+        ggml_context * ctx,
+        size_t i,
+        ggml_tensor * grad) {
+    auto * param = opt_ctx->qat_params[i];
+    auto & state = ggml_opt_qat_select_grad_state(opt_ctx, i,
+        ggml_opt_context::qat_grad_state_kind::dense_f32, ggml_nrows(param), 0);
+    ggml_tensor * result = opt_ctx->opt_i == 0
+        ? ggml_cpy(ctx, grad, state.accumulator)
+        : ggml_cpy(ctx, ggml_add(ctx, state.accumulator, grad), state.accumulator);
+    ggml_format_name(result, "QAT F32 gradient accumulation for %s", param->name);
+    return result;
 }
 
 static struct ggml_tensor *
@@ -1850,6 +1961,81 @@ if (!dumped_qat_placement &&
         nullptr;
 
 
+    if (opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) {
+        ggml_tensor * out_prod = nullptr;
+        ggml_tensor * rows_back = nullptr;
+        if (pending.size() == 2) {
+            for (ggml_tensor * g : pending) {
+                if (g->op == GGML_OP_OUT_PROD) {
+                    out_prod = g;
+                } else if (g->op == GGML_OP_GET_ROWS_BACK) {
+                    rows_back = g;
+                }
+            }
+        }
+        const bool tied = out_prod && rows_back &&
+            ggml_are_same_shape(out_prod, canonical_param) &&
+            ggml_are_same_shape(rows_back, canonical_param) &&
+            out_prod->src[0] && out_prod->src[1] && rows_back->src[0] && rows_back->src[1] &&
+            out_prod->src[0]->type == GGML_TYPE_F32 &&
+            out_prod->src[1]->type == GGML_TYPE_F32 &&
+            rows_back->src[0]->type == GGML_TYPE_F32 &&
+            rows_back->src[1]->type == GGML_TYPE_I32 &&
+            ggml_is_contiguous(out_prod->src[0]) &&
+            ggml_is_contiguous(out_prod->src[1]) &&
+            ggml_is_contiguous(rows_back->src[0]) &&
+            ggml_is_contiguous(rows_back->src[1]);
+        ggml_tensor * grad_update = nullptr;
+        if (tied && opt_ctx->opt_period > 1) {
+            auto & state = ggml_opt_qat_select_grad_state(opt_ctx, i,
+                ggml_opt_context::qat_grad_state_kind::dense, ggml_nrows(canonical_param), 0);
+            grad_update = ggml_acc_qlion_qat_tied(
+                ctx,
+                state.accumulator,
+                out_prod->src[0],
+                out_prod->src[1],
+                rows_back->src[0],
+                rows_back->src[1],
+                opt_ctx->opt_i == 0);
+            ggml_format_name(grad_update, "AdamW STE Q8_0 tied gradient accumulation for %s", canonical_param->name);
+            if (opt_ctx->build_type != GGML_OPT_BUILD_TYPE_OPT) {
+                return grad_update;
+            }
+        } else {
+            ggml_tensor * combined = nullptr;
+            if (tied) {
+                combined = ggml_add(ctx, out_prod, rows_back);
+            } else {
+                combined = pending[0];
+                for (size_t j = 1; j < pending.size(); ++j) {
+                    combined = ggml_add(ctx, combined, pending[j]);
+                }
+            }
+            if (combined->type != GGML_TYPE_F32) {
+                combined = ggml_cast(ctx, combined, GGML_TYPE_F32);
+            }
+            if (opt_ctx->opt_period > 1) {
+                if (ggml_nelements(canonical_param) % 32 != 0) {
+                    grad_update = ggml_opt_qat_acc_f32(opt_ctx, ctx, i, combined);
+                } else {
+                    auto & state = ggml_opt_qat_select_grad_state(opt_ctx, i,
+                        ggml_opt_context::qat_grad_state_kind::dense, ggml_nrows(canonical_param), 0);
+                    ggml_tensor * qgrad = ggml_cast(ctx, combined, GGML_TYPE_Q8_0);
+                    ggml_format_name(qgrad, "AdamW STE Q8_0 microgradient for %s", canonical_param->name);
+                    grad_update = ggml_acc_qlion_qat(ctx, state.accumulator, qgrad, opt_ctx->opt_i == 0);
+                    ggml_format_name(grad_update, "AdamW STE Q8_0 gradient accumulation for %s", canonical_param->name);
+                }
+                if (opt_ctx->build_type != GGML_OPT_BUILD_TYPE_OPT) {
+                    return grad_update;
+                }
+            } else {
+                grad_update = combined;
+            }
+        }
+        GGML_ASSERT(grad_update);
+        step = ggml_opt_qat_adamw_step(opt_ctx, ctx, i, canonical_param, grad_update, step_params);
+    } else {
+
     // ============================================================
     // Tied embedding specialization.
     //
@@ -2071,25 +2257,28 @@ if (!dumped_qat_placement &&
         }
 
         if (opt_ctx->opt_period > 1) {
-            auto & state = ggml_opt_qat_select_grad_state(opt_ctx, i,
-                ggml_opt_context::qat_grad_state_kind::dense, ggml_nrows(canonical_param), 0);
             ggml_tensor * accumulated = nullptr;
-            if (combined->type == GGML_TYPE_F32 && ggml_is_contiguous(combined) && state.gpu_device) {
-                auto * fused = ggml_acc_qlion_qat(ctx, state.accumulator, combined, opt_ctx->opt_i == 0);
-                ggml_set_op_params_i32(fused, 2, 1);
-                if (ggml_backend_dev_supports_op(state.gpu_device, fused)) {
-                    accumulated = fused;
+            if (ggml_nelements(canonical_param) % 32 != 0) {
+                accumulated = ggml_opt_qat_acc_f32(opt_ctx, ctx, i, combined);
+            } else {
+                auto & state = ggml_opt_qat_select_grad_state(opt_ctx, i,
+                    ggml_opt_context::qat_grad_state_kind::dense, ggml_nrows(canonical_param), 0);
+                if (combined->type == GGML_TYPE_F32 && ggml_is_contiguous(combined) && state.gpu_device) {
+                    auto * fused = ggml_acc_qlion_qat(ctx, state.accumulator, combined, opt_ctx->opt_i == 0);
+                    ggml_set_op_params_i32(fused, 2, 1);
+                    if (ggml_backend_dev_supports_op(state.gpu_device, fused)) {
+                        accumulated = fused;
+                    }
                 }
-            }
-            if (!accumulated) {
-                if (combined->type == GGML_TYPE_F32) {
-                    combined = ggml_cast(ctx, combined, GGML_TYPE_Q8_0);
-                    ggml_format_name(combined, "QLion Q8_0 microgradient for %s", canonical_param->name);
+                if (!accumulated) {
+                    if (combined->type == GGML_TYPE_F32) {
+                        combined = ggml_cast(ctx, combined, GGML_TYPE_Q8_0);
+                        ggml_format_name(combined, "QLion Q8_0 microgradient for %s", canonical_param->name);
+                    }
+                    accumulated = ggml_acc_qlion_qat(ctx, state.accumulator, combined, opt_ctx->opt_i == 0);
                 }
-                accumulated = ggml_acc_qlion_qat(ctx, state.accumulator, combined, opt_ctx->opt_i == 0);
+                ggml_format_name(accumulated, "QLion Q8_0 gradient accumulation for %s", canonical_param->name);
             }
-
-            ggml_format_name(accumulated, "QLion Q8_0 gradient accumulation for %s", canonical_param->name);
             if (opt_ctx->build_type != GGML_OPT_BUILD_TYPE_OPT) {
                 return accumulated;
             }
@@ -2163,6 +2352,8 @@ if (!dumped_qat_placement &&
                     step_params
                 );
         }
+    }
+
     }
 
     static bool dumped_tied_grad = false;
@@ -2241,7 +2432,8 @@ if (!dumped_qat_placement &&
 
     ggml_format_name(
         step,
-        "QLion QAT step for %s",
+        "%s step for %s",
+        ggml_opt_optimizer_name(opt_ctx->optimizer),
         canonical_param->name
     );
 
@@ -2279,7 +2471,7 @@ static void ggml_opt_build_backward(ggml_opt_context_t opt_ctx) {
     opt_ctx->recompute_nodes = 0;
     opt_ctx->recompute_replacements.clear();
     const auto optimizer = opt_ctx->optimizer;
-    const bool qlion_qat = ggml_opt_optimizer_is_qlion(optimizer);
+    const bool qlion_qat = ggml_opt_optimizer_is_qat(optimizer);
     const bool need_momenta = optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW;
     const bool need_q8_device_momenta = optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0;
     const bool need_quantized_momenta = ggml_opt_optimizer_state_type(optimizer) != GGML_TYPE_COUNT;
@@ -2492,7 +2684,7 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
 
     const enum ggml_opt_optimizer_type optimizer = opt_ctx->optimizer;
 
-    const bool qlion_qat = ggml_opt_optimizer_is_qlion(optimizer);
+    const bool qlion_qat = ggml_opt_optimizer_is_qat(optimizer);
     const bool accumulate = !qlion_qat && opt_ctx->build_type_alloc >= GGML_OPT_BUILD_TYPE_GRAD &&
         !(opt_ctx->static_graphs && opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_OPT && opt_ctx->opt_period == 1);
 
@@ -3192,7 +3384,7 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
 
     if (opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_OPT) {
         const int64_t n_opt_params =
-            ggml_opt_optimizer_is_adamw(optimizer)
+            (ggml_opt_optimizer_is_adamw(optimizer) || optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT)
                 ? 8
                 : (qlion_qat ? (opt_ctx->qat_lr_scale_unit ? 8 : 5) : 2);
         opt_ctx->opt_step_params = ggml_new_tensor_1d(opt_ctx->ctx_cpu, GGML_TYPE_F32, n_opt_params);
@@ -3238,7 +3430,13 @@ ggml_opt_context_t ggml_opt_init(struct ggml_opt_params params) {
     result->get_opt_pars              = params.get_opt_pars;
     result->get_opt_pars_ud           = params.get_opt_pars_ud;
     result->optimizer                 = params.optimizer;
-    if (ggml_opt_optimizer_is_qlion(params.optimizer)) {
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) {
+        result->qat_lr_scale_unit = 0;
+        result->qat_lr_scale_warmup = 0;
+        result->qat_fp32_residual = false;
+        result->qat_momentum_type = GGML_TYPE_F32;
+        result->qat_residual_type = GGML_TYPE_F32;
+    } else if (ggml_opt_optimizer_is_qat(params.optimizer)) {
         const auto qlion = params.get_opt_pars(params.get_opt_pars_ud).qlion_qat;
         result->qat_lr_scale_unit = params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && qlion.lr_scale_unit != 2 && qlion.lr_scale_unit != 3 ? 32 : qlion.lr_scale_unit;
         result->qat_lr_scale_warmup = qlion.lr_scale_warmup;
@@ -3265,7 +3463,7 @@ ggml_opt_context_t ggml_opt_init(struct ggml_opt_params params) {
     GGML_ASSERT(result->opt_period >= 1);
     result->static_graphs = result->ctx_compute;
 
-    GGML_ASSERT(!result->static_graphs || !ggml_opt_optimizer_is_qlion(result->optimizer) || result->opt_period == 1);
+    GGML_ASSERT(!result->static_graphs || !ggml_opt_optimizer_is_qat(result->optimizer) || result->opt_period == 1);
 
     if (!result->static_graphs) {
         GGML_ASSERT(!result->inputs);
@@ -3336,8 +3534,19 @@ void ggml_opt_reset(ggml_opt_context_t opt_ctx, bool optimizer) {
             std::fill(state.m.begin(), state.m.end(), 0);
             std::fill(state.v.begin(), state.v.end(), 0);
         }
-        for (ggml_backend_buffer_t buf : opt_ctx->qat_buffers) {
-            ggml_backend_buffer_clear(buf, 0);
+        if (opt_ctx->optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) {
+            for (size_t i = 0; i < opt_ctx->qat_momentum.size(); ++i) {
+                if (opt_ctx->qat_momentum[i]) {
+                    ggml_backend_tensor_memset(opt_ctx->qat_momentum[i], 0, 0, ggml_nbytes(opt_ctx->qat_momentum[i]));
+                }
+                if (opt_ctx->qat_residual[i]) {
+                    ggml_backend_tensor_memset(opt_ctx->qat_residual[i], 0, 0, ggml_nbytes(opt_ctx->qat_residual[i]));
+                }
+            }
+        } else {
+            for (ggml_backend_buffer_t buf : opt_ctx->qat_buffers) {
+                ggml_backend_buffer_clear(buf, 0);
+            }
         }
         for (auto & state : opt_ctx->qat_grad_states) {
             if (state.buffer) {
@@ -3610,7 +3819,7 @@ void ggml_opt_prepare_alloc(
 }
 
 void ggml_opt_set_qlion_moe_compact(ggml_opt_context_t opt_ctx, bool enabled) {
-    GGML_ASSERT(!enabled || ggml_opt_optimizer_is_qlion(opt_ctx->optimizer));
+    GGML_ASSERT(!enabled || ggml_opt_optimizer_is_qat(opt_ctx->optimizer));
     GGML_ASSERT(!opt_ctx->static_graphs && !opt_ctx->eval_ready && opt_ctx->opt_i == 0);
     opt_ctx->qat_moe_actual = enabled;
     if (enabled) {
@@ -3728,7 +3937,7 @@ void ggml_opt_alloc(ggml_opt_context_t opt_ctx, bool backward) {
         opt_ctx->allocated_graph_copy = graph;
     }
 
-    if (ggml_opt_optimizer_is_qlion(opt_ctx->optimizer)) {
+    if (ggml_opt_optimizer_is_qat(opt_ctx->optimizer)) {
         ggml_backend_t cpu_backend = nullptr;
         for (int i = 0; i < ggml_backend_sched_get_n_backends(opt_ctx->backend_sched); ++i) {
             ggml_backend_t backend = ggml_backend_sched_get_backend(opt_ctx->backend_sched, i);
@@ -3897,7 +4106,8 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_F16:
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0:
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q6_K:
-            case GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL: {
+            case GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL:
+            case GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT: {
                 GGML_ASSERT(opt_pars.adamw.alpha > 0.0f);
                 GGML_ASSERT(opt_pars.adamw.beta1 >= 0.0f);
                 GGML_ASSERT(opt_pars.adamw.beta1 <= 1.0f);
@@ -4263,6 +4473,11 @@ struct ggml_tensor * ggml_opt_qat_state_param(ggml_opt_context_t opt_ctx, int64_
     return opt_ctx->qat_params[index];
 }
 
+struct ggml_tensor * ggml_opt_qat_state_master(ggml_opt_context_t opt_ctx, int64_t index) {
+    GGML_ASSERT(index >= 0 && index < (int64_t) opt_ctx->qat_adamw_master.size());
+    return opt_ctx->qat_adamw_master[index];
+}
+
 struct ggml_tensor * ggml_opt_qat_state_momentum(ggml_opt_context_t opt_ctx, int64_t index) {
     GGML_ASSERT(index >= 0 && index < (int64_t) opt_ctx->qat_momentum.size());
     return opt_ctx->qat_momentum[index];
@@ -4284,7 +4499,7 @@ struct ggml_tensor * ggml_opt_qat_state_gradient_accumulator(ggml_opt_context_t 
 }
 
 void ggml_opt_set_current_period(ggml_opt_context_t opt_ctx, int32_t period) {
-    GGML_ASSERT(ggml_opt_optimizer_is_qlion(opt_ctx->optimizer));
+    GGML_ASSERT(ggml_opt_optimizer_is_qat(opt_ctx->optimizer));
     GGML_ASSERT(!opt_ctx->static_graphs && !opt_ctx->eval_ready && opt_ctx->opt_i == 0);
     GGML_ASSERT(period >= 1 && period <= opt_ctx->configured_opt_period);
     opt_ctx->opt_period = period;
@@ -4317,6 +4532,8 @@ GGML_API const char * ggml_opt_optimizer_name(enum ggml_opt_optimizer_type o) {
             return "qlion2";
         case GGML_OPT_OPTIMIZER_TYPE_QLION_QAT:
             return "qlion_qat";
+        case GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT:
+            return "adamw_ste_qat";
         default:
             return "undefined";
     };

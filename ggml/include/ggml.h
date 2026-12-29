@@ -2439,6 +2439,8 @@ extern "C" {
             int32_t n_rot,
             float freq_base);
 
+    GGML_API void ggml_kvbits_set_type(struct ggml_tensor * tensor, enum ggml_type type);
+
     GGML_API struct ggml_tensor * ggml_kvbits_pack(
             struct ggml_context * ctx,
             struct ggml_tensor * h,

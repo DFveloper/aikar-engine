@@ -255,6 +255,7 @@ struct llama_context {
     void opt_reset(bool recreate);
     int64_t opt_qat_state_count() const;
     struct ggml_tensor * opt_qat_state_param(int64_t index) const;
+    struct ggml_tensor * opt_qat_state_master(int64_t index) const;
     struct ggml_tensor * opt_qat_state_momentum(int64_t index) const;
     struct ggml_tensor * opt_qat_state_residual(int64_t index) const;
     struct ggml_tensor * opt_qat_state_lr_scale(int64_t index) const;

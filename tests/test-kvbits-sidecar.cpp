@@ -24,7 +24,23 @@ int main(int argc, char ** argv) {
         std::fprintf(stderr, "usage: %s SIDECAR [INVALID_OUTPUT]\n", argv[0]);
         return 2;
     }
+    if (argc == 3 && std::string(argv[2]) == "--reject") {
+        try {
+            (void) llama_kvbits_codec_load(argv[1]);
+        } catch (const std::exception &) {
+            std::puts("PASS unsupported KVBits sidecar rejected");
+            return 0;
+        }
+        require(false, "unsupported sidecar must be rejected");
+    }
     auto codec = llama_kvbits_codec_load(argv[1]);
+    if (codec->quantization == "q4_0") {
+        require(codec->version == 2, "Q4_0 version");
+        require(codec->r % 32 == 0, "Q4_0 block alignment");
+        require(codec->fingerprint.size() == 71, "Q4_0 fingerprint");
+        std::puts("PASS kvbits Q4_0 sidecar");
+        return 0;
+    }
     require(codec->version == LLAMA_KVBITS_VERSION, "version");
     require(codec->r == 24, "r");
     require(codec->sources.size() == 1, "source count");

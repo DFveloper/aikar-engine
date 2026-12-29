@@ -645,6 +645,7 @@ struct common_params {
     uint32_t kv_paged_block_size = 16;
     uint32_t kv_paged_n_blocks = 0;
     std::string kvbits_codec;
+    std::string kvbits_type = "odd_int4";
     bool kv_unified        = false; // enable unified KV cache
 
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
@@ -1514,7 +1515,8 @@ inline void llm_add_n_cpu_ffn_overrides(int n, const char * ffn_regex, std::vect
 
 ggml_opt_dataset_t common_opt_dataset_init(struct llama_context * ctx, const std::vector<llama_token> & tokens, int64_t stride);
 
-// "adamw", "adamw_f16", "adamw_q8_0", "adamw_q6_k", "adamw_iq4_nl", or "sgd" (case insensitive)
+// "adamw", "adamw_f16", "adamw_q8_0", "adamw_q6_k", "adamw_iq4_nl", "sgd", "qlion",
+// "qlion2", or "adamw_ste_qat" (case insensitive)
 enum ggml_opt_optimizer_type common_opt_get_optimizer(const char *);
 
 //

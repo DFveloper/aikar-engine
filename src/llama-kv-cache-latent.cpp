@@ -173,7 +173,7 @@ llama_kv_cache_latent::llama_kv_cache_latent(
     }
 
     const uint32_t r = codec_->r;
-    const uint32_t row_bytes = uint32_t((uint64_t(r)/2 + 31) / 32 * 32);
+    const uint32_t row_bytes = codec_->quantization == "q4_0" ? uint32_t(ggml_row_size(GGML_TYPE_Q4_0, r)) : uint32_t((uint64_t(r)/2 + 31) / 32 * 32);
     const size_t n_tensors = size_t(2)*hparams.n_layer_all + 2*codec_->sources.size() + 8;
     const size_t mem_size = n_tensors*ggml_tensor_overhead() + 32*ggml_tensor_overhead();
     ggml_context_ptr ctx(ggml_init({ mem_size, nullptr, true }));

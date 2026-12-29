@@ -51,6 +51,7 @@ struct llama_kvbits_group_desc {
 
 struct llama_kvbits_codec {
     uint32_t version = 0;
+    std::string quantization = "odd_int4";
     std::string model_identity;
     std::string input_pipeline;
     std::string precision_plan;

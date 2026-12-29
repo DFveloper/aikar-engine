@@ -1846,6 +1846,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
+        {"--kvbits-type"}, "TYPE", "KVBits latent format: odd_int4 or q4_0 (default: odd_int4)",
+        [](common_params & params, const std::string & value) {
+            if (value != "odd_int4" && value != "q4_0") {
+                throw std::invalid_argument("unsupported KVBits quantization format");
+            }
+            params.kvbits_type = value;
+        }
+    ));
+    add_opt(common_arg(
         {"--kvbits-codec"}, "PATH", "KVBits codec sidecar path (default: disabled)",
         [](common_params & params, const std::string & value) {
             if (value.empty()) {
@@ -5772,7 +5781,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
         {"-opt", "--optimizer"}, ex == LLAMA_EXAMPLE_FINETUNE_QAT
-            ? "qlion|qlion2" : "sgd|adamw|adamw_f16|adamw_q8_0|adamw_q6_k|adamw_iq4_nl",
+            ? "qlion|qlion2|adamw_ste_qat" : "sgd|adamw|adamw_f16|adamw_q8_0|adamw_q6_k|adamw_iq4_nl",
         ex == LLAMA_EXAMPLE_FINETUNE_QAT
             ? "native quantized QAT optimizer"
             : "optimizer (adamw_q8_0 uses device state when LoRA tensors are on CUDA or ROCm; q6_k/iq4_nl use CPU state)",

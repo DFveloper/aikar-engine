@@ -185,6 +185,9 @@ std::string compute_fingerprint(const llama_kvbits_codec & codec) {
     hasher hash;
     hash.str("kvbits");
     hash.u32(codec.version);
+    if (codec.version >= 2) {
+        hash.str(codec.quantization);
+    }
     hash.str(codec.model_identity);
     hash.str(codec.input_pipeline);
     hash.str(codec.precision_plan);
@@ -278,7 +281,18 @@ std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_load(const char * path) {
 
     auto codec = std::make_unique<llama_kvbits_codec>();
     codec->version = get_u32(metadata.get(), "kvbits.version");
-    require(codec->version == LLAMA_KVBITS_VERSION, "unsupported version");
+    require(codec->version == LLAMA_KVBITS_VERSION || codec->version == 2, "unsupported version");
+    if (has_key(metadata.get(), "kvbits.quantization")) {
+        codec->quantization = get_str(metadata.get(), "kvbits.quantization");
+    }
+    require(codec->quantization == "odd_int4" || codec->quantization == "q4_0", "unsupported quantization");
+    require(codec->version >= 2 || codec->quantization == "odd_int4", "Q4_0 requires sidecar version 2");
+    require(codec->version < 2 || has_key(metadata.get(), "kvbits.quantization"), "missing quantization format");
+    if (codec->quantization == "q4_0") {
+        require(get_u32(metadata.get(), "kvbits.quantization.block_size") == 32, "unsupported Q4_0 block size");
+        require(get_u32(metadata.get(), "kvbits.quantization.block_bytes") == 18, "unsupported Q4_0 block bytes");
+        require(get_str(metadata.get(), "kvbits.quantization.scale_type") == "f16", "unsupported Q4_0 scale type");
+    }
     codec->model_identity = get_str(metadata.get(), "kvbits.model_identity");
     codec->input_pipeline = get_str(metadata.get(), "kvbits.input_pipeline");
     codec->precision_plan = get_str(metadata.get(), "kvbits.precision_plan");
@@ -288,6 +302,7 @@ std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_load(const char * path) {
     require(codec->input_pipeline == "f16" || codec->input_pipeline == "q8_kv", "unsupported input pipeline");
     require(!codec->precision_plan.empty(), "empty precision plan");
     require(codec->r > 0 && codec->r <= uint32_t(kvbits_max_r) && codec->r % 2 == 0, "invalid r");
+    require(codec->quantization != "q4_0" || codec->r % 32 == 0, "Q4_0 requires r aligned to 32");
 
     const uint32_t n_sources = get_u32(metadata.get(), "kvbits.n_sources");
     require(n_sources > 0 && n_sources <= LLAMA_KVBITS_MAX_SOURCES, "invalid source count");
@@ -508,15 +523,20 @@ llama_kvbits_model_adapter llama_kvbits_model_adapter_build(
         require(approx_equal(source.freq_base, model_freq_base), "codec source RoPE base mismatch");
         const ggml_tensor * rope_freqs = model.layers[il].rope_freqs;
         if (rope_freqs != nullptr) {
-            const std::vector<float> expected = tensor_f32_host(rope_freqs);
-            if (source.freq_factors.empty()) {
-                for (float factor : expected) {
-                    require(approx_equal(factor, 1.0f), "codec omits non-trivial model RoPE factors");
-                }
-            } else {
-                require(source.freq_factors.size() == expected.size(), "codec RoPE factor count mismatch");
-                for (size_t j = 0; j < expected.size(); ++j) {
-                    require(approx_equal(source.freq_factors[j], expected[j]), "codec RoPE factors do not match model");
+            require(rope_freqs->type == GGML_TYPE_F32, "model RoPE factors must be F32");
+            require(source.freq_factors.empty() || source.freq_factors.size() == size_t(ggml_nelements(rope_freqs)),
+                    "codec RoPE factor count mismatch");
+            // Memory estimation has tensor metadata but no weight data.
+            if (!model.no_alloc()) {
+                const std::vector<float> expected = tensor_f32_host(rope_freqs);
+                if (source.freq_factors.empty()) {
+                    for (float factor : expected) {
+                        require(approx_equal(factor, 1.0f), "codec omits non-trivial model RoPE factors");
+                    }
+                } else {
+                    for (size_t j = 0; j < expected.size(); ++j) {
+                        require(approx_equal(source.freq_factors[j], expected[j]), "codec RoPE factors do not match model");
+                    }
                 }
             }
         } else if (!source.freq_factors.empty()) {

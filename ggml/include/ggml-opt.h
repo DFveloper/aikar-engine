@@ -93,12 +93,17 @@ extern "C" {
         GGML_OPT_OPTIMIZER_TYPE_SGD,
         GGML_OPT_OPTIMIZER_TYPE_QLION_QAT,
         GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT,
+        GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT,
 
         GGML_OPT_OPTIMIZER_TYPE_COUNT
     };
 
     static inline bool ggml_opt_optimizer_is_qlion(enum ggml_opt_optimizer_type optimizer) {
         return optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION_QAT || optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT;
+    }
+
+    static inline bool ggml_opt_optimizer_is_qat(enum ggml_opt_optimizer_type optimizer) {
+        return ggml_opt_optimizer_is_qlion(optimizer) || optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
     }
 
     // parameters that control which optimizer is used and how said optimizer tries to find the minimal loss
@@ -237,6 +242,7 @@ extern "C" {
     GGML_API int64_t ggml_opt_qat_state_count(ggml_opt_context_t opt_ctx);
     GGML_API void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor * param);
     GGML_API struct ggml_tensor * ggml_opt_qat_state_param(ggml_opt_context_t opt_ctx, int64_t index);
+    GGML_API struct ggml_tensor * ggml_opt_qat_state_master(ggml_opt_context_t opt_ctx, int64_t index);
     GGML_API struct ggml_tensor * ggml_opt_qat_state_momentum(ggml_opt_context_t opt_ctx, int64_t index);
     GGML_API struct ggml_tensor * ggml_opt_qat_state_residual(ggml_opt_context_t opt_ctx, int64_t index);
     GGML_API struct ggml_tensor * ggml_opt_qat_state_lr_scale(ggml_opt_context_t opt_ctx, int64_t index);

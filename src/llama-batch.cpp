@@ -533,6 +533,25 @@ bool llama_batch_allocr::init(
             }
         }
     } else {
+        const char * gaps_env = std::getenv("AIKAR_TEACHER_POSITION_GAPS");
+        const bool allow_position_gaps = gaps_env && std::strcmp(gaps_env, "1") == 0;
+        if (allow_position_gaps && mem && !mem->get_can_shift()) {
+            LLAMA_LOG_ERROR("%s: position gaps require shiftable attention memory\n", __func__);
+            return false;
+        }
+        if (allow_position_gaps) {
+            std::vector<llama_pos> previous(n_seq_max, -1);
+            for (int32_t i = 0; i < batch.n_tokens; ++i) {
+                for (int32_t j = 0; j < batch.n_seq_id[i]; ++j) {
+                    const auto sid = batch.seq_id[i][j];
+                    if (batch.pos[i] <= previous[sid]) {
+                        LLAMA_LOG_ERROR("%s: teacher positions must increase strictly\n", __func__);
+                        return false;
+                    }
+                    previous[sid] = batch.pos[i];
+                }
+            }
+        }
         for (uint32_t s = 0; s < n_seq_max; ++s) {
             if (seq_pos[s].empty()) {
                 continue;
@@ -543,7 +562,7 @@ bool llama_batch_allocr::init(
             if (p0 >= 0) {
                 bool ok = true;
 
-                if (seq_pos_min(s) != p0 + 1) {
+                if (allow_position_gaps ? seq_pos_min(s) <= p0 : seq_pos_min(s) != p0 + 1) {
                     ok = false;
                 }
 
@@ -559,7 +578,7 @@ bool llama_batch_allocr::init(
                 }
             }
 
-            if (seq_pos_max(s) - seq_pos_min(s) + 1 > (int) seq_pos[s].size()) {
+            if (!allow_position_gaps && seq_pos_max(s) - seq_pos_min(s) + 1 > (int) seq_pos[s].size()) {
                 LLAMA_LOG_ERROR("%s: sequence %d positions are not continuous\n", __func__, s);
                 return false;
             }

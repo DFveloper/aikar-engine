@@ -412,6 +412,10 @@ llama_context::llama_context(
     cparams.kv_paged_block_size = params.kv_paged_block_size;
     cparams.kv_paged_n_blocks = params.kv_paged_n_blocks;
     cparams.kvbits_codec = params.kvbits_codec ? params.kvbits_codec : "";
+    cparams.kvbits_type = params.kvbits_type ? params.kvbits_type : "odd_int4";
+    if (cparams.kvbits_type != "odd_int4" && cparams.kvbits_type != "q4_0") {
+        throw std::runtime_error("unsupported KVBits quantization format");
+    }
     cparams.kv_unified = params.kv_unified || params.kv_paged || !cparams.kvbits_codec.empty();
     if ((params.kv_paged || !cparams.kvbits_codec.empty()) &&
             (!params.kv_paged_block_size || (params.kv_paged_block_size > 32 && params.kv_paged_block_size != 64 && params.kv_paged_block_size != 128))) {
@@ -4991,21 +4995,21 @@ static void llama_set_param(
         return;
     }
     const bool qat_type = tensor->type == GGML_TYPE_F16 || tensor->type == GGML_TYPE_F32 || tensor->type == GGML_TYPE_MXFP4 || tensor->type == GGML_TYPE_Q2_0 || tensor->type == GGML_TYPE_Q4_0 || tensor->type == GGML_TYPE_Q8_0;
-    if ((ggml_opt_optimizer_is_qlion(optimizer) && !qat_type) ||
-        (!ggml_opt_optimizer_is_qlion(optimizer) && tensor->type != GGML_TYPE_F32)) {
+    if ((ggml_opt_optimizer_is_qat(optimizer) && !qat_type) ||
+        (!ggml_opt_optimizer_is_qat(optimizer) && tensor->type != GGML_TYPE_F32)) {
         return;
     }
     if (!param_filter(tensor, userdata)) {
         return;
     }
-    if (!ggml_opt_optimizer_is_qlion(optimizer) && strcmp(tensor->name, "token_embd.weight") == 0) {
+    if (!ggml_opt_optimizer_is_qat(optimizer) && strcmp(tensor->name, "token_embd.weight") == 0) {
         return; // FIXME
     }
     if (strcmp(tensor->name, "rope_freqs.weight") == 0) {
         return; // FIXME
     }
     ggml_set_param(tensor);
-    if (ggml_opt_optimizer_is_qlion(optimizer)) {
+    if (ggml_opt_optimizer_is_qat(optimizer)) {
         ggml_opt_qat_register_param(opt_ctx, tensor);
     }
 }
@@ -5023,6 +5027,7 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     }
     if (cpu_les) { throw std::runtime_error("CPU LES is not supported during training"); }
     if (cparams.kv_paged) { throw std::runtime_error("paged KV does not support training"); }
+    if (!cparams.kvbits_codec.empty()) { throw std::runtime_error("KVBits codec training requires a differentiable folded attention graph"); }
     GGML_ASSERT(!opt_ctx);
     opt_ctx_compute_cache.reset();
     opt_graph_cached = nullptr;
@@ -5053,7 +5058,7 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     this->opt_params.n_ctx_train =
         train_n_ctx;
 
-    opt_full_sequence = lopt_params.train_target && ggml_opt_optimizer_is_qlion(lopt_params.optimizer_type) &&
+    opt_full_sequence = lopt_params.train_target && ggml_opt_optimizer_is_qat(lopt_params.optimizer_type) &&
         (model->arch == LLM_ARCH_GEMMA4 || model->arch == LLM_ARCH_LUMEN4EXP) &&
         cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && n_seq_max() == 1 &&
         this->n_batch() >= train_n_ctx;
@@ -5085,7 +5090,7 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     );
 
     if (n_batch % n_ubatch != 0 &&
-        (!opt_distillation_callback || !ggml_opt_optimizer_is_qlion(lopt_params.optimizer_type) ||
+        (!opt_distillation_callback || !ggml_opt_optimizer_is_qat(lopt_params.optimizer_type) ||
          n_seq_max() != 1 || n_batch != train_n_ctx ||
          lopt_params.critical_token_mode != LLAMA_OPT_CRITICAL_TOKEN_MODE_NONE)) {
         throw std::runtime_error("partial microbatches require single-sequence full-window QLion distillation");
@@ -5176,7 +5181,7 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
     if (accumulation_steps > 1 && n_batch != n_ctx()) {
         throw std::runtime_error("multi-batch accumulation requires a full-window logical batch");
     }
-    if (accumulation_steps > 1 && !ggml_opt_optimizer_is_qlion(lopt_params.optimizer_type)) {
+    if (accumulation_steps > 1 && !ggml_opt_optimizer_is_qat(lopt_params.optimizer_type)) {
         throw std::runtime_error("multi-batch accumulation requires native QLion QAT");
     }
     if (accumulation_steps > (uint32_t) INT32_MAX / opt_params.opt_period) {
@@ -5412,7 +5417,7 @@ void llama_context::opt_epoch_iter(
     }
 
     for (uint32_t pos_ctx = 0; pos_ctx < n_ctx; pos_ctx += n_batch) {
-        if (train && ggml_opt_optimizer_is_qlion(opt_params.optimizer_type) && accumulation_steps > 0 && pos_ctx == 0) {
+        if (train && ggml_opt_optimizer_is_qat(opt_params.optimizer_type) && accumulation_steps > 0 && pos_ctx == 0) {
             ggml_opt_set_current_period(opt_ctx, accumulation_steps * (1 + (n_batch - 1) / n_ubatch));
         }
         batch.clear();
@@ -5501,7 +5506,7 @@ void llama_context::opt_epoch_iter(
 
             auto * res = get_gf_res_prev();
 
-            const bool measure_step = train && opt_params.train_target && ggml_opt_optimizer_is_qlion(opt_params.optimizer_type);
+            const bool measure_step = train && opt_params.train_target && ggml_opt_optimizer_is_qat(opt_params.optimizer_type);
             if (measure_step && opt_step_started_us == 0) opt_step_started_us = ggml_time_us();
             const int64_t t0_build = ggml_time_ms();
             auto gparams = graph_params(res, ubatch, mctx.get(), ctx_type_to_graph_type(cparams.ctx_type), train);
@@ -5793,8 +5798,9 @@ void llama_context::opt_epoch_iter(
             if (train && opt_joint && opt_joint->owner == this && opt_joint->status.active) opt_joint->collect();
             if (measure_step && ggml_opt_step(opt_ctx) != step_before) {
                 const int64_t duration = ggml_time_us() - opt_step_started_us;
-                LLAMA_LOG_INFO("step: step=%lld supervised_tokens=%llu duration_us=%lld\n", (long long) ggml_opt_step(opt_ctx),
-                    (unsigned long long) opt_supervised_tokens, (long long) duration);
+                fprintf(stderr, "step: step=%lld supervised_tokens=%llu duration_us=%lld\n",
+                    (long long) ggml_opt_step(opt_ctx), (unsigned long long) opt_supervised_tokens, (long long) duration);
+                fflush(stderr);
                 opt_supervised_tokens = 0;
                 opt_step_started_us = 0;
             }
@@ -6098,6 +6104,7 @@ llama_context_params llama_context_default_params() {
         /*.kv_paged_block_size         =*/ 16,
         /*.kv_paged_n_blocks           =*/ 0,
         /*.kvbits_codec                =*/ nullptr,
+        /*.kvbits_type                 =*/ "odd_int4",
         /*.embeddings                  =*/ false,
         /*.offload_kqv                 =*/ true,
         /*.no_perf                     =*/ true,
@@ -7019,6 +7026,11 @@ struct ggml_tensor * llama_context::opt_qat_state_param(int64_t index) const {
     return ggml_opt_qat_state_param(opt_ctx, index);
 }
 
+struct ggml_tensor * llama_context::opt_qat_state_master(int64_t index) const {
+    GGML_ASSERT(opt_ctx);
+    return ggml_opt_qat_state_master(opt_ctx, index);
+}
+
 struct ggml_tensor * llama_context::opt_qat_state_momentum(int64_t index) const {
     GGML_ASSERT(opt_ctx);
     return ggml_opt_qat_state_momentum(opt_ctx, index);
@@ -7115,6 +7127,10 @@ int64_t llama_opt_qat_state_count(struct llama_context * ctx) {
 
 struct ggml_tensor * llama_opt_qat_state_param(struct llama_context * ctx, int64_t index) {
     return ctx->opt_qat_state_param(index);
+}
+
+struct ggml_tensor * llama_opt_qat_state_master(struct llama_context * ctx, int64_t index) {
+    return ctx->opt_qat_state_master(index);
 }
 
 struct ggml_tensor * llama_opt_qat_state_momentum(struct llama_context * ctx, int64_t index) {

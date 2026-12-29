@@ -550,8 +550,14 @@ static bool kvbits_visible(int q_pos, int k_pos, int window, bool causal, bool c
     return true;
 }
 
-static inline int kvbits_code_z(const uint8_t * row, const int32_t * indices, int a) {
+static inline float kvbits_code_z(const uint8_t * row, const int32_t * indices, int a, bool q4) {
     const int32_t index = indices[a];
+    if (q4) {
+        const block_q4_0 * block = (const block_q4_0 *) row + index / QK4_0;
+        const int j = index % QK4_0;
+        const int u = j < 16 ? block->qs[j] & 15 : block->qs[j - 16] >> 4;
+        return GGML_FP16_TO_FP32(block->d)*float(u - 8);
+    }
     const uint8_t byte = row[index >> 1];
     const int u = (index & 1) ? (byte >> 4) : (byte & 15);
     return 2*u - 15;
@@ -737,6 +743,7 @@ void ggml_compute_forward_kvbits_pack(const ggml_compute_params * params, ggml_t
     const ggml_tensor * map = dst->src[2];
     const ggml_tensor * refs = dst->src[3];
     const int32_t r = ggml_get_op_params_i32(dst, 0);
+    const bool q4 = ggml_get_op_params_i32(dst, 1) == 1;
     const int32_t n_refs = (int32_t) refs->ne[1];
     if (dst->type == GGML_TYPE_F32) {
         *(float *) dst->data = 0.0f;
@@ -762,6 +769,10 @@ void ggml_compute_forward_kvbits_pack(const ggml_compute_params * params, ggml_t
         uint8_t * row = (uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
         std::memset(row, 0, row_bytes);
         const float * src = (const float *) ((const char *) h->data + size_t(n)*h->nb[1]);
+        if (q4) {
+            quantize_row_q4_0_ref(src, (block_q4_0 *) row, r);
+            continue;
+        }
         for (int32_t byte_index = 0; byte_index < r/2; ++byte_index) {
             const int32_t i0 = 2*byte_index;
             const int32_t i1 = i0 + 1;
@@ -786,6 +797,7 @@ void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_t
     const ggml_tensor * map = dst->src[5];
     const ggml_tensor * queries = dst->src[6];
     const int32_t mode = ggml_get_op_params_i32(dst, 2);
+    const bool q4 = ggml_get_op_params_i32(dst, 12) == 1;
     const int32_t r_a = ggml_get_op_params_i32(dst, 3);
     const int32_t r = ggml_get_op_params_i32(dst, 4);
     const int32_t h_kv = ggml_get_op_params_i32(dst, 5);
@@ -909,14 +921,14 @@ void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_t
                     float dot = 0.0f;
                     if (shifted) {
                         for (int32_t a = 0; a < r_a; ++a) {
-                            dot += shifted->qlat_eff[a]*float(kvbits_code_z(code_ptr, indices, a));
+                            dot += shifted->qlat_eff[a]*float(kvbits_code_z(code_ptr, indices, a, q4));
                         }
                         const float mean = kvbits_dot_q_mu(shifted->q_eff.data(), mu + size_t(hkv)*d_k, freq,
                                 d_k, n_rot, rec[GGML_KVBITS_MAP_POS_ENC]);
                         score = (dot + shifted->q_bias_eff + mean)*alpha;
                     } else {
                         for (int32_t a = 0; a < r_a; ++a) {
-                            dot += qlat[a]*float(kvbits_code_z(code_ptr, indices, a));
+                            dot += qlat[a]*float(kvbits_code_z(code_ptr, indices, a, q4));
                         }
                         const float mean = kvbits_dot_q_mu(q_row, mu + size_t(hkv)*d_k, freq, d_k, n_rot, rec[GGML_KVBITS_MAP_POS_ENC]);
                         score = (dot + q_bias + mean)*alpha;
@@ -966,7 +978,7 @@ void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_t
                     const uint8_t * code_ptr = (const uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
                     mass += p;
                     for (int32_t a = 0; a < r_a; ++a) {
-                        u[a] += p*float(kvbits_code_z(code_ptr, indices, a));
+                        u[a] += p*float(kvbits_code_z(code_ptr, indices, a, q4));
                     }
                 } else if (flags & GGML_KVBITS_REC_EXACT) {
                     const int32_t exact_page = rec[GGML_KVBITS_MAP_EXACT_PAGE];
