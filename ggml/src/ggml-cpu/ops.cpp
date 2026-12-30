@@ -550,17 +550,12 @@ static bool kvbits_visible(int q_pos, int k_pos, int window, bool causal, bool c
     return true;
 }
 
-static inline float kvbits_code_z(const uint8_t * row, const int32_t * indices, int a, bool q4) {
-    const int32_t index = indices[a];
-    if (q4) {
-        const block_q4_0 * block = (const block_q4_0 *) row + index / QK4_0;
-        const int j = index % QK4_0;
-        const int u = j < 16 ? block->qs[j] & 15 : block->qs[j - 16] >> 4;
-        return GGML_FP16_TO_FP32(block->d)*float(u - 8);
-    }
-    const uint8_t byte = row[index >> 1];
-    const int u = (index & 1) ? (byte >> 4) : (byte & 15);
-    return 2*u - 15;
+static inline float kvbits_code_z(const uint8_t * row, const int32_t * indices, int a) {
+    const int index = indices[a];
+    const block_q4_0 * block = (const block_q4_0 *) row + index / QK4_0;
+    const int j = index % QK4_0;
+    const int u = j < QK4_0/2 ? block->qs[j] & 15 : block->qs[j - QK4_0/2] >> 4;
+    return GGML_FP16_TO_FP32(block->d)*float(u - 8);
 }
 
 static void kvbits_softmax_stats(const std::vector<float> & scores, int n, float & global_max, float & global_sum) {
@@ -743,13 +738,12 @@ void ggml_compute_forward_kvbits_pack(const ggml_compute_params * params, ggml_t
     const ggml_tensor * map = dst->src[2];
     const ggml_tensor * refs = dst->src[3];
     const int32_t r = ggml_get_op_params_i32(dst, 0);
-    const bool q4 = ggml_get_op_params_i32(dst, 1) == 1;
     const int32_t n_refs = (int32_t) refs->ne[1];
     if (dst->type == GGML_TYPE_F32) {
         *(float *) dst->data = 0.0f;
     }
     const int64_t row_bytes = code->ne[0];
-    GGML_ASSERT(code->ne[1] > 0 && row_bytes >= r/2);
+    GGML_ASSERT(code->ne[1] > 0 && size_t(row_bytes) >= ggml_row_size(GGML_TYPE_Q4_0, r));
     for (int32_t n = 0; n < n_refs; ++n) {
         const int32_t * ref = (const int32_t *) ((const char *) refs->data + size_t(n)*refs->nb[1]);
         const int32_t seq = ref[GGML_KVBITS_ENCODE_SEQ];
@@ -769,19 +763,7 @@ void ggml_compute_forward_kvbits_pack(const ggml_compute_params * params, ggml_t
         uint8_t * row = (uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
         std::memset(row, 0, row_bytes);
         const float * src = (const float *) ((const char *) h->data + size_t(n)*h->nb[1]);
-        if (q4) {
-            quantize_row_q4_0_ref(src, (block_q4_0 *) row, r);
-            continue;
-        }
-        for (int32_t byte_index = 0; byte_index < r/2; ++byte_index) {
-            const int32_t i0 = 2*byte_index;
-            const int32_t i1 = i0 + 1;
-            const float q0 = std::nearbyintf((src[i0] + 15.0f) * 0.5f);
-            const float q1 = std::nearbyintf((src[i1] + 15.0f) * 0.5f);
-            const int u0 = !(q0 > 0.0f) ? 0 : (q0 >= 15.0f ? 15 : (int) q0);
-            const int u1 = !(q1 > 0.0f) ? 0 : (q1 >= 15.0f ? 15 : (int) q1);
-            row[byte_index] = uint8_t(u0 | (u1 << 4));
-        }
+        quantize_row_q4_0_ref(src, (block_q4_0 *) row, r);
     }
 }
 
@@ -797,7 +779,6 @@ void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_t
     const ggml_tensor * map = dst->src[5];
     const ggml_tensor * queries = dst->src[6];
     const int32_t mode = ggml_get_op_params_i32(dst, 2);
-    const bool q4 = ggml_get_op_params_i32(dst, 12) == 1;
     const int32_t r_a = ggml_get_op_params_i32(dst, 3);
     const int32_t r = ggml_get_op_params_i32(dst, 4);
     const int32_t h_kv = ggml_get_op_params_i32(dst, 5);
@@ -921,14 +902,14 @@ void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_t
                     float dot = 0.0f;
                     if (shifted) {
                         for (int32_t a = 0; a < r_a; ++a) {
-                            dot += shifted->qlat_eff[a]*float(kvbits_code_z(code_ptr, indices, a, q4));
+                            dot += shifted->qlat_eff[a]*float(kvbits_code_z(code_ptr, indices, a));
                         }
                         const float mean = kvbits_dot_q_mu(shifted->q_eff.data(), mu + size_t(hkv)*d_k, freq,
                                 d_k, n_rot, rec[GGML_KVBITS_MAP_POS_ENC]);
                         score = (dot + shifted->q_bias_eff + mean)*alpha;
                     } else {
                         for (int32_t a = 0; a < r_a; ++a) {
-                            dot += qlat[a]*float(kvbits_code_z(code_ptr, indices, a, q4));
+                            dot += qlat[a]*float(kvbits_code_z(code_ptr, indices, a));
                         }
                         const float mean = kvbits_dot_q_mu(q_row, mu + size_t(hkv)*d_k, freq, d_k, n_rot, rec[GGML_KVBITS_MAP_POS_ENC]);
                         score = (dot + q_bias + mean)*alpha;
@@ -978,7 +959,7 @@ void ggml_compute_forward_kvbits_attn(const ggml_compute_params * params, ggml_t
                     const uint8_t * code_ptr = (const uint8_t *) code->data + size_t(code_page)*code->nb[2] + size_t(code_row)*code->nb[1];
                     mass += p;
                     for (int32_t a = 0; a < r_a; ++a) {
-                        u[a] += p*float(kvbits_code_z(code_ptr, indices, a, q4));
+                        u[a] += p*float(kvbits_code_z(code_ptr, indices, a));
                     }
                 } else if (flags & GGML_KVBITS_REC_EXACT) {
                     const int32_t exact_page = rec[GGML_KVBITS_MAP_EXACT_PAGE];
@@ -14676,9 +14657,95 @@ static void ggml_compute_forward_opt_step_adamw_f32(
     }
 }
 
+static void ggml_compute_forward_opt_step_adamw_grouped(const ggml_compute_params * params, ggml_tensor * dst, int group_size) {
+    auto * x = (float *) dst->src[0]->data;
+    const auto * grad = dst->src[1];
+    auto * momentum = dst->src[2];
+    auto * velocity = (float *) dst->src[3]->data;
+    const auto * p = (const float *) dst->src[4]->data;
+    const bool reconstruct = ggml_get_op_params_i32(dst, 1) != 0;
+    const int64_t n = ggml_nelements(dst);
+    const int tile = std::max(32, group_size);
+
+    for (int64_t begin = int64_t(params->ith) * tile; begin < n; begin += int64_t(params->nth) * tile) {
+        const int count = std::min<int64_t>(tile, n - begin);
+        float g[64] = {}, m[64] = {}, mh[64];
+        if (grad->type == GGML_TYPE_Q8_0) {
+            dequantize_row_q8_0((const block_q8_0 *) grad->data + begin / 32, g, count);
+        } else {
+            std::copy_n((const float *) grad->data + begin, count, g);
+        }
+        switch (momentum->type) {
+            case GGML_TYPE_Q8_0:
+                dequantize_row_q8_0((const block_q8_0 *) momentum->data + begin / 32, m, (count + 31) / 32 * 32);
+                break;
+            case GGML_TYPE_BF16:
+                ggml_bf16_to_fp32_row((const ggml_bf16_t *) momentum->data + begin, m, count);
+                break;
+            default:
+                std::copy_n((const float *) momentum->data + begin, count, m);
+                break;
+        }
+        for (int i = 0; i < count; ++i) {
+            g[i] = std::isfinite(g[i]) ? g[i] : 0.0f;
+            if (p[7] > 0.0f) {
+                g[i] = std::clamp(g[i], -p[7], p[7]);
+            }
+            const float old = std::isfinite(m[i]) ? m[i] : 0.0f;
+            m[i] = old * p[1] + g[i] * (1.0f - p[1]);
+            mh[i] = m[i] * p[5];
+        }
+        for (int offset = 0; offset < count; offset += group_size) {
+            const int end = std::min(count, offset + group_size);
+            float g2 = 0, m2 = 0;
+            for (int i = offset; i < end; ++i) {
+                g2 += g[i] * g[i];
+                m2 += mh[i] * mh[i];
+            }
+            float & vg = velocity[(begin + offset) / group_size];
+            const float old = std::isfinite(vg) && vg >= 0.0f ? vg : 0.0f;
+            vg = old * p[2] + (g2 / (end - offset)) * (1.0f - p[2]);
+            const float v = vg * p[6];
+            const float mean_m2 = m2 / (end - offset);
+            const float a = reconstruct ? std::min(1.0f, v / (mean_m2 + p[3])) : 0.0f;
+            const float variance = std::max(0.0f, v - a * mean_m2);
+            for (int i = offset; i < end; ++i) {
+                const float update = p[0] * mh[i] / (std::sqrt(a * mh[i] * mh[i] + variance) + p[3]);
+                if (std::isfinite(update) && std::isfinite(x[begin + i])) {
+                    x[begin + i] = x[begin + i] * (1.0f - p[0] * p[4]) - update;
+                }
+            }
+        }
+        if (momentum->type == GGML_TYPE_Q8_0) {
+            for (int j = 0; j < count; j += 32) {
+                auto & block = ((block_q8_0 *) momentum->data)[(begin + j) / 32];
+                float amax = 0;
+                for (int i = j; i < std::min(j + 32, count); ++i) {
+                    amax = std::max(amax, std::fabs(m[i]));
+                }
+                block.d = GGML_FP32_TO_FP16(amax / 127.0f);
+                const float d = GGML_FP16_TO_FP32(block.d);
+                for (int i = 0; i < 32; ++i) {
+                    block.qs[i] = d > 0 && j + i < count ? std::clamp((int) std::round(m[j + i] / d), -127, 127) : 0;
+                }
+            }
+        } else if (momentum->type == GGML_TYPE_BF16) {
+            ggml_fp32_to_bf16_row_ref(m, (ggml_bf16_t *) momentum->data + begin, count);
+        } else {
+            std::copy_n(m, count, (float *) momentum->data + begin);
+        }
+    }
+}
+
 void ggml_compute_forward_opt_step_adamw(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
+
+    const int group = ggml_get_op_params_i32(dst, 0);
+    if (group != 0) {
+        ggml_compute_forward_opt_step_adamw_grouped(params, dst, group);
+        return;
+    }
 
     const ggml_tensor * src0 = dst->src[0];
 
@@ -14756,13 +14823,17 @@ void ggml_compute_forward_opt_step_sgd(const ggml_compute_params * params, ggml_
 
 void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, ggml_tensor * dst) {
     const enum ggml_type momentum_type = dst->src[0]->type;
-    GGML_ASSERT(momentum_type == GGML_TYPE_Q8_0 || momentum_type == GGML_TYPE_IQ4_NL);
+    GGML_ASSERT(momentum_type == GGML_TYPE_Q8_0 || momentum_type == GGML_TYPE_IQ4_NL || momentum_type == GGML_TYPE_BF16);
     static const int8_t iq4nl_values[16] = { -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 };
     auto momentum_value = [dst, momentum_type, &iq4nl_values](int64_t ib, int j) -> float {
         if (momentum_type == GGML_TYPE_Q8_0) {
             const block_q8_0 & block = ((const block_q8_0 *) dst->src[0]->data)[ib];
             const float d = GGML_FP16_TO_FP32(block.d);
             return std::isfinite(d) ? d * block.qs[j] : 0.0f;
+        }
+        if (momentum_type == GGML_TYPE_BF16) {
+            const float v = ggml_bf16_to_fp32(((const ggml_bf16_t *) dst->src[0]->data)[32 * ib + j]);
+            return std::isfinite(v) ? v : 0.0f;
         }
         const block_iq4_nl & block = ((const block_iq4_nl *) dst->src[0]->data)[ib];
         const float d = GGML_FP16_TO_FP32(block.d);
@@ -14773,17 +14844,23 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
     const float * p = (const float *) dst->src[2]->data;
     float * out = (float *) dst->data;
     const int64_t nb = ggml_nelements(dst->src[0]) / 32;
+    const int64_t npar = ggml_nelements(dst->src[2]);
+    const float beta2 = npar > 8 ? p[8] : p[1];
+    auto copy_params = [&]() {
+        std::copy(p, p + 8, out);
+        out[8] = beta2;
+    };
     GGML_ASSERT(p[5] == 1 || p[5] == 32 || p[5] == 256 || p[5] == -32);
     GGML_ASSERT(std::isfinite(p[6]) && p[6] >= 0);
     GGML_ASSERT(p[7] >= 0 && p[7] <= 16777216 && p[7] == std::floor(p[7]));
-    if (ggml_nelements(dst) == 9) {
+    if (ggml_nelements(dst) == 10) {
         if (params->ith != 0) {
             return;
         }
         if (ggml_get_op_params_i32(dst, 0) && p[5] == -32 && (p[7] == 0 || state[1] >= p[7])) {
-            std::copy(p, p + 8, out);
+            copy_params();
             out[6] = p[7] > 0 ? std::max(state[0], 1e-30f) : p[6];
-            out[8] = 0;
+            out[9] = 0;
             return;
         }
         double sum = 0;
@@ -14796,8 +14873,8 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
             sum += group_sum / 32;
         }
         const float rms = std::sqrt(sum / nb);
-        std::copy(p, p + 8, out);
-        out[8] = rms;
+        copy_params();
+        out[9] = rms;
         if (state[1] < p[7]) {
             state[1] += 1;
             state[0] += (rms - state[0]) / state[1];
@@ -14813,17 +14890,17 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
             const float v = momentum_value(ib, j);
             sum += v * v;
         }
-        out[9 + ib] = sum / 32;
+        out[10 + ib] = sum / 32;
     }
     ggml_barrier(params->threadpool);
     if (params->ith == 0) {
         double sum = 0;
         for (int64_t ib = 0; ib < nb; ++ib) {
-            sum += out[9 + ib];
+            sum += out[10 + ib];
         }
         const float rms = std::sqrt(sum / nb);
-        std::copy(p, p + 8, out);
-        out[8] = rms;
+        copy_params();
+        out[9] = rms;
         if (p[7] > 0) {
             GGML_ASSERT(std::isfinite(state[0]) && state[0] >= 0 && std::isfinite(state[1]) && state[1] >= 0);
             if (state[1] < p[7]) {
@@ -14837,23 +14914,37 @@ void ggml_compute_forward_qlion_qat_stats(const ggml_compute_params * params, gg
     }
 }
 
+static int64_t ggml_qlion_qat_scale_blocks(const ggml_tensor * opt_params) {
+    const int64_t npar = ggml_nelements(opt_params);
+    if (npar > 10) {
+        return npar - 10;
+    }
+    if (npar == 10) {
+        return -2;
+    }
+    if (npar >= 8) {
+        return -1;
+    }
+    return 0;
+}
+
+static float ggml_qlion_qat_beta2(const float * p, int64_t npar) {
+    return npar >= 9 ? p[8] : p[1];
+}
+
 static float ggml_qlion_qat_alpha(const float * p, int64_t nb, int64_t ib) {
-    if (nb < 0) {
-        GGML_ASSERT(p[5] == -32 || p[5] == -1 || p[5] == -2);
+    if (nb == -1 || p[5] == 0.0f || p[5] == -32 || p[5] == -1 || p[5] == -2 || p[6] < 0) {
         return p[0];
     }
-    if (nb == 0 || p[5] == -32 || p[6] < 0) {
-        return p[0];
-    }
-    float rms = p[8];
-    if (p[5] == 32) {
-        rms = std::sqrt(p[9 + ib]);
-    } else if (p[5] == 256) {
+    float rms = p[9];
+    if (nb > 0 && p[5] == 32) {
+        rms = std::sqrt(p[10 + ib]);
+    } else if (nb > 0 && p[5] == 256) {
         const int64_t begin = ib / 8 * 8;
         const int64_t end = std::min(begin + 8, nb);
         float sum = 0;
         for (int64_t j = begin; j < end; ++j) {
-            sum += p[9 + j];
+            sum += p[10 + j];
         }
         rms = std::sqrt(sum / (end - begin));
     }
@@ -14872,6 +14963,7 @@ static void ggml_qlion_qat_update_block(
         const float * grad,
         const float * p,
         float alpha,
+        float beta2,
         bool fused_scale) {
     const int block_size = weight_type == GGML_TYPE_Q2_0 ? 64 : 32;
     float weight_f32[64];
@@ -14904,18 +14996,20 @@ static void ggml_qlion_qat_update_block(
             g = std::max(-p[3], std::min(p[3], g));
         }
         const float old_momentum = momentum_f32[j];
-        float m = p[1] * momentum_f32[j] + (1.0f - p[1]) * g;
+        float update_momentum = p[1] * old_momentum + (1.0f - p[1]) * g;
+        update_momentum = std::isfinite(update_momentum) ? update_momentum : 0.0f;
+        update_momentum = std::max(-128.0f * 65504.0f, std::min(128.0f * 65504.0f, update_momentum));
+        float m = beta2 * old_momentum + (1.0f - beta2) * g;
         m = std::isfinite(m) ? m : 0.0f;
         m = std::max(-128.0f * 65504.0f, std::min(128.0f * 65504.0f, m));
         momentum_f32[j] = m;
-        //momentum_new[j] = m;
-        const float direction = m > 0.0f ? 1.0f : (m < 0.0f ? -1.0f : 0.0f);
+        const float direction = update_momentum > 0.0f ? 1.0f : (update_momentum < 0.0f ? -1.0f : 0.0f);
         float element_alpha = group_alpha[j / 32];
-        if (fused_scale && p[5] == -1) {
+        if (fused_scale && p[6] >= 0 && p[5] == -1) {
             const float magnitude = std::fabs(old_momentum);
             element_alpha = alpha * (std::isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f);
-        } else if (fused_scale && p[5] == -2) {
-            const float magnitude = std::fabs(m);
+        } else if (fused_scale && p[6] >= 0 && p[5] == -2) {
+            const float magnitude = std::fabs(update_momentum);
             element_alpha = alpha * (std::isfinite(magnitude) && magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f);
         }
         next_residual[j] = std::fma(-element_alpha, direction + p[2] * weight_f32[j], residual_f32[j]);
@@ -15332,26 +15426,32 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
         const float * p = (const float *) opt_params->data;
         float * m = (float *) momentum->data;
         const int64_t n = ggml_nelements(weight);
+        const int64_t npar = ggml_nelements(opt_params);
+        const float beta2 = ggml_qlion_qat_beta2(p, npar);
+        const bool scaled = npar > 5 && p[5] != 0.0f && p[6] >= 0.0f;
         const int64_t groups = (n + 31) / 32;
         for (int64_t group = params->ith; group < groups; group += params->nth) {
             const int64_t begin = group * 32, end = std::min(begin + 32, n);
             float rms = 0;
-            if (ggml_nelements(opt_params) > 5 && p[5] == -32) {
+            if (scaled && p[5] == -32) {
                 for (int64_t i = begin; i < end; ++i) rms += std::isfinite(m[i]) ? m[i] * m[i] : 0.0f;
                 rms = std::sqrt(rms / (end - begin));
             }
             for (int64_t i = begin; i < end; ++i) {
                 const float old = std::isfinite(m[i]) ? m[i] : 0.0f;
-                const float magnitude = p[5] == -32 ? rms : std::fabs(old);
-                const float alpha = p[0] * (ggml_nelements(opt_params) > 5 ? (magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f) : 1.0f);
                 const auto * qg = (const block_q8_0 *) grad->data;
                 float g = grad->type == GGML_TYPE_F32 ? ((const float *) grad->data)[i] : GGML_FP16_TO_FP32(qg[i / 32].d) * qg[i / 32].qs[i % 32];
                 g = std::isfinite(g) ? g : 0.0f;
                 if (p[3] > 0) g = std::max(-p[3], std::min(p[3], g));
-                const float next_m = p[1] * old + (1.0f - p[1]) * g;
-                m[i] = std::isfinite(next_m) ? next_m : 0.0f;
+                float update_momentum = p[1] * old + (1.0f - p[1]) * g;
+                update_momentum = std::isfinite(update_momentum) ? update_momentum : 0.0f;
+                float next_m = beta2 * old + (1.0f - beta2) * g;
+                next_m = std::isfinite(next_m) ? next_m : 0.0f;
+                m[i] = next_m;
+                const float magnitude = p[5] == -32 ? rms : (p[5] == -2 ? std::fabs(update_momentum) : std::fabs(old));
+                const float alpha = p[0] * (scaled ? (magnitude > 0 ? magnitude / (magnitude + p[6]) : 0.0f) : 1.0f);
                 const float w = weight->type == GGML_TYPE_F32 ? ((float *) weight->data)[i] : GGML_FP16_TO_FP32(((ggml_fp16_t *) weight->data)[i]);
-                float next = w - alpha * ((m[i] > 0) - (m[i] < 0) + p[2] * w);
+                float next = w - alpha * ((update_momentum > 0) - (update_momentum < 0) + p[2] * w);
                 if (!std::isfinite(next)) next = w;
                 if (weight->type == GGML_TYPE_F32) ((float *) weight->data)[i] = next;
                 else ((ggml_fp16_t *) weight->data)[i] = GGML_FP32_TO_FP16(std::max(-65504.0f, std::min(65504.0f, next)));
@@ -15361,7 +15461,7 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
     }
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q2_0 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0);
-    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL);
+    GGML_ASSERT(momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL || momentum->type == GGML_TYPE_BF16);
     GGML_ASSERT(residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_F32 ||
         residual->type == GGML_TYPE_IQ4_NL || residual->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(opt_params->type == GGML_TYPE_F32);
@@ -15374,7 +15474,7 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
     const ggml_type_traits * momentum_traits = ggml_get_type_traits(momentum->type);
     const ggml_type_traits * residual_traits = ggml_get_type_traits(residual->type);
     GGML_ASSERT((weight_traits->blck_size == 32 || weight_traits->blck_size == 64) && weight_traits->to_float && weight_traits->from_float_ref);
-    GGML_ASSERT(momentum_traits->blck_size == 32 && momentum_traits->to_float && momentum_traits->from_float_ref);
+    GGML_ASSERT((momentum_traits->blck_size == 32 || momentum->type == GGML_TYPE_BF16) && momentum_traits->to_float && momentum_traits->from_float_ref);
     GGML_ASSERT(residual->type == GGML_TYPE_F32 ||
         (residual_traits->blck_size == 32 && residual_traits->to_float && residual_traits->from_float_ref));
 
@@ -15397,7 +15497,7 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
 
     for (int64_t ib = block_begin; ib < block_end; ++ib) {
         uint8_t * weight_block = weight_data + ib * weight_traits->type_size;
-        uint8_t * momentum_block = momentum_data + ib * (weight_block_size / 32) * momentum_traits->type_size;
+        uint8_t * momentum_block = momentum_data + ib * (weight_block_size / 32) * (32 / momentum_traits->blck_size) * momentum_traits->type_size;
         uint8_t * residual_block = residual_data + ib * ggml_row_size(residual->type, weight_block_size);
         float grad_block[64];
         const float * grad_values = grad_data ? grad_data + ib * weight_block_size : grad_block;
@@ -15406,7 +15506,10 @@ void ggml_compute_forward_opt_step_qlion_qat(const ggml_compute_params * params,
                 grad_block, weight_block_size);
         }
         ggml_qlion_qat_update_block(weight->type, weight_traits, momentum_traits, residual_traits,
-            weight_block, momentum_block, residual_block, grad_values, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
+            weight_block, momentum_block, residual_block, grad_values, p,
+            ggml_qlion_qat_alpha(p, ggml_qlion_qat_scale_blocks(opt_params), ib),
+            ggml_qlion_qat_beta2(p, ggml_nelements(opt_params)),
+            ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -15423,7 +15526,7 @@ void ggml_compute_forward_opt_step_qlion_qat_tied(const ggml_compute_params * pa
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(dense_a->type == GGML_TYPE_F32 && dense_b->type == GGML_TYPE_F32);
     GGML_ASSERT(sparse_grad->type == GGML_TYPE_F32 && sparse_ids->type == GGML_TYPE_I32);
-    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL || momentum->type == GGML_TYPE_BF16) &&
         (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_Q8_0 || residual->type == GGML_TYPE_IQ4_NL));
     GGML_ASSERT(opt_params->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(dense_a) && ggml_is_contiguous(dense_b));
@@ -15468,9 +15571,12 @@ void ggml_compute_forward_opt_step_qlion_qat_tied(const ggml_compute_params * pa
         }
         ggml_qlion_qat_update_block(weight->type, weight_traits, momentum_traits, residual_traits,
             (uint8_t *) weight->data + ib * weight_traits->type_size,
-            (uint8_t *) momentum->data + ib * momentum_traits->type_size,
+            (uint8_t *) momentum->data + ib * (32 / momentum_traits->blck_size) * momentum_traits->type_size,
             (uint8_t *) residual->data + ib * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
+            grad_block, p,
+            ggml_qlion_qat_alpha(p, ggml_qlion_qat_scale_blocks(opt_params), ib),
+            ggml_qlion_qat_beta2(p, ggml_nelements(opt_params)),
+            ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -15484,7 +15590,7 @@ void ggml_compute_forward_opt_step_qlion_qat_id(const ggml_compute_params * para
     const ggml_tensor * opt_params = dst->src[6];
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(activations->type == GGML_TYPE_F32 && grad->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
-    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL || momentum->type == GGML_TYPE_BF16) &&
         (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_Q8_0 || residual->type == GGML_TYPE_IQ4_NL));
 
     const ggml_type_traits * weight_traits = ggml_get_type_traits(weight->type);
@@ -15512,9 +15618,12 @@ void ggml_compute_forward_opt_step_qlion_qat_id(const ggml_compute_params * para
         }
         ggml_qlion_qat_update_block(weight->type, weight_traits, momentum_traits, residual_traits,
             (uint8_t *) weight->data + ib * weight_traits->type_size,
-            (uint8_t *) momentum->data + ib * momentum_traits->type_size,
+            (uint8_t *) momentum->data + ib * (32 / momentum_traits->blck_size) * momentum_traits->type_size,
             (uint8_t *) residual->data + ib * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
+            grad_block, p,
+            ggml_qlion_qat_alpha(p, ggml_qlion_qat_scale_blocks(opt_params), ib),
+            ggml_qlion_qat_beta2(p, ggml_nelements(opt_params)),
+            ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -15527,9 +15636,9 @@ void ggml_compute_forward_opt_step_qlion_qat_rows(const ggml_compute_params * pa
     const ggml_tensor * opt_params = dst->src[5];
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q2_0 || weight->type == GGML_TYPE_Q4_0 || weight->type == GGML_TYPE_Q8_0);
     GGML_ASSERT(grad->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
-    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL) &&
+    GGML_ASSERT((momentum->type == GGML_TYPE_Q8_0 || momentum->type == GGML_TYPE_IQ4_NL || momentum->type == GGML_TYPE_BF16) &&
         (residual->type == GGML_TYPE_Q4_0 || residual->type == GGML_TYPE_Q8_0 || residual->type == GGML_TYPE_IQ4_NL));
-    GGML_ASSERT(opt_params->type == GGML_TYPE_F32 && (ggml_nelements(opt_params) == 5 || ggml_nelements(opt_params) == 8 || ggml_nelements(opt_params) == 9 || ggml_nelements(opt_params) == 9 + ggml_nelements(weight) / 32));
+    GGML_ASSERT(opt_params->type == GGML_TYPE_F32 && (ggml_nelements(opt_params) == 5 || ggml_nelements(opt_params) == 8 || ggml_nelements(opt_params) == 9 || ggml_nelements(opt_params) == 10 || ggml_nelements(opt_params) == 10 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
     GGML_ASSERT(ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
 
@@ -15576,9 +15685,12 @@ void ggml_compute_forward_opt_step_qlion_qat_rows(const ggml_compute_params * pa
         const int64_t ib = row * n_blocks_row + block;
         ggml_qlion_qat_update_block(weight->type, weight_traits, momentum_traits, residual_traits,
             (uint8_t *) weight->data + ib * weight_traits->type_size,
-            (uint8_t *) momentum->data + ib * state_blocks * momentum_traits->type_size,
+            (uint8_t *) momentum->data + ib * state_blocks * (32 / momentum_traits->blck_size) * momentum_traits->type_size,
             (uint8_t *) residual->data + ib * state_blocks * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, ib), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
+            grad_block, p,
+            ggml_qlion_qat_alpha(p, ggml_qlion_qat_scale_blocks(opt_params), ib),
+            ggml_qlion_qat_beta2(p, ggml_nelements(opt_params)),
+            ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 
@@ -15626,9 +15738,12 @@ void ggml_compute_forward_opt_step_qlion_qat_sparse_rows(const ggml_compute_para
         if (slot >= 0) grad_traits->to_float((const uint8_t *) grad->data + grad_block_index * state_blocks * grad_traits->type_size, grad_block, weight_block_size);
         ggml_qlion_qat_update_block(weight->type, weight_traits, momentum_traits, residual_traits,
             (uint8_t *) weight->data + weight_block_index * weight_traits->type_size,
-            (uint8_t *) momentum->data + weight_block_index * state_blocks * momentum_traits->type_size,
+            (uint8_t *) momentum->data + weight_block_index * state_blocks * (32 / momentum_traits->blck_size) * momentum_traits->type_size,
             (uint8_t *) residual->data + weight_block_index * state_blocks * residual_traits->type_size,
-            grad_block, p, ggml_qlion_qat_alpha(p, ggml_nelements(opt_params) > 9 ? ggml_nelements(weight) / 32 : ggml_nelements(opt_params) > 5 ? -1 : 0, weight_block_index), ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
+            grad_block, p,
+            ggml_qlion_qat_alpha(p, ggml_qlion_qat_scale_blocks(opt_params), weight_block_index),
+            ggml_qlion_qat_beta2(p, ggml_nelements(opt_params)),
+            ggml_nelements(opt_params) > 5 && (p[5] == -32 || p[5] == -1 || p[5] == -2));
     }
 }
 

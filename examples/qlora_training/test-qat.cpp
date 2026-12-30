@@ -1,3 +1,4 @@
+#include "qat-parabolic.h"
 #include "qat.h"
 
 #include "ggml-backend.h"
@@ -79,6 +80,7 @@ static void test_q4_0_residual_round_trip() {
     qat_qlion_params params;
     params.learning_rate = 0.007f;
     params.beta = 0.0f;
+    params.beta2 = params.beta;
     qat_step_stats stats;
     std::string error;
     check(qat_tensor_state_step(state, gradient.data(), params, stats, error), error.c_str());
@@ -98,6 +100,7 @@ static int run_tiny_updates(enum qat_weight_format format, bool feedback, int64_
     qat_qlion_params params;
     params.learning_rate = 0.001f;
     params.beta = 0.0f;
+    params.beta2 = params.beta;
     params.enable_residual = feedback;
     std::string error;
     feedback_transitions = 0;
@@ -140,6 +143,7 @@ static void test_q8_0_momentum_cycles() {
     qat_qlion_params params;
     params.learning_rate = 1.0e-5f;
     params.beta = 0.95f;
+    params.beta2 = params.beta;
     std::vector<float> reference(state.ne, 0.0f);
     std::string error;
     for (int step = 0; step < 100; ++step) {
@@ -207,6 +211,7 @@ static void test_reference_trajectory(enum qat_weight_format format) {
     qat_qlion_params params;
     params.learning_rate = 0.0007f;
     params.beta = 0.9f;
+    params.beta2 = params.beta;
     params.weight_decay = 0.01f;
     int64_t feedback_transitions = 0;
     qat_step_stats last_stats;
@@ -243,6 +248,7 @@ static void test_state_resume_trajectory(enum qat_weight_format format) {
     qat_qlion_params params;
     params.learning_rate = 0.001f;
     params.beta = 0.91f;
+    params.beta2 = params.beta;
     params.weight_decay = 0.02f;
     std::vector<float> gradient(uninterrupted.ne);
     std::string error;
@@ -309,7 +315,7 @@ static void test_fp32_residual(ggml_backend_dev_t device) {
         auto * g = ggml_new_tensor_1d(ctx, gradient_type, 128);
         auto * m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 128);
         auto * r = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 128);
-        auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+        auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
         auto * graph = ggml_new_graph_custom(ctx, 16, false);
         ggml_build_forward_expand(graph, ggml_opt_step_qlion_qat(ctx, w, g, m, r, p));
         auto * buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
@@ -341,7 +347,7 @@ static void test_fp32_residual(ggml_backend_dev_t device) {
             ggml_backend_tensor_set(g, packed.data(), 0, packed.size());
         }
         const float alpha = 1e-7f;
-        const float pars[] = {alpha, 0, 0, 0, 0, -32, 0, 0};
+        const float pars[] = {alpha, 0, 0, 0, 0, -32, 0, 0, 0};
         ggml_backend_tensor_set(p, pars, 0, sizeof(pars));
         for (int step = 0; step <= 512; ++step) {
             check(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "FP32 residual update failed");
@@ -369,7 +375,7 @@ static void test_preserve_weight_scale(ggml_backend_dev_t device) {
         auto * g = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 32);
         auto * m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 32);
         auto * r = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, 32);
-        auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+        auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
         auto * step = ggml_opt_step_qlion_qat(ctx, w, g, m, r, p);
         auto * graph = ggml_new_graph_custom(ctx, 16, false);
         ggml_build_forward_expand(graph, step);
@@ -390,7 +396,7 @@ static void test_preserve_weight_scale(ggml_backend_dev_t device) {
         ggml_get_type_traits(type)->to_float(before.data(), initial.data(), 32);
         ggml_backend_tensor_set(w, before.data(), 0, before.size());
         ggml_backend_tensor_set(g, gradient.data(), 0, 32*sizeof(float));
-        float pars[] = {0.001f, 0.9f, 0, 0, 0, -32, 0, 0};
+        float pars[] = {0.001f, 0.9f, 0, 0, 0, -32, 0, 0, 0.9f};
         ggml_backend_tensor_set(p, pars, 0, sizeof(pars));
         check(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "zero LR projection failed");
         ggml_backend_tensor_get(w, actual.data(), 0, actual.size());
@@ -440,6 +446,7 @@ static void test_native_backend_step(
     qat_qlion_params params;
     params.learning_rate = 0.003f;
     params.beta = 0.85f;
+    params.beta2 = 0.99f;
     params.weight_decay = 0.01f;
     params.gradient_clip = 0.04f;
     qat_step_stats stats;
@@ -464,14 +471,14 @@ static void test_native_backend_step(
     ggml_tensor * grad = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, reference.ne);
     ggml_tensor * momentum = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, reference.ne);
     ggml_tensor * residual = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, reference.ne);
-    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 5);
+    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * result = ggml_opt_step_qlion_qat(ctx, weight, grad, momentum, residual, opt_params);
     ggml_cgraph * graph = ggml_new_graph_custom(ctx, 16, false);
     ggml_build_forward_expand(graph, result);
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "failed to allocate native QAT test tensors");
 
-    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f };
+    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f, 0.0f, 0.0f, 0.0f, params.beta2 };
     ggml_backend_tensor_set(weight, weight_before.data(), 0, weight_before.size());
     ggml_backend_tensor_set(grad, gradient.data(), 0, gradient.size() * sizeof(float));
     ggml_backend_tensor_set(momentum, momentum_before.data(), 0, momentum_before.size());
@@ -527,14 +534,14 @@ static void test_adaptive_statistics(ggml_backend_dev_t device, bool compact = f
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 544);
     ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-    ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+    ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * stats = ggml_qlion_qat_stats(ctx, m, state, p, compact);
     check(ggml_backend_supports_op(backend, stats), "backend does not support QLion statistics");
     ggml_cgraph * graph = ggml_new_graph_custom(ctx, 16, false);
     ggml_build_forward_expand(graph, stats);
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "statistics allocation failed");
-    float pars[] = { 1, 0.9f, 0, 0, 0, compact ? -32.0f : 256.0f, 1, 2 };
+    float pars[] = { 1, 0.9f, 0, 0, 0, compact ? -32.0f : 256.0f, 1, 2, 0.99f };
     const float initial[] = { 0, 0 };
     ggml_backend_tensor_set(state, initial, 0, sizeof(initial));
     ggml_backend_tensor_set(p, pars, 0, sizeof(pars));
@@ -543,17 +550,18 @@ static void test_adaptive_statistics(ggml_backend_dev_t device, bool compact = f
         values[i] = i / 32 + 1;
     }
     std::vector<uint8_t> quant(ggml_nbytes(m));
-    std::vector<float> result(compact ? 9 : 26);
+    std::vector<float> result(compact ? 10 : 27);
     const auto * traits = ggml_get_type_traits(GGML_TYPE_Q8_0);
     for (int step = 0; step < 3; ++step) {
         traits->from_float_ref(values.data(), quant.data(), 544);
         ggml_backend_tensor_set(m, quant.data(), 0, quant.size());
         check(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "statistics compute failed");
         ggml_backend_tensor_get(stats, result.data(), 0, result.size() * sizeof(float));
+        check(result[8] == pars[8], "statistics did not forward beta2");
         if (step == 0) {
-            check(std::abs(result[8] - std::sqrt(105.0f)) < 1e-5f, "layer RMS is incorrect");
+            check(std::abs(result[9] - std::sqrt(105.0f)) < 1e-5f, "layer RMS is incorrect");
             for (int ib = 0; !compact && ib < 17; ++ib) {
-                check(result[9 + ib] == (ib + 1) * (ib + 1), "block mean square is incorrect");
+                check(result[10 + ib] == (ib + 1) * (ib + 1), "block mean square is incorrect");
             }
         }
         check(step < 2 ? result[6] == -1 : std::abs(result[6] - std::sqrt(105.0f) / 2) < 1e-5f,
@@ -568,7 +576,7 @@ static void test_adaptive_statistics(ggml_backend_dev_t device, bool compact = f
     ggml_backend_tensor_set(m, quant.data(), 0, quant.size());
     check(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "nonfinite statistics compute failed");
     ggml_backend_tensor_get(stats, result.data(), 0, result.size() * sizeof(float));
-    check((compact || result[9] == 0) && std::isfinite(result[8]) && result[6] == saved[0], "nonfinite momentum contaminated statistics");
+    check((compact || result[10] == 0) && std::isfinite(result[9]) && result[6] == saved[0], "nonfinite momentum contaminated statistics");
     ggml_backend_buffer_free(buffer);
     ggml_free(ctx);
     ggml_backend_free(backend);
@@ -606,6 +614,7 @@ static void test_adaptive_backend_step(ggml_backend_dev_t device, bool fast = fa
                     qat_qlion_params params;
                     params.learning_rate = rms > 0 ? 1.0f / (1.0f + tau / rms) : 0;
                     params.beta = 0.85f;
+                    params.beta2 = params.beta;
                     params.weight_decay = 0.01f;
                     qat_step_stats ss;
                     std::string error;
@@ -628,7 +637,7 @@ static void test_adaptive_backend_step(ggml_backend_dev_t device, bool fast = fa
                 ggml_tensor * m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 544);
                 ggml_tensor * r = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, 544);
                 ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-                ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+                ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
                 ggml_tensor * stats = unit == -32 ? p : ggml_qlion_qat_stats(ctx, m, state, p, false);
                 ggml_tensor * step = ggml_opt_step_qlion_qat(ctx, w, g, m, r, stats);
                 check(ggml_backend_supports_op(backend, stats), "adaptive statistics unsupported");
@@ -643,7 +652,7 @@ static void test_adaptive_backend_step(ggml_backend_dev_t device, bool fast = fa
                 ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
                 check(buffer != nullptr, "adaptive allocation failed");
                 ggml_backend_buffer_clear(buffer, 0);
-                const float pars[] = { 1, 0.85f, 0.01f, 0, fast ? 1.0f : 0.0f, (float) unit, tau, 0 };
+                const float pars[] = { 1, 0.85f, 0.01f, 0, fast ? 1.0f : 0.0f, (float) unit, tau, 0, 0.85f };
                 ggml_backend_tensor_set(w, before.weight.data(), 0, before.weight.size());
                 ggml_backend_tensor_set(m, before.momentum.data(), 0, before.momentum.size());
                 ggml_backend_tensor_set(r, before.residual.data(), 0, before.residual.size());
@@ -739,7 +748,7 @@ static void test_adaptive_iq4_states(ggml_backend_dev_t device) {
                 ggml_tensor * m = ggml_new_tensor_1d(ctx, mt, ne);
                 ggml_tensor * r = ggml_new_tensor_1d(ctx, rt, ne);
                 ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-                ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+                ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
                 ggml_tensor * stats = fused ? p : ggml_qlion_qat_stats(ctx, m, state, p, false);
                 ggml_tensor * step = ggml_opt_step_qlion_qat(ctx, w, g, m, r, stats);
                 check(ggml_backend_supports_op(backend, step), "iq4 state step unsupported");
@@ -748,7 +757,7 @@ static void test_adaptive_iq4_states(ggml_backend_dev_t device) {
                 ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
                 check(buffer != nullptr, "iq4 state allocation failed");
                 ggml_backend_buffer_clear(buffer, 0);
-                const float pars[] = { lr, beta, wd, 0.0f, 0.0f, (float) unit, tau, 0.0f };
+                const float pars[] = { lr, beta, wd, 0.0f, 0.0f, (float) unit, tau, 0.0f, beta };
                 ggml_backend_tensor_set(w, before.weight.data(), 0, before.weight.size());
                 ggml_backend_tensor_set(m, m0.data(), 0, m0.size());
                 ggml_backend_tensor_set(r, r0.data(), 0, r0.size());
@@ -848,6 +857,7 @@ static void test_adaptive_update_variants(ggml_backend_dev_t device, bool fused 
             qat_qlion_params qp;
             qp.learning_rate = 0.03125f * (1.0f / (1.0f + 1.0f / (float) (ib + 1)));
             qp.beta = 0;
+            qp.beta2 = qp.beta;
             qat_step_stats ss;
             std::string error;
             check(qat_tensor_state_step(block, full_gradient.data() + ib * 32, qp, ss, error), error.c_str());
@@ -864,7 +874,7 @@ static void test_adaptive_update_variants(ggml_backend_dev_t device, bool fused 
         ggml_tensor * m = ggml_new_tensor_3d(ctx, GGML_TYPE_Q8_0, 64, 4, variant == 2 ? 2 : 1);
         ggml_tensor * r = ggml_new_tensor_3d(ctx, GGML_TYPE_Q4_0, 64, 4, variant == 2 ? 2 : 1);
         ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-        ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+        ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
         ggml_tensor * stats = fused ? p : ggml_qlion_qat_stats(ctx, m, state, p, false);
         ggml_tensor * a = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 1, variant == 2 ? 2 : 1);
         ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 4, 1, variant == 2 ? 2 : 1);
@@ -894,7 +904,7 @@ static void test_adaptive_update_variants(ggml_backend_dev_t device, bool fused 
         ggml_backend_tensor_set(w, initial.weight.data(), 0, initial.weight.size());
         ggml_backend_tensor_set(m, initial.momentum.data(), 0, initial.momentum.size());
         ggml_backend_tensor_set(r, initial.residual.data(), 0, initial.residual.size());
-        const float pars[] = { 0.03125f, 0, 0, 0, 0, fused ? -32.0f : 32.0f, 1, 0 };
+        const float pars[] = { 0.03125f, 0, 0, 0, 0, fused ? -32.0f : 32.0f, 1, 0, 0 };
         ggml_backend_tensor_set(p, pars, 0, sizeof(pars));
         const int32_t routes[] = { 1, variant == 2 ? 0 : 3 };
         const int32_t nrows = 2;
@@ -958,14 +968,14 @@ static void test_qlion2_q2_groups(ggml_backend_dev_t device) {
     ggml_tensor * g = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 128);
     ggml_tensor * m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 128);
     ggml_tensor * r = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, 128);
-    ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+    ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * step = ggml_opt_step_qlion_qat(ctx, w, g, m, r, p);
     ggml_cgraph * graph = ggml_new_graph_custom(ctx, 16, false);
     ggml_build_forward_expand(graph, step);
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "QLion2 Q2 allocation failed");
     ggml_backend_buffer_clear(buffer, 0);
-    const float pars[] = { 0.125f, 0, 0, 0, 0, -32, 1, 0 };
+    const float pars[] = { 0.125f, 0, 0, 0, 0, -32, 1, 0, 0 };
     ggml_backend_tensor_set(w, initial.weight.data(), 0, initial.weight.size());
     ggml_backend_tensor_set(m, initial.momentum.data(), 0, initial.momentum.size());
     ggml_backend_tensor_set(g, gradient.data(), 0, gradient.size() * sizeof(float));
@@ -994,7 +1004,7 @@ static void test_qlion2_warmup_trajectory(ggml_backend_dev_t device) {
             m[fused] = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 544);
             r[fused] = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, 544);
             state[fused] = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-            p[fused] = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+            p[fused] = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
             stats[fused] = ggml_qlion_qat_stats(ctx, m[fused], state[fused], p[fused], fused != 0);
             stats[fused]->op_params[0] = fused;
             step[fused] = ggml_opt_step_qlion_qat(ctx, w[fused], g, m[fused], r[fused], stats[fused]);
@@ -1004,7 +1014,7 @@ static void test_qlion2_warmup_trajectory(ggml_backend_dev_t device) {
         check(buffer != nullptr, "QLion2 trajectory allocation failed");
         ggml_backend_buffer_clear(buffer, 0);
         for (int fused = 0; fused < 2; ++fused) {
-            const float pars[] = { 0.03125f, 0.85f, 0, 0, 0, fused ? -32.0f : 32.0f, 1, 2 };
+            const float pars[] = { 0.03125f, 0.85f, 0, 0, 0, fused ? -32.0f : 32.0f, 1, 2, 0.85f };
             ggml_backend_tensor_set(w[fused], initial.weight.data(), 0, initial.weight.size());
             ggml_backend_tensor_set(p[fused], pars, 0, sizeof(pars));
         }
@@ -1027,7 +1037,7 @@ static void test_qlion2_warmup_trajectory(ggml_backend_dev_t device) {
             check(std::abs(a[0] - b[0]) < 1e-6f && a[1] == b[1], "QLion2 warmup threshold differs from QLion32");
             if (iter >= 2) {
                 float unused_rms;
-                ggml_backend_tensor_get(stats[1], &unused_rms, 8 * sizeof(float), sizeof(float));
+                ggml_backend_tensor_get(stats[1], &unused_rms, 9 * sizeof(float), sizeof(float));
                 check(unused_rms == 0, "frozen QLion2 statistics still computed the layer RMS");
             }
         }
@@ -1196,7 +1206,7 @@ static void benchmark_adaptive_trajectory(ggml_backend_dev_t device) {
             ggml_tensor * m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, 544);
             ggml_tensor * r = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, 544);
             ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-            ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, unit ? 8 : 5);
+            ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
             ggml_tensor * stats = unit ? ggml_qlion_qat_stats(ctx, m, state, p, false) : p;
             ggml_tensor * step = ggml_opt_step_qlion_qat(ctx, w, g, m, r, stats);
             ggml_cgraph * graph = ggml_new_graph_custom(ctx, 16, false);
@@ -1204,7 +1214,7 @@ static void benchmark_adaptive_trajectory(ggml_backend_dev_t device) {
             ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
             check(buffer != nullptr, "benchmark allocation failed");
             ggml_backend_buffer_clear(buffer, 0);
-            const float pars[] = { 1, 0.9f, 0, 0, 0, (float) unit, 1, (float) warmup };
+            const float pars[] = { 1, 0.9f, 0, 0, 0, (float) unit, 1, (float) warmup, 0.9f };
             ggml_backend_tensor_set(p, pars, 0, ggml_nbytes(p));
             ggml_backend_tensor_set(w, initial.weight.data(), 0, initial.weight.size());
             std::vector<float> weights(544), gradient(544), low(544, INFINITY), high(544, -INFINITY);
@@ -1280,6 +1290,7 @@ static void test_native_microbatch_step(
     qat_qlion_params params;
     params.learning_rate = 0.003f;
     params.beta = 0.85f;
+    params.beta2 = params.beta;
     params.weight_decay = 0.01f;
     params.gradient_clip = 0.04f;
     qat_step_stats stats;
@@ -1304,7 +1315,7 @@ static void test_native_microbatch_step(
     ggml_tensor * accumulator = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, reference.ne);
     ggml_tensor * momentum = ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, reference.ne);
     ggml_tensor * residual = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, reference.ne);
-    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 5);
+    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * acc_a = ggml_acc_qlion_qat(ctx, accumulator, tensor_grad_a, true);
     ggml_tensor * acc_b = ggml_acc_qlion_qat(ctx, acc_a, tensor_grad_b, false);
     ggml_tensor * result = ggml_opt_step_qlion_qat(ctx, weight, acc_b, momentum, residual, opt_params);
@@ -1313,7 +1324,7 @@ static void test_native_microbatch_step(
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "failed to allocate microbatch test tensors");
 
-    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f };
+    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f, 0.0f, 0.0f, 0.0f, params.beta2 };
     std::vector<uint8_t> accumulator_zero(expected_accumulator.size(), 0);
     ggml_backend_tensor_set(weight, weight_before.data(), 0, weight_before.size());
     ggml_backend_tensor_set(tensor_grad_a, grad_a.data(), 0, grad_a.size() * sizeof(float));
@@ -1348,6 +1359,7 @@ static struct ggml_opt_optimizer_params test_qlion_optimizer_params(void * userd
     params.qlion_qat.lr_scale_warmup = userdata ? 2 : 0;
     params.qlion_qat.alpha = 0.01f;
     params.qlion_qat.beta = 0.0f;
+    params.qlion_qat.beta2 = params.qlion_qat.beta;
     return params;
 }
 
@@ -1552,6 +1564,7 @@ static void test_native_sparse_rows_accumulation(
     qat_qlion_params params;
     params.learning_rate = 0.006f;
     params.beta = 0.75f;
+    params.beta2 = params.beta;
     params.weight_decay = 0.0f;
     params.gradient_clip = 0.04f;
     qat_step_stats stats;
@@ -1637,7 +1650,7 @@ static void test_native_sparse_rows_accumulation(
     ggml_tensor * tensor_ids_empty = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 0);
     ggml_tensor * momentum = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, cols, rows);
     ggml_tensor * residual = ggml_new_tensor_2d(ctx, GGML_TYPE_Q4_0, cols, rows);
-    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 5);
+    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * acc_a = ggml_acc_qlion_qat_rows(ctx, accumulator, state_ids, state_hash, state_count,
         micro_slots, micro_next, tensor_grad_a, tensor_ids_a, true, false);
     ggml_tensor * acc_b = ggml_acc_qlion_qat_rows(ctx, acc_a, state_ids, state_hash, state_count,
@@ -1667,7 +1680,7 @@ static void test_native_sparse_rows_accumulation(
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "failed to allocate sparse accumulation tensors");
 
-    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f };
+    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f, 0.0f, 0.0f, 0.0f, params.beta2 };
     std::vector<uint8_t> accumulator_zero(ggml_nbytes(accumulator), 0);
     std::vector<int32_t> ids_empty(capacity, -1);
     std::vector<int32_t> hash_empty(hash_capacity, -1);
@@ -1930,6 +1943,7 @@ static void test_native_routed_update(enum qat_weight_format format, ggml_backen
     qat_qlion_params params;
     params.learning_rate = 0.004f;
     params.beta = 0.8f;
+    params.beta2 = params.beta;
     params.weight_decay = 0.01f;
     params.gradient_clip = 0.03f;
     qat_step_stats stats;
@@ -1952,13 +1966,13 @@ static void test_native_routed_update(enum qat_weight_format format, ggml_backen
     ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, used, tokens);
     ggml_tensor * momentum = ggml_new_tensor_3d(ctx, GGML_TYPE_Q8_0, cols, rows, experts);
     ggml_tensor * residual = ggml_new_tensor_3d(ctx, GGML_TYPE_Q4_0, cols, rows, experts);
-    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 5);
+    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * result = ggml_opt_step_qlion_qat_id(ctx, weight, a, g, ids, momentum, residual, opt_params);
     ggml_cgraph * graph = ggml_new_graph_custom(ctx, 12, false);
     ggml_build_forward_expand(graph, result);
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "failed to allocate routed QAT tensors");
-    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f };
+    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f, 0.0f, 0.0f, 0.0f, params.beta2 };
     ggml_backend_tensor_set(weight, initial_weight.data(), 0, initial_weight.size());
     ggml_backend_tensor_set(a, activations.data(), 0, activations.size() * sizeof(float));
     ggml_backend_tensor_set(g, upstream.data(), 0, upstream.size() * sizeof(float));
@@ -2010,6 +2024,7 @@ static void test_native_rows_update(enum qat_weight_format format, ggml_backend_
     qat_qlion_params params;
     params.learning_rate = 0.006f;
     params.beta = 0.0f;
+    params.beta2 = params.beta;
     params.weight_decay = 0.0f;
     params.gradient_clip = 0.04f;
     qat_step_stats stats;
@@ -2046,13 +2061,13 @@ static void test_native_rows_update(enum qat_weight_format format, ggml_backend_
     ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, indices);
     ggml_tensor * momentum = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, cols, rows);
     ggml_tensor * residual = ggml_new_tensor_2d(ctx, GGML_TYPE_Q4_0, cols, rows);
-    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 5);
+    ggml_tensor * opt_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_tensor * result = ggml_opt_step_qlion_qat_rows(ctx, weight, grad, ids, momentum, residual, opt_params);
     ggml_cgraph * graph = ggml_new_graph_custom(ctx, 12, false);
     ggml_build_forward_expand(graph, result);
     ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
     check(buffer != nullptr, "failed to allocate row QAT tensors");
-    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f };
+    const float native_params[] = { params.learning_rate, params.beta, params.weight_decay, params.gradient_clip, 0.0f, 0.0f, 0.0f, 0.0f, params.beta2 };
     std::vector<uint8_t> momentum_zero(ggml_nbytes(momentum), 0);
     std::vector<uint8_t> residual_zero(ggml_nbytes(residual), 0);
     ggml_backend_tensor_set(weight, initial_weight.data(), 0, initial_weight.size());
@@ -2457,6 +2472,7 @@ static ggml_opt_optimizer_params test_moe_accumulation_params(void *) {
     auto params = ggml_opt_get_default_optimizer_params(nullptr);
     params.qlion_qat.alpha = 0.025f;
     params.qlion_qat.beta = 0.85f;
+    params.qlion_qat.beta2 = params.qlion_qat.beta;
     params.qlion_qat.wd = 0.01f;
     return params;
 }
@@ -2594,7 +2610,105 @@ static void test_fused_moe_accumulation(ggml_backend_dev_t device, bool broadcas
     ggml_backend_free(backend);
 }
 
+static void test_parabolic_search() {
+    check(std::abs(qat_parabolic_vertex(1, 9, 1, 1) - 1.5) < 1e-12, "parabolic vertex differs from the quadratic minimum");
+    check(std::isnan(qat_parabolic_vertex(1, 0, 1, 4)), "parabolic search accepted the left endpoint");
+    check(std::isnan(qat_parabolic_vertex(1, 4, 1, 0)), "parabolic search accepted the right endpoint");
+    check(std::isnan(qat_parabolic_vertex(1, 0, 1, 0)), "parabolic search accepted negative curvature");
+    check(std::isnan(qat_parabolic_vertex(1, 0, 1, 2)), "parabolic search accepted a linear fit");
+    check(std::abs(qat_parabolic_radius(0.01, 100, 5, 0.1) - 1.0) < 1e-12, "raised cosine peak differs from the maximum radius");
+    check(std::abs(qat_parabolic_radius(0.01, 100, 5, 0.2) - 0.01) < 1e-12, "raised cosine trough differs from the minimum radius");
+}
+
+static void test_grouped_adamw(ggml_backend_dev_t device) {
+    auto * backend = ggml_backend_dev_init(device, nullptr);
+    check(backend != nullptr, "grouped AdamW backend init failed");
+    constexpr int n = 77;
+    for (int group : {8, 16, 32, 64}) {
+        for (bool reconstruct : {false, true}) {
+            for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_BF16, GGML_TYPE_Q8_0}) {
+                auto * ctx = ggml_init({16 * ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true});
+                auto * w = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+                ggml_set_param(w);
+                auto * g = ggml_dup_tensor(ctx, w);
+                auto * m = ggml_new_tensor_1d(ctx, type, type == GGML_TYPE_Q8_0 ? 96 : n);
+                auto * v = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, (n + group - 1) / group);
+                auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+                auto * out = ggml_opt_step_adamw_grouped(ctx, w, g, m, v, p, group, reconstruct);
+                auto * graph = ggml_new_graph_custom(ctx, 16, false);
+                ggml_build_forward_expand(graph, out);
+                auto * buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+                check(buffer != nullptr, "grouped AdamW buffer allocation failed");
+                ggml_backend_buffer_clear(buffer, 0);
+                std::vector<float> expected(n, 0.5f), gradient(n), decoded(n), actual(n);
+                std::vector<double> previous_m(n), previous_v(ggml_nelements(v));
+                std::vector<float> actual_v(previous_v.size());
+                std::vector<uint8_t> packed(ggml_nbytes(m));
+                ggml_backend_tensor_set(w, expected.data(), 0, ggml_nbytes(w));
+                for (int step = 1; step <= 6; ++step) {
+                    const float hp[8] = {0.003f, 0.9f, 0.98f, 1e-8f, 0.1f,
+                        1.0f / (1.0f - std::pow(0.9f, step)), 1.0f / (1.0f - std::pow(0.98f, step)), 0.0f};
+                    for (int i = 0; i < n; ++i) {
+                        gradient[i] = std::sin(float(i * 17 + step * 9)) * (0.01f + i * 0.003f);
+                    }
+                    for (int begin = 0; begin < n; begin += group) {
+                        const int end = std::min(n, begin + group);
+                        double g2 = 0, m2 = 0;
+                        for (int i = begin; i < end; ++i) {
+                            const double grad = gradient[i];
+                            previous_m[i] = hp[1] * previous_m[i] + (1.0 - hp[1]) * grad;
+                            const double mh = previous_m[i] * hp[5];
+                            m2 += mh * mh;
+                            g2 += grad * grad;
+                        }
+                        m2 /= end - begin;
+                        double & v_group = previous_v[begin / group];
+                        v_group = hp[2] * v_group + (1.0 - hp[2]) * g2 / (end - begin);
+                        const double vhat = v_group * hp[6];
+                        const double a = reconstruct ? std::min(1.0, vhat / (m2 + hp[3])) : 0;
+                        const double variance = vhat - a * m2;
+                        double energy = 0;
+                        for (int i = begin; i < end; ++i) {
+                            const double mh = previous_m[i] * hp[5];
+                            const double vi = a * mh * mh + variance;
+                            energy += vi;
+                            expected[i] = expected[i] * (1.0 - hp[0] * hp[4]) - hp[0] * mh / (std::sqrt(vi) + hp[3]);
+                        }
+                        check(std::abs(energy / (end - begin) - vhat) < 1e-10, "grouped reconstruction did not conserve energy");
+                    }
+                    ggml_backend_tensor_set(g, gradient.data(), 0, ggml_nbytes(g));
+                    ggml_backend_tensor_set(p, hp, 0, sizeof(hp));
+                    check(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS, "grouped AdamW graph failed");
+                    ggml_backend_tensor_get(w, actual.data(), 0, ggml_nbytes(w));
+                    ggml_backend_tensor_get(v, actual_v.data(), 0, ggml_nbytes(v));
+                    ggml_backend_tensor_get(m, packed.data(), 0, packed.size());
+                    if (type == GGML_TYPE_F32) {
+                        std::memcpy(decoded.data(), packed.data(), packed.size());
+                    } else {
+                        decoded.resize(ggml_nelements(m));
+                        ggml_get_type_traits(type)->to_float(packed.data(), decoded.data(), decoded.size());
+                    }
+                    for (int i = 0; i < n; ++i) {
+                        check(std::abs(actual[i] - expected[i]) < 2e-6f, "grouped AdamW weight differs from FP64 reference");
+                        const float tol = type == GGML_TYPE_F32 ? 1e-6f : 0.001f;
+                        check(std::abs(decoded[i] - previous_m[i]) < tol, "grouped AdamW momentum differs from reference");
+                        previous_m[i] = decoded[i];
+                    }
+                    for (size_t i = 0; i < previous_v.size(); ++i) {
+                        check(std::abs(actual_v[i] - previous_v[i]) < 1e-7f, "grouped AdamW variance differs from reference");
+                    }
+                }
+                ggml_backend_buffer_free(buffer);
+                ggml_free(ctx);
+            }
+        }
+    }
+    printf("%s grouped AdamW reference passed\n", ggml_backend_dev_name(device));
+    ggml_backend_free(backend);
+}
+
 int main() {
+    test_parabolic_search();
     ggml_backend_load_all();
     if (const char * filter = getenv("QAT_TEST_IQ4_ONLY")) {
         int tested = 0;
@@ -2727,6 +2841,7 @@ int main() {
     test_native_sparse_rows_accumulation(QAT_WEIGHT_Q4_0, cpu_device, true);
     test_native_sparse_rows_accumulation(QAT_WEIGHT_Q2_0, cpu_device, true);
     test_native_sparse_rows_accumulation(QAT_WEIGHT_Q8_0, cpu_device, true);
+    test_grouped_adamw(cpu_device);
     const char * backend_filter = getenv("QAT_TEST_BACKEND");
     for (size_t i = 0; backend_filter && i < ggml_backend_dev_count(); ++i) {
         ggml_backend_dev_t device = ggml_backend_dev_get(i);
@@ -2737,6 +2852,9 @@ int main() {
             continue;
         }
         printf("Testing QAT backend: %s\n", ggml_backend_dev_name(device));
+        if (strstr(ggml_backend_dev_name(device), "CUDA")) {
+            test_grouped_adamw(device);
+        }
         test_fp32_residual(device);
         test_preserve_weight_scale(device);
         test_small_q8_accumulator(device);

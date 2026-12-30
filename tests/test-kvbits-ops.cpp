@@ -91,6 +91,18 @@ static void compute(ggml_backend_t backend, ggml_context * ctx, ggml_tensor * ou
 static ggml_fp16_t to_f16(float value) { return ggml_fp32_to_fp16(value); }
 static float from_f16(ggml_fp16_t value) { return ggml_fp16_to_fp32(value); }
 
+static void pack_q4_reference(float * values, uint8_t * out, int r) {
+    ggml_quantize_chunk(GGML_TYPE_Q4_0, values, out, 0, 1, r, nullptr);
+    for (int i = 0; i < r; ++i) {
+        const uint8_t * block = out + (i/32)*18;
+        ggml_fp16_t dh;
+        std::memcpy(&dh, block, sizeof(dh));
+        const int j = i % 32;
+        const int u = j < 16 ? block[2 + j] & 15 : block[2 + j - 16] >> 4;
+        values[i] = from_f16(dh)*float(u - 8);
+    }
+}
+
 template <typename T>
 static void rope_mu(const float * mu, const float * inv_freq, int d_k, int n_rot, int pos, std::vector<T> & out) {
     out.resize(d_k);
@@ -232,7 +244,6 @@ static void test_pack_q4(ggml_backend_t backend) {
     auto * map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, n, 1);
     auto * refs = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n);
     auto * pack = ggml_kvbits_pack(ctx, h, code, map, refs, r);
-    ggml_kvbits_set_type(pack, GGML_TYPE_Q4_0);
     auto * buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
     std::vector<float> x(r*n);
     std::vector<int32_t> maps(GGML_KVBITS_MAP_FIELDS*n, 0), indices(GGML_KVBITS_ENCODE_FIELDS*n, 0);
@@ -258,7 +269,7 @@ static void test_pack_q4(ggml_backend_t backend) {
 }
 
 static void test_pack_gather(ggml_backend_t backend) {
-    const int h_kv = 2, d_k = 8, d_v = 8, r = 8, r_a = 4, n_rot = 4;
+    const int h_kv = 2, d_k = 8, d_v = 8, r = 32, r_a = 4, n_rot = 4;
     const int P = 4, pages = 2, max_tokens = 8, seqs = 1, n_refs = 16;
     payload_data payload(h_kv, d_k, d_v, r_a, n_rot);
     ggml_context * ctx = ggml_init({512*1024, nullptr, true});
@@ -297,16 +308,12 @@ static void test_pack_gather(ggml_backend_t backend) {
             vdata[((size_t(1)*h_kv + h_i)*P + 2)*d_v + d] = to_f16(0.4f - 0.01f*d);
         }
     }
-    int32_t z[4][8] = {};
+    float z[4][r] = {};
     for (int t = 0; t < 4; ++t) {
         for (int i = 0; i < r; ++i) { z[t][i] = -15 + 2*((t*3 + i*5) % 16); }
     }
     uint8_t * code_row = codedata.data();
-    for (int c = 0; c < r/2; ++c) {
-        const int u0 = (z[1][2*c] + 15)/2;
-        const int u1 = (z[1][2*c + 1] + 15)/2;
-        code_row[c] = uint8_t(u0 | (u1 << 4));
-    }
+    pack_q4_reference(z[1], code_row, r);
     std::vector<int32_t> ref_gather(GGML_KVBITS_ENCODE_FIELDS*n_refs, -1);
     std::vector<int32_t> ref_pack(GGML_KVBITS_ENCODE_FIELDS*n_refs, -1);
     ref_gather[0] = 0; ref_gather[1] = 0; ref_gather[2] = 0; ref_gather[3] = 0;
@@ -361,12 +368,9 @@ static void test_pack_gather(ggml_backend_t backend) {
     const int pack_rows[2][2] = {{1, 3}, {1, 1}};
     for (int n = 0; n < 2; ++n) {
         const size_t base = (size_t(pack_rows[n][0])*P + pack_rows[n][1])*32;
-        for (int c = 0; c < r/2; ++c) {
-            const int u0 = std::max(0, std::min(15, int(std::nearbyint((hdata[n*r + 2*c] + 15.0f)/2.0f))));
-            const int u1 = std::max(0, std::min(15, int(std::nearbyint((hdata[n*r + 2*c + 1] + 15.0f)/2.0f))));
-            require(packed[base + c] == uint8_t(u0 | (u1 << 4)), "pack byte");
-        }
-        for (int c = r/2; c < 32; ++c) { require(packed[base + c] == 0, "pack padding"); }
+        std::vector<uint8_t> expected(32, 0);
+        ggml_quantize_chunk(GGML_TYPE_Q4_0, hdata.data() + n*r, expected.data(), 0, 1, r, nullptr);
+        require(std::memcmp(packed.data() + base, expected.data(), expected.size()) == 0, "Q4_0 pack and padding");
     }
 
     ggml_backend_buffer_free(buf);
@@ -374,7 +378,7 @@ static void test_pack_gather(ggml_backend_t backend) {
 }
 
 static void test_attn(ggml_backend_t backend) {
-    const int h_kv = 2, h_q = 4, d_k = 8, d_v = 8, r = 8, r_a = 4, n_rot = 4;
+    const int h_kv = 2, h_q = 4, d_k = 8, d_v = 8, r = 32, r_a = 4, n_rot = 4;
     const int P = 4, pages = 2, max_tokens = 8, seqs = 1;
     payload_data payload(h_kv, d_k, d_v, r_a, n_rot);
     ggml_context * ctx = ggml_init({512*1024, nullptr, true});
@@ -412,7 +416,7 @@ static void test_attn(ggml_backend_t backend) {
     fill_map(mapdata, max_tokens, 0, 1, GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_CODED, 1, 1, 0, 1, -1, -1);
     fill_map(mapdata, max_tokens, 0, 2, GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_CODED, 2, 2, 1, 2, -1, -1);
     fill_map(mapdata, max_tokens, 0, 3, GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_EXACT, 3, 3, -1, -1, 1, 1);
-    int32_t z[4][8] = {};
+    float z[4][r] = {};
     for (int t = 0; t < 4; ++t) {
         for (int i = 0; i < r; ++i) { z[t][i] = -15 + 2*((t*5 + i*3) % 16); }
     }
@@ -421,9 +425,7 @@ static void test_attn(ggml_backend_t backend) {
         const int page = t == 1 ? 0 : 1;
         const int row = t == 1 ? 1 : 2;
         uint8_t * row_ptr = codedata.data() + size_t(page)*code->nb[2] + size_t(row)*code->nb[1];
-        for (int c = 0; c < r/2; ++c) {
-            row_ptr[c] = uint8_t(((z[t][2*c] + 15)/2) | (((z[t][2*c + 1] + 15)/2) << 4));
-        }
+        pack_q4_reference(z[t], row_ptr, r);
     }
     std::vector<int32_t> query_data = {0, 3, 4, 3};
     ggml_backend_tensor_set(q_tensor, qdata.data(), 0, ggml_nbytes(q_tensor));
@@ -509,11 +511,11 @@ static void test_attn(ggml_backend_t backend) {
     ggml_free(ctx);
 }
 
-static void test_shift_attn(ggml_backend_t backend, bool swa_mode, ggml_type cache_type, bool q4 = false) {
+static void test_shift_attn(ggml_backend_t backend, bool swa_mode, ggml_type cache_type) {
     const int h_kv = 1, h_q = 2, d_k = 8, d_v = 8, r = 32, r_a = 4, n_rot = 8;
     const int P = 2, pages = 2, max_tokens = 4, seqs = 1;
     payload_data payload(h_kv, d_k, d_v, r_a, n_rot);
-    if (q4) payload.indices = {0, 15, 16, 31};
+    payload.indices = {0, 15, 16, 31};
     std::vector<float> base_inv(n_rot/2);
     for (int i = 0; i < n_rot/2; ++i) {
         base_inv[i] = std::pow(10000.0f, -2.0f*float(i)/float(n_rot));
@@ -538,7 +540,6 @@ static void test_shift_attn(ggml_backend_t backend, bool swa_mode, ggml_type cac
     ggml_tensor * out = ggml_kvbits_attn(ctx, q_tensor, swa_mode ? nullptr : p_tensor, swa_mode ? nullptr : code,
             exact_k, exact_v, map, queries, nullptr, swa_mode ? 0 : 1, swa_mode ? 0 : r_a, swa_mode ? 0 : r,
             h_kv, d_k, d_v, n_rot, 0, true, true, 10000.0f, 1.0f);
-    if (q4) ggml_kvbits_set_type(out, GGML_TYPE_Q4_0);
     ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
 
     std::vector<float> qdata(size_t(d_k)*h_q, 0.0f);
@@ -570,7 +571,7 @@ static void test_shift_attn(ggml_backend_t backend, bool swa_mode, ggml_type cac
     }
     float z[4][32] = {};
     for (int t = 0; t < 4; ++t) {
-        for (int i = 0; i < r; ++i) { z[t][i] = (-15 + 2*((t*7 + i*3) % 16)) * (q4 ? (0.37f + t*0.61f) : 1.0f); }
+        for (int i = 0; i < r; ++i) { z[t][i] = (-15 + 2*((t*7 + i*3) % 16)) * (0.37f + t*0.61f); }
     }
     std::vector<uint8_t> codedata(ggml_nbytes(code), 0);
     if (!swa_mode) {
@@ -578,19 +579,7 @@ static void test_shift_attn(ggml_backend_t backend, bool swa_mode, ggml_type cac
             const int page = t == 1 ? 0 : 1;
             const int row = t == 1 ? 1 : 0;
             uint8_t * row_ptr = codedata.data() + size_t(page)*code->nb[2] + size_t(row)*code->nb[1];
-            if (q4) {
-                ggml_quantize_chunk(GGML_TYPE_Q4_0, z[t], row_ptr, 0, 1, r, nullptr);
-                ggml_fp16_t dh;
-                std::memcpy(&dh, row_ptr, sizeof(dh));
-                for (int i = 0; i < r; ++i) {
-                    const int u = i < 16 ? row_ptr[2 + i] & 15 : row_ptr[2 + i - 16] >> 4;
-                    z[t][i] = from_f16(dh)*float(u - 8);
-                }
-            } else {
-                for (int c = 0; c < r/2; ++c) {
-                    row_ptr[c] = uint8_t((int(z[t][2*c] + 15)/2) | ((int(z[t][2*c + 1] + 15)/2) << 4));
-                }
-            }
+            pack_q4_reference(z[t], row_ptr, r);
         }
     }
     std::vector<int32_t> query_data = {0, 4, 4, 4};
@@ -704,7 +693,7 @@ static void quantize_q8_kv_row(const float * src, int dim, uint8_t * dst, std::v
 }
 
 static void test_shift_attn_q8(ggml_backend_t backend) {
-    const int h_kv = 1, h_q = 2, d_k = 64, d_v = 64, r = 8, r_a = 4, n_rot = 8;
+    const int h_kv = 1, h_q = 2, d_k = 64, d_v = 64, r = 32, r_a = 4, n_rot = 8;
     const int P = 2, pages = 2, max_tokens = 4, seqs = 1;
     const int row_bytes = (d_k / 64) * 66;
     payload_data payload(h_kv, d_k, d_v, r_a, n_rot);
@@ -748,7 +737,7 @@ static void test_shift_attn_q8(ggml_backend_t backend) {
     fill_map(mapdata, max_tokens, 0, 1, GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_CODED, 2, 1, 0, 1, -1, -1);
     fill_map(mapdata, max_tokens, 0, 2, GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_EXACT, 3, 3, -1, -1, 1, 0);
     fill_map(mapdata, max_tokens, 0, 3, GGML_KVBITS_REC_VALID | GGML_KVBITS_REC_CODED, 4, 4, 1, 0, -1, -1);
-    int32_t z[4][8] = {};
+    float z[4][r] = {};
     for (int t = 0; t < 4; ++t) {
         for (int i = 0; i < r; ++i) { z[t][i] = -15 + 2*((t*7 + i*3) % 16); }
     }
@@ -757,9 +746,7 @@ static void test_shift_attn_q8(ggml_backend_t backend) {
         const int page = t == 1 ? 0 : 1;
         const int row = t == 1 ? 1 : 0;
         uint8_t * row_ptr = codedata.data() + size_t(page)*code->nb[2] + size_t(row)*code->nb[1];
-        for (int c = 0; c < r/2; ++c) {
-            row_ptr[c] = uint8_t(((z[t][2*c] + 15)/2) | (((z[t][2*c + 1] + 15)/2) << 4));
-        }
+        pack_q4_reference(z[t], row_ptr, r);
     }
     std::vector<int32_t> query_data = {0, 4, 4, 4};
     ggml_backend_tensor_set(q_tensor, qdata.data(), 0, ggml_nbytes(q_tensor));
@@ -861,7 +848,6 @@ int main() {
         test_attn(current);
         test_shift_attn(current, false, GGML_TYPE_F16);
         test_shift_attn(current, true, GGML_TYPE_F16);
-        test_shift_attn(current, false, GGML_TYPE_F16, true);
         test_shift_attn_q8(current);
     }
     for (ggml_backend_t current : backends) {

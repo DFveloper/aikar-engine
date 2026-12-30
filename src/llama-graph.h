@@ -693,6 +693,10 @@ public:
     int64_t n_tokens;
     int64_t n_seq_max;
     int64_t n_encode_refs;
+    bool has_coded = true;
+    bool has_shift = true;
+    bool has_encode = true;
+    int32_t n_kv = 0;
 };
 
 class llm_graph_input_attn_k_iswa : public llm_graph_input_i {

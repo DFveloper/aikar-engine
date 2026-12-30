@@ -14,7 +14,7 @@ void main() {
 #if FINALIZE
     float sum = 0.0;
     for (uint ib = lane; ib < p.KX; ib += 32) {
-        sum += result[9 + ib] / float(p.KX);
+        sum += result[10 + ib] / float(p.KX);
     }
     sums[lane] = sum;
 #else
@@ -36,10 +36,13 @@ void main() {
     if (lane == 0) {
 #if FINALIZE
         const float rms = sqrt(sums[0]);
-        for (uint i = 0; i < 8; ++i) {
+        for (uint i = 0; i < 9; ++i) {
             result[i] = params[i];
         }
-        result[8] = rms;
+        if (params.length() == 8) {
+            result[8] = params[1];
+        }
+        result[9] = rms;
         if (params[7] > 0.0) {
             if (state[1] < params[7]) {
                 state[1] += 1.0;
@@ -50,7 +53,7 @@ void main() {
             }
         }
 #else
-        result[9 + ib] = sums[0];
+        result[10 + ib] = sums[0];
 #endif
     }
 }

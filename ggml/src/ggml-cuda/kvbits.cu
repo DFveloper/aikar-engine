@@ -1,5 +1,6 @@
 #include "kvbits.cuh"
 #include "ggml-kvbits-common.h"
+#include "fattn.cuh"
 
 #include <algorithm>
 
@@ -69,16 +70,11 @@ static __device__ __forceinline__ int kvbits_tree_size(int count) {
     return size;
 }
 
-static __device__ __forceinline__ float kvbits_code_z(const uint8_t * row, int index, bool q4) {
-    if (q4) {
-        const block_q4_0 * block = reinterpret_cast<const block_q4_0 *>(row) + index / QK4_0;
-        const int j = index % QK4_0;
-        const int u = j < 16 ? block->qs[j] & 15 : block->qs[j - 16] >> 4;
-        return __half2float(block->d)*float(u - 8);
-    }
-    const uint8_t byte = row[index >> 1];
-    const int u = (index & 1) ? (byte >> 4) : (byte & 15);
-    return 2*u - 15;
+static __device__ __forceinline__ float kvbits_code_z(const uint8_t * row, int index) {
+    const block_q4_0 * block = reinterpret_cast<const block_q4_0 *>(row) + index / QK4_0;
+    const int j = index % QK4_0;
+    const int u = j < QK4_0/2 ? block->qs[j] & 15 : block->qs[j - QK4_0/2] >> 4;
+    return __half2float(block->d)*float(u - 8);
 }
 
 static __device__ __forceinline__ float kvbits_mu_rope_elem(const float * mu, const float * inv_freq,
@@ -252,7 +248,7 @@ static __global__ void kvbits_pack_kernel(
         const float * h, size_t h_stride, uint8_t * code, size_t code_row_stride, size_t code_page_stride,
         int code_row_bytes, int code_rows, int code_pages,
         const char * map, size_t map_row_stride, size_t map_seq_stride,
-        const int32_t * refs, size_t refs_stride, int r, bool q4, float * fence) {
+        const int32_t * refs, size_t refs_stride, int r, float * fence) {
     if (blockIdx.x == 0 && threadIdx.x == 0 && fence != nullptr) {
         fence[0] = 0.0f;
     }
@@ -278,35 +274,25 @@ static __global__ void kvbits_pack_kernel(
     }
     __syncthreads();
     const float * src = reinterpret_cast<const float *>(reinterpret_cast<const char *>(h) + size_t(n)*h_stride);
-    if (q4) {
-        for (int i = threadIdx.x; i < r/QK4_0; i += blockDim.x) {
-            const float * x = src + i*QK4_0;
-            float amax = 0.0f;
-            float vmax = 0.0f;
-            for (int j = 0; j < QK4_0; ++j) {
-                if (amax < fabsf(x[j])) {
-                    amax = fabsf(x[j]);
-                    vmax = x[j];
-                }
-            }
-            const float d = vmax / -8.0f;
-            const float id = d != 0.0f ? __fdiv_rn(1.0f, d) : 0.0f;
-            block_q4_0 * block = reinterpret_cast<block_q4_0 *>(out) + i;
-            block->d = __float2half_rn(d);
-            for (int j = 0; j < QK4_0/2; ++j) {
-                const int u0 = min(15, int(__fadd_rn(__fmul_rn(x[j], id), 8.5f)));
-                const int u1 = min(15, int(__fadd_rn(__fmul_rn(x[j + 16], id), 8.5f)));
-                block->qs[j] = uint8_t(u0 | (u1 << 4));
+    for (int i = threadIdx.x; i < r/QK4_0; i += blockDim.x) {
+        const float * x = src + i*QK4_0;
+        float amax = 0.0f;
+        float vmax = 0.0f;
+        for (int j = 0; j < QK4_0; ++j) {
+            if (amax < fabsf(x[j])) {
+                amax = fabsf(x[j]);
+                vmax = x[j];
             }
         }
-        return;
-    }
-    for (int i = threadIdx.x; i < r/2; i += blockDim.x) {
-        const float q0 = rintf((src[2*i] + 15.0f) * 0.5f);
-        const float q1 = rintf((src[2*i + 1] + 15.0f) * 0.5f);
-        const int u0 = !(q0 > 0.0f) ? 0 : (q0 >= 15.0f ? 15 : (int) q0);
-        const int u1 = !(q1 > 0.0f) ? 0 : (q1 >= 15.0f ? 15 : (int) q1);
-        out[i] = uint8_t(u0 | (u1 << 4));
+        const float d = vmax / -8.0f;
+        const float id = d != 0.0f ? __fdiv_rn(1.0f, d) : 0.0f;
+        block_q4_0 * block = reinterpret_cast<block_q4_0 *>(out) + i;
+        block->d = __float2half_rn(d);
+        for (int j = 0; j < QK4_0/2; ++j) {
+            const int u0 = min(15, int(__fadd_rn(__fmul_rn(x[j], id), 8.5f)));
+            const int u1 = min(15, int(__fadd_rn(__fmul_rn(x[j + 16], id), 8.5f)));
+            block->qs[j] = uint8_t(u0 | (u1 << 4));
+        }
     }
 }
 
@@ -323,7 +309,7 @@ static __global__ void kvbits_attn_kernel(
         const int32_t * queries, size_t query_stride,
         float * dst, size_t dst_token_stride, size_t dst_head_stride,
         int h_q, int h_kv, int d_k, int d_v, int n_rot, int r_a, int window,
-        bool causal, bool causal_swa, float freq_base, float alpha, bool q4) {
+        bool causal, bool causal_swa, float freq_base, float alpha) {
     const int t = blockIdx.x;
     const int hq = blockIdx.y;
     const int hkv = hq / (h_q / h_kv);
@@ -363,18 +349,23 @@ static __global__ void kvbits_attn_kernel(
             }
             scalars[0] = q_bias;
         }
-        for (int a = tid; a < r_a; a += blockDim.x) {
+        const int lane = tid % KVBITS_WARP;
+        for (int a = tid / KVBITS_WARP; a < r_a; a += blockDim.x / KVBITS_WARP) {
             const half * ak_row = a_k + (size_t(hkv)*r_a + size_t(a))*d_k;
             float dot = 0.0f;
-            for (int d = 0; d < d_k; ++d) {
+            for (int d = lane; d < d_k; d += KVBITS_WARP) {
                 dot += q16[d]*__half2float(ak_row[d]);
             }
-            qlat[a] = dot;
+            dot = kvbits_warp_sum(dot);
+            if (lane == 0) {
+                qlat[a] = dot;
+            }
         }
     }
     __syncthreads();
 
     auto score_ordinal = [&](int ordinal) -> float {
+        const int lane = tid % KVBITS_WARP;
         if (ordinal < 0 || ordinal >= n_logical) {
             return -INFINITY;
         }
@@ -395,11 +386,23 @@ static __global__ void kvbits_attn_kernel(
                 }
                 const uint8_t * row_ptr = code + size_t(page)*code_page_stride + size_t(row)*code_row_stride;
                 float dot = 0.0f;
-                for (int a = 0; a < r_a; ++a) {
-                    dot += qlat[a]*float(kvbits_code_z(row_ptr, indices[a], q4));
+                for (int a = lane; a < r_a; a += KVBITS_WARP) {
+                    dot += qlat[a]*float(kvbits_code_z(row_ptr, indices[a]));
                 }
-                const float mean = kvbits_dot_q_mu(q_ptr, mu + size_t(hkv)*d_k, inv_freq, d_k, n_rot,
-                        rec[GGML_KVBITS_MAP_POS_ENC]);
+                float mean = 0.0f;
+                const float * mh = mu + size_t(hkv)*d_k;
+                for (int d = lane; d < n_rot/2; d += KVBITS_WARP) {
+                    double sd, cd;
+                    sincos(double(rec[GGML_KVBITS_MAP_POS_ENC])*double(inv_freq[d]), &sd, &cd);
+                    const float c = float(cd), ss = float(sd);
+                    mean += q_ptr[d]*(mh[d]*c - mh[d + n_rot/2]*ss) +
+                            q_ptr[d + n_rot/2]*(mh[d]*ss + mh[d + n_rot/2]*c);
+                }
+                for (int d = n_rot + lane; d < d_k; d += KVBITS_WARP) {
+                    mean += q_ptr[d]*mh[d];
+                }
+                dot = kvbits_warp_sum(dot);
+                mean = kvbits_warp_sum(mean);
                 return (dot + scalars[0] + mean)*alpha;
             }
         }
@@ -411,12 +414,22 @@ static __global__ void kvbits_attn_kernel(
             }
             const char * row_ptr = exact_k + size_t(page)*k_page_stride + size_t(hkv)*k_head_stride + size_t(row)*k_token_stride;
             float dot = 0.0f;
-            for (int d = 0; d < d_k; ++d) {
+            for (int d = lane; d < d_k; d += KVBITS_WARP) {
                 dot += q_ptr[d]*kvbits_read_exact(row_ptr, d, Q8);
             }
-            return dot*alpha;
+            return kvbits_warp_sum(dot)*alpha;
         }
         return -INFINITY;
+    };
+
+    auto compute_tile = [&](int start) {
+        for (int j = tid / KVBITS_WARP; j < KVBITS_TILE; j += blockDim.x / KVBITS_WARP) {
+            const float score = score_ordinal(start + j);
+            if (tid % KVBITS_WARP == 0) {
+                scores_tile[j] = score;
+            }
+        }
+        __syncthreads();
     };
 
     auto tile_has_shift = [&](int start) -> bool {
@@ -500,7 +513,7 @@ static __global__ void kvbits_attn_kernel(
                             const uint8_t * row_ptr = code + size_t(page)*code_page_stride + size_t(row)*code_row_stride;
                             float dot = 0.0f;
                             for (int a = 0; a < r_a; ++a) {
-                                dot += qlat_eff[a]*float(kvbits_code_z(row_ptr, indices[a], q4));
+                                dot += qlat_eff[a]*float(kvbits_code_z(row_ptr, indices[a]));
                             }
                             float q_bias = 0.0f;
                             for (int d = 0; d < d_k; ++d) {
@@ -553,8 +566,9 @@ static __global__ void kvbits_attn_kernel(
             const int tile = begin_tile + local;
             const int start = tile*KVBITS_TILE;
             if (!tile_has_shift(start)) {
+                compute_tile(start);
                 if (tid < KVBITS_WARP) {
-                    const float score = score_ordinal(start + tid);
+                    const float score = scores_tile[tid];
                     const float tile_maximum = __shfl_sync(0xffffffffu, kvbits_warp_max(score), 0);
                     const float e = score == -INFINITY ? 0.0f : exp2f((score - tile_maximum)*KVBITS_LOG2E);
                     const float tile_sum_value = kvbits_warp_sum(e);
@@ -639,8 +653,9 @@ static __global__ void kvbits_attn_kernel(
     for (int tile = 0; tile < n_tiles; ++tile) {
         const int start = tile*KVBITS_TILE;
         if (!tile_has_shift(start)) {
+            compute_tile(start);
             if (tid < KVBITS_WARP) {
-                const float score = score_ordinal(start + tid);
+                const float score = scores_tile[tid];
                 probs[tid] = score == -INFINITY ? 0.0f : exp2f((score - global_max)*KVBITS_LOG2E)/global_sum;
             }
         } else {
@@ -674,7 +689,7 @@ static __global__ void kvbits_attn_kernel(
                     }
                     const uint8_t * row_ptr = code + size_t(page)*code_page_stride + size_t(row)*code_row_stride;
                     for (int a = tid; a < r_a; a += blockDim.x) {
-                        u_acc[a] += p*float(kvbits_code_z(row_ptr, indices[a], q4));
+                        u_acc[a] += p*float(kvbits_code_z(row_ptr, indices[a]));
                     }
                     continue;
                 }
@@ -695,16 +710,19 @@ static __global__ void kvbits_attn_kernel(
     }
 
     const float mass = LATENT ? scalars[1] : 0.0f;
-    for (int d = tid; d < d_v; d += blockDim.x) {
-        float value = exact_acc[d];
+    const int lane = tid % KVBITS_WARP;
+    for (int d = tid / KVBITS_WARP; d < d_v; d += blockDim.x / KVBITS_WARP) {
+        float value = 0.0f;
         if constexpr (LATENT) {
-            value += mass*b_v[size_t(hkv)*d_v + d];
             const half * av_row = a_v + (size_t(hkv)*d_v + size_t(d))*r_a;
-            for (int a = 0; a < r_a; ++a) {
+            for (int a = lane; a < r_a; a += KVBITS_WARP) {
                 value += u_acc[a]*__half2float(av_row[a]);
             }
+            value = kvbits_warp_sum(value);
         }
-        out_ptr[d] = value;
+        if (lane == 0) {
+            out_ptr[d] = exact_acc[d] + value + (LATENT ? mass*b_v[size_t(hkv)*d_v + d] : 0.0f);
+        }
     }
 }
 
@@ -767,8 +785,155 @@ static void launch_gather(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             (int) exact_k->ne[1], (int) exact_k->ne[3], has_payload);
 }
 
+template <bool Q8>
+static __global__ void kvbits_dense_exact_kernel(
+        const char * k, const char * v, const uint8_t * code, size_t cr, size_t cp, int q4_offset, half * kd, half * vd,
+        const char * map, size_t mr, size_t ms, int map_rows,
+        size_t kt, size_t kh, size_t kp, size_t vt, size_t vh, size_t vp,
+        int d_k, int d_v, int h_kv, int n_kv, int n_rot, float freq_base) {
+    const int ordinal = blockIdx.x;
+    const int head = blockIdx.y;
+    const int32_t * rec = ordinal < map_rows ? kvbits_map_record(map, mr, ms, 0, ordinal) : nullptr;
+    const bool coded = q4_offset > 0 && rec && (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_VALID) &&
+        (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_CODED) && rec[GGML_KVBITS_MAP_CODE_PAGE] >= 0 &&
+        rec[GGML_KVBITS_MAP_CODE_ROW] >= 0;
+    const uint8_t * codes = coded ? code + size_t(rec[GGML_KVBITS_MAP_CODE_PAGE])*cp +
+        size_t(rec[GGML_KVBITS_MAP_CODE_ROW])*cr : nullptr;
+    const bool valid = rec && (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_VALID) &&
+        (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_EXACT) && rec[GGML_KVBITS_MAP_EXACT_PAGE] >= 0 &&
+        rec[GGML_KVBITS_MAP_EXACT_ROW] >= 0;
+    const char * kr = valid ? k + size_t(rec[GGML_KVBITS_MAP_EXACT_PAGE])*kp +
+        size_t(head)*kh + size_t(rec[GGML_KVBITS_MAP_EXACT_ROW])*kt : nullptr;
+    const char * vr = valid ? v + size_t(rec[GGML_KVBITS_MAP_EXACT_PAGE])*vp +
+        size_t(head)*vh + size_t(rec[GGML_KVBITS_MAP_EXACT_ROW])*vt : nullptr;
+    const int delta = valid ? rec[GGML_KVBITS_MAP_POS_VIS] - rec[GGML_KVBITS_MAP_POS_ENC] : 0;
+    for (int d = threadIdx.x; d < d_k; d += blockDim.x) {
+        float value = coded ? kvbits_code_z(codes, q4_offset - 1 + head*d_k + d) :
+            valid ? kvbits_read_exact(kr, d, Q8) : 0.0f;
+        if (valid && delta && d < n_rot) {
+            const int half = n_rot/2;
+            const int i = d < half ? d : d - half;
+            double sd, cd;
+            sincos(double(delta)*double(powf(freq_base, -2.0f*float(i)/float(n_rot))), &sd, &cd);
+            const float a = kvbits_read_exact(kr, i, Q8);
+            const float b = kvbits_read_exact(kr, i + half, Q8);
+            value = d < half ? a*float(cd) - b*float(sd) : a*float(sd) + b*float(cd);
+        }
+        kd[(size_t(head)*n_kv + ordinal)*d_k + d] = __float2half_rn(value);
+    }
+    for (int d = threadIdx.x; d < d_v; d += blockDim.x) {
+        const float value = coded ? kvbits_code_z(codes, q4_offset - 1 + h_kv*d_k + head*d_v + d) :
+            valid ? kvbits_read_exact(vr, d, Q8) : 0.0f;
+        vd[(size_t(head)*n_kv + ordinal)*d_v + d] = __float2half_rn(value);
+    }
+    GGML_UNUSED(h_kv);
+}
+
+static __global__ void kvbits_dense_mask_kernel(
+        const char * map, size_t mr, size_t ms, int map_rows,
+        const char * queries, size_t qr, half * mask, int32_t * rows, int page_size, int h_kv, int q4_offset, int n_kv, int n_tokens,
+        int window, bool causal, bool causal_swa) {
+    const int t = blockIdx.x;
+    const int32_t * query = t < n_tokens ? reinterpret_cast<const int32_t *>(queries + size_t(t)*qr) : nullptr;
+    for (int ordinal = threadIdx.x; ordinal < n_kv; ordinal += blockDim.x) {
+        bool visible = false;
+        if (t == 0 && rows) {
+            const int32_t * rec = ordinal < map_rows ? kvbits_map_record(map, mr, ms, 0, ordinal) : nullptr;
+            rows[ordinal] = rec && (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_VALID) &&
+                (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_EXACT) &&
+                rec[GGML_KVBITS_MAP_EXACT_PAGE] >= 0 && rec[GGML_KVBITS_MAP_EXACT_ROW] >= 0 ?
+                rec[GGML_KVBITS_MAP_EXACT_PAGE]*page_size*h_kv + rec[GGML_KVBITS_MAP_EXACT_ROW] : -1;
+        }
+        if (query && query[0] == 0 && ordinal < query[2] && ordinal < map_rows) {
+            const int32_t * rec = kvbits_map_record(map, mr, ms, 0, ordinal);
+            const bool stored = (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_EXACT) ||
+                (q4_offset > 0 && (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_CODED));
+            visible = (rec[GGML_KVBITS_MAP_FLAGS] & GGML_KVBITS_REC_VALID) && stored &&
+                kvbits_visible(query[1], rec[GGML_KVBITS_MAP_POS_VIS], window, causal, causal_swa);
+        }
+        mask[size_t(t)*n_kv + ordinal] = __float2half_rn(visible ? 0.0f : -INFINITY);
+    }
+}
+
+template <bool Q8>
+static bool launch_exact_flash(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const ggml_tensor * q = dst->src[0];
+    const ggml_tensor * k = dst->src[3];
+    const ggml_tensor * v = dst->src[4];
+    const ggml_tensor * map = dst->src[5];
+    const ggml_tensor * queries = dst->src[6];
+    const int n_kv = ggml_get_op_params_i32(dst, GGML_KVBITS_ATTN_N_KV);
+    if (map->ne[2] != 1 || n_kv < 256 || q->ne[0] != 128 || v->ne[0] != 128) {
+        return false;
+    }
+    auto tensor = [](ggml_type type, int64_t n0, int64_t n1, int64_t n2) {
+        ggml_tensor t = {};
+        t.type = type;
+        t.ne[0] = n0; t.ne[1] = n1; t.ne[2] = n2; t.ne[3] = 1;
+        t.nb[0] = ggml_type_size(type);
+        for (int i = 1; i < 4; ++i) { t.nb[i] = t.nb[i - 1]*t.ne[i - 1]; }
+        return t;
+    };
+    ggml_tensor qt = *q;
+    std::swap(qt.ne[1], qt.ne[2]);
+    std::swap(qt.nb[1], qt.nb[2]);
+    ggml_tensor kt = tensor(GGML_TYPE_F16, k->ne[0], n_kv, k->ne[2]);
+    ggml_tensor vt = tensor(GGML_TYPE_F16, v->ne[0], n_kv, v->ne[2]);
+    const int mask_rows = (q->ne[2] + 63)/64*64;
+    ggml_tensor mask = tensor(GGML_TYPE_F16, n_kv, mask_rows, 1);
+    const int q4_offset = ggml_get_op_params_i32(dst, GGML_KVBITS_ATTN_Q4_OFFSET);
+    const bool direct = !Q8 && q4_offset == 0 && ggml_get_op_params_i32(dst, GGML_KVBITS_ATTN_UNSHIFTED) != 0;
+    ggml_tensor rows = tensor(GGML_TYPE_I32, n_kv, 1, 1);
+    if (direct) {
+        kt.ne[1] = vt.ne[1] = (k->ne[3] - 1)*k->ne[2]*k->ne[1] + k->ne[1];
+        kt.nb[1] = k->nb[1]; kt.nb[2] = k->nb[2]; kt.nb[3] = k->nb[3]*k->ne[3];
+        vt.nb[1] = v->nb[1]; vt.nb[2] = v->nb[2]; vt.nb[3] = v->nb[3]*v->ne[3];
+    }
+    ggml_tensor out = *dst;
+    out.op = GGML_OP_FLASH_ATTN_EXT;
+    std::fill(std::begin(out.src), std::end(out.src), nullptr);
+    std::fill(std::begin(out.op_params), std::end(out.op_params), 0);
+    out.src[0] = &qt; out.src[1] = &kt; out.src[2] = &vt; out.src[3] = &mask;
+    out.src[5] = direct ? &rows : nullptr;
+    ggml_set_op_params_f32(&out, 0, ggml_get_op_params_f32(dst, 0));
+    ggml_set_op_params_i32(&out, 3, GGML_PREC_F32);
+    if (!ggml_cuda_flash_attn_ext_supported(ctx.device, &out)) { return false; }
+    ggml_cuda_pool_alloc<half> kd(ctx.pool()), vd(ctx.pool());
+    if (!direct) { kd.alloc(ggml_nelements(&kt)); vd.alloc(ggml_nelements(&vt)); }
+    ggml_cuda_pool_alloc<half> md(ctx.pool(), ggml_nelements(&mask));
+    ggml_cuda_pool_alloc<int32_t> rd(ctx.pool());
+    if (direct) { rd.alloc(n_kv); }
+    ggml_cuda_pool_alloc<char> od(ctx.pool());
+    const size_t out_bytes = ggml_cuda_flash_attn_ext_get_alloc_size(ctx.device, &out);
+    if (out_bytes > ggml_nbytes(dst)) { od.alloc(out_bytes); out.data = od.ptr; }
+    kt.data = direct ? k->data : kd.ptr;
+    vt.data = direct ? v->data : vd.ptr;
+    mask.data = md.ptr; rows.data = rd.ptr;
+    if (!direct) {
+        kvbits_dense_exact_kernel<Q8><<<dim3(n_kv, k->ne[2]), 128, 0, ctx.stream()>>>(
+            (const char *) k->data, (const char *) v->data,
+            dst->src[2] ? (const uint8_t *) dst->src[2]->data : nullptr,
+            dst->src[2] ? dst->src[2]->nb[1] : 0, dst->src[2] ? dst->src[2]->nb[2] : 0, q4_offset, kd.ptr, vd.ptr,
+            (const char *) map->data, map->nb[1], map->nb[2], map->ne[1],
+            k->nb[1], k->nb[2], k->nb[3], v->nb[1], v->nb[2], v->nb[3],
+            k->ne[0], v->ne[0], k->ne[2], n_kv, ggml_get_op_params_i32(dst, 8), ggml_get_op_params_f32(dst, 1));
+    }
+    kvbits_dense_mask_kernel<<<mask_rows, 256, 0, ctx.stream()>>>(
+        (const char *) map->data, map->nb[1], map->nb[2], map->ne[1],
+        (const char *) queries->data, queries->nb[1], md.ptr, rd.ptr, k->ne[1], k->ne[2], q4_offset, n_kv, q->ne[2],
+        ggml_get_op_params_i32(dst, 9), ggml_get_op_params_i32(dst, 10), ggml_get_op_params_i32(dst, 11));
+    ggml_cuda_flash_attn_ext(ctx, &out);
+    if (out.data != dst->data) {
+        CUDA_CHECK(cudaMemcpyAsync(dst->data, out.data, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, ctx.stream()));
+    }
+    return true;
+}
+
 template <bool Q8, bool LATENT>
 static void launch_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    if (!LATENT || ggml_get_op_params_i32(dst, GGML_KVBITS_ATTN_Q4_OFFSET) > 0) {
+        if (launch_exact_flash<Q8>(ctx, dst)) { return; }
+    }
     const ggml_tensor * q = dst->src[0];
     const ggml_tensor * payload = dst->src[1];
     const ggml_tensor * code = dst->src[2];
@@ -820,7 +985,7 @@ static void launch_attn(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             (const char *) map->data, map->nb[1], map->nb[2],
             (const int32_t *) queries->data, queries->nb[1],
             (float *) dst->data, dst->nb[2]/sizeof(float), dst->nb[1]/sizeof(float),
-            h_q, h_kv, d_k, d_v, n_rot, r_a, window, causal, causal_swa, freq_base, alpha, ggml_get_op_params_i32(dst, 12) == 1);
+            h_q, h_kv, d_k, d_v, n_rot, r_a, window, causal, causal_swa, freq_base, alpha);
     GGML_UNUSED(r);
     GGML_UNUSED(dst->src[7]);
 }
@@ -876,6 +1041,6 @@ void ggml_cuda_op_kvbits_pack(ggml_backend_cuda_context & ctx, ggml_tensor * dst
             (uint8_t *) code->data, code->nb[1], code->nb[2],
             (int) code->ne[0], (int) code->ne[1], (int) code->ne[2],
             (const char *) map->data, map->nb[1], map->nb[2],
-            (const int32_t *) refs->data, refs->nb[1], r, ggml_get_op_params_i32(dst, 1) == 1, (float *) dst->data);
+            (const int32_t *) refs->data, refs->nb[1], r, (float *) dst->data);
     CUDA_CHECK(cudaGetLastError());
 }

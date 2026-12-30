@@ -517,10 +517,12 @@ llama_build_and_test(test-gemma4-loop-map.cpp LINK llama)
 target_include_directories(test-gemma4-loop-map PRIVATE ${PROJECT_SOURCE_DIR}/src)
 llama_build(test-lumen4-moe-loader.cpp LINK llama)
 llama_build_and_test(test-kvbits-sidecar.cpp LINK llama
-    ARGS ${PROJECT_SOURCE_DIR}/experiments/kvbits/reference/fixtures/tiny-codec-v1.gguf ${CMAKE_CURRENT_BINARY_DIR}/kvbits-invalid.gguf)
+    ARGS ${PROJECT_SOURCE_DIR}/experiments/kvbits/reference/fixtures/tiny-codec-v2.gguf ${CMAKE_CURRENT_BINARY_DIR}/kvbits-invalid.gguf)
 target_include_directories(test-kvbits-sidecar PRIVATE ${PROJECT_SOURCE_DIR}/src)
+add_test(NAME test-kvbits-reject-v1 COMMAND test-kvbits-sidecar
+    ${PROJECT_SOURCE_DIR}/experiments/kvbits/reference/fixtures/tiny-codec-v1.gguf --reject)
 llama_build_and_test(test-kvbits-adapter.cpp LINK llama
-    ARGS ${PROJECT_SOURCE_DIR}/experiments/kvbits/reference/fixtures/tiny-adapter-v1.gguf)
+    ARGS ${PROJECT_SOURCE_DIR}/experiments/kvbits/reference/fixtures/tiny-adapter-v2.gguf)
 target_include_directories(test-kvbits-adapter PRIVATE ${PROJECT_SOURCE_DIR}/src)
 llama_build_and_test(test-kvbits-ops.cpp LINK ggml)
 target_include_directories(test-kvbits-ops PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src)

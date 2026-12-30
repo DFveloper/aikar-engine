@@ -343,6 +343,10 @@ bool qat_tensor_state_step(
         error = "QAT beta must be finite and in [0, 1)";
         return false;
     }
+    if (!(params.beta2 >= 0.0f && params.beta2 < 1.0f) || !std::isfinite(params.beta2)) {
+        error = "QAT beta2 must be finite and in [0, 1)";
+        return false;
+    }
     if (!(params.weight_decay >= 0.0f) || !std::isfinite(params.weight_decay)) {
         error = "QAT weight decay must be finite and nonnegative";
         return false;
@@ -384,13 +388,16 @@ bool qat_tensor_state_step(
             stats.clipped_gradients += clipped != g;
             g = clipped;
         }
-        float m = params.beta * momentum[i] + (1.0f - params.beta) * g;
+        float momentum_update = params.beta * momentum[i] + (1.0f - params.beta) * g;
+        momentum_update = std::isfinite(momentum_update) ? momentum_update : 0.0f;
+        momentum_update = std::max(-QAT_Q8_0_MAX_ABS, std::min(QAT_Q8_0_MAX_ABS, momentum_update));
+        float m = params.beta2 * momentum[i] + (1.0f - params.beta2) * g;
         if (!std::isfinite(m)) {
             m = 0.0f;
         }
         m = std::max(-QAT_Q8_0_MAX_ABS, std::min(QAT_Q8_0_MAX_ABS, m));
         momentum_new[i] = m;
-        const float direction = m > 0.0f ? 1.0f : (m < 0.0f ? -1.0f : 0.0f);
+        const float direction = momentum_update > 0.0f ? 1.0f : (momentum_update < 0.0f ? -1.0f : 0.0f);
         update[i] = -params.learning_rate * (direction + params.weight_decay * weight[i]);
         target_no_feedback[i] = weight[i] + update[i];
         target[i] = std::fma(-params.learning_rate, std::fma(params.weight_decay, weight[i], direction),

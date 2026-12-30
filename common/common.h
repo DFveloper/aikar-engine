@@ -645,7 +645,6 @@ struct common_params {
     uint32_t kv_paged_block_size = 16;
     uint32_t kv_paged_n_blocks = 0;
     std::string kvbits_codec;
-    std::string kvbits_type = "odd_int4";
     bool kv_unified        = false; // enable unified KV cache
 
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
@@ -792,6 +791,16 @@ struct common_params {
     std::string qat_update_granularity = "tensor";
     bool        preserve_thinking = true;
     bool        qat_fast_state_scale = false;
+    bool        qat_parabolic = false;
+    int32_t     qat_parabolic_cycles = 5;
+    float       qat_parabolic_ratio = 100.0f;
+    int32_t     qat_parabolic_budget = 0;
+    float       qat_beta1 = 0.9f;
+    float       qat_beta2 = 0.99f;
+    int         qat_adamw_group = 0;
+    bool        qat_adamw_reconstruct = false;
+    float       qat_adamw_beta1 = 0.9f;
+    float       qat_adamw_beta2 = 0.999f;
     int32_t     qat_lr_scale_unit = 0;
     float       qat_lr_scale_tau = 1e-3f;
     int32_t     qat_lr_scale_warmup = 0;

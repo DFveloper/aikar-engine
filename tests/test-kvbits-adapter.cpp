@@ -43,6 +43,7 @@ static void init_gemma4_model(llama_model & model, bool looped) {
     hp.n_swa = 1024;
     hp.f_attention_scale = 1.0f;
     hp.rope_type = LLAMA_ROPE_TYPE_NEOX;
+    hp.rope_pattern.fill(1);
     hp.rope_freq_base_train = 10000.0f;
     hp.rope_freq_base_train_swa = 10000.0f;
     hp.recurrent_loop = looped;
@@ -155,6 +156,33 @@ int main(int argc, char ** argv) {
         require(!rejected(*loaded, cp, GGML_TYPE_F16, factors_codec), "allocated matching RoPE factors");
         factors_codec.sources[0].freq_factors[0] = 1.0f;
         require(rejected(*loaded, cp, GGML_TYPE_F16, factors_codec), "allocated mismatched RoPE factors must fail");
+    }
+
+    {
+        std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_MUSE_GLIMMER, llama_model_default_params()));
+        init_gemma4_model(*model, false);
+        auto muse_codec = *codec;
+        auto & hp = model->hparams;
+        hp.f_attention_scale = 0.0f;
+        for (int il : {5, 11, 17, 23, 29}) { hp.rope_pattern[il] = 0; }
+        for (auto & source : muse_codec.sources) {
+            source.n_rot = 0;
+            source.freq_factors.clear();
+        }
+        const auto cp = default_cparams();
+        const auto adapter = llama_kvbits_model_adapter_build(*model, cp, GGML_TYPE_F16, GGML_TYPE_F16,
+                GGML_TYPE_F16, GGML_TYPE_F16, muse_codec);
+        require(adapter.n_full_readers == 5 && adapter.n_swa_readers == 25, "Muse separate Full and SWA writers");
+        muse_codec.sources[0].n_rot = 4;
+        require(rejected(*model, cp, GGML_TYPE_F16, muse_codec), "Muse Full writers have no RoPE");
+        hp.n_embd_head_k_full = hp.n_embd_head_v_full = 8;
+        const auto automatic = llama_kvbits_codec_init(*model, GGML_TYPE_F16);
+        require(automatic->r == 160 && automatic->sources[0].r_a == 32, "automatic Q4_0 block-aligned rank");
+        require(automatic->sources[0].a_k[0] == 1.0f && automatic->sources[0].a_v[16] == 1.0f,
+                "automatic encoder and decoder preserve source coordinates");
+        const auto automatic_adapter = llama_kvbits_model_adapter_build(*model, cp, GGML_TYPE_F16, GGML_TYPE_F16,
+                GGML_TYPE_F16, GGML_TYPE_F16, *automatic);
+        require(automatic_adapter.n_layer_writers == 30, "automatic codec binds all writers");
     }
 
     llama_backend_free();

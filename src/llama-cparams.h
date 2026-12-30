@@ -12,7 +12,6 @@ struct llama_cparams {
     uint32_t kv_paged_block_size;
     uint32_t kv_paged_n_blocks;
     std::string kvbits_codec;
-    std::string kvbits_type = "odd_int4";
     uint32_t n_ctx;           // context size used during inference
     uint32_t n_ctx_seq;       // context for a single sequence
     uint32_t n_batch;

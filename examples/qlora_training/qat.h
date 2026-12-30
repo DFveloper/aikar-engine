@@ -24,7 +24,8 @@ struct qat_tensor_state {
 
 struct qat_qlion_params {
     float learning_rate = 1.0e-4f;
-    float beta = 0.9f;
+    float beta = 0.9f;  // Lion update interpolation beta1
+    float beta2 = 0.99f; // Lion momentum EMA beta2
     float weight_decay = 0.0f;
     float gradient_clip = 0.0f;
     bool enable_residual = true;

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#define LLAMA_KVBITS_VERSION 1
+#define LLAMA_KVBITS_VERSION 2
 #define LLAMA_KVBITS_MAX_SOURCES 32
 
 // Tensors use ggml ne order. Matrix fields document the memory layout explicitly.
@@ -21,6 +21,7 @@ struct llama_kvbits_source_desc {
     float w_k = 1.0f;
     float w_v = 1.0f;
     int32_t r_a = 0;
+    bool direct_q4 = false;
 
     std::vector<int32_t> indices;      // [r_a]
     std::vector<float> freq_factors;   // [n_rot / 2], empty means all ones
@@ -51,7 +52,7 @@ struct llama_kvbits_group_desc {
 
 struct llama_kvbits_codec {
     uint32_t version = 0;
-    std::string quantization = "odd_int4";
+    std::string quantization = "q4_0";
     std::string model_identity;
     std::string input_pipeline;
     std::string precision_plan;
@@ -109,3 +110,5 @@ llama_kvbits_model_adapter llama_kvbits_model_adapter_build(
         ggml_type type_k_swa,
         ggml_type type_v_swa,
         const llama_kvbits_codec & codec);
+
+std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_init(const llama_model & model, ggml_type exact_type);

@@ -56,6 +56,7 @@ layout (binding = 4) readonly buffer P {float params[];};
 
 shared float target_values[32];
 shared float momentum_values[32];
+shared float old_momentum_values[32];
 
 float q4_value(block_q4_0 block, uint lane) {
     const uint q = lane < 16 ? uint(block.qs[lane]) & 15 : uint(block.qs[lane - 16]) >> 4;
@@ -147,25 +148,44 @@ void main() {
     if (params[3] > 0.0) {
         g = clamp(g, -params[3], params[3]);
     }
-    float momentum_new = params[1] * momentum_old + (1.0 - params[1]) * g;
+    old_momentum_values[lane] = momentum_old;
+    barrier();
+    float rms_old = 0.0;
+    for (uint i = 0; i < 32; ++i) {
+        const float v = isnan(old_momentum_values[i]) || isinf(old_momentum_values[i]) ? 0.0 : old_momentum_values[i];
+        rms_old += v * v / 32.0;
+    }
+    rms_old = sqrt(rms_old);
+    const float beta1 = params[1];
+    const float beta2 = params.length() >= 9 ? params[8] : params[1];
+    float momentum_update = beta1 * momentum_old + (1.0 - beta1) * g;
+    momentum_update = isinf(momentum_update) || isnan(momentum_update) ? 0.0 : momentum_update;
+    momentum_update = clamp(momentum_update, -128.0 * 65504.0, 128.0 * 65504.0);
+    float momentum_new = beta2 * momentum_old + (1.0 - beta2) * g;
     momentum_new = isinf(momentum_new) || isnan(momentum_new) ? 0.0 : momentum_new;
     momentum_new = clamp(momentum_new, -128.0 * 65504.0, 128.0 * 65504.0);
-    const float direction = momentum_new > 0.0 ? 1.0 : (momentum_new < 0.0 ? -1.0 : 0.0);
+    const float direction = momentum_update > 0.0 ? 1.0 : (momentum_update < 0.0 ? -1.0 : 0.0);
     float alpha = params[0];
-    if (params.length() > 5 && params[6] >= 0.0) {
-        float rms = params[8];
-        if (params[5] == 32.0) {
-            rms = sqrt(params[9 + state_ib]);
-        } else if (params[5] == 256.0) {
+    if (params.length() > 5 && params[5] != 0.0 && params[6] >= 0.0) {
+        float rms = params.length() >= 10 ? params[9] : 0.0;
+        if (params[5] == -32.0) {
+            rms = rms_old;
+        } else if (params[5] == -1.0) {
+            rms = abs(momentum_old);
+        } else if (params[5] == -2.0) {
+            rms = abs(momentum_update);
+        } else if (params[5] == 32.0 && params.length() > 10) {
+            rms = sqrt(params[10 + state_ib]);
+        } else if (params[5] == 256.0 && params.length() > 10) {
             const uint begin = state_ib / 8 * 8;
-            const uint end = min(begin + 8, uint(params.length()) - 9);
+            const uint end = min(begin + 8, uint(params.length()) - 10);
             float sum = 0.0;
             for (uint j = begin; j < end; ++j) {
-                sum += params[9 + j];
+                sum += params[10 + j];
             }
             rms = sqrt(sum / float(end - begin));
         }
-        const float scale = !isnan(rms) && !isinf(rms) && rms > 0.0 ? 1.0 / (1.0 + params[6] / rms) : 0.0;
+        const float scale = !isnan(rms) && !isinf(rms) && rms > 0.0 ? (params[5] == -1.0 || params[5] == -2.0 ? rms / (rms + params[6]) : 1.0 / (1.0 + params[6] / rms)) : 0.0;
         alpha *= scale;
     }
     float target = weight_old + residual_old - alpha * (direction + params[2] * weight_old);

@@ -281,18 +281,12 @@ std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_load(const char * path) {
 
     auto codec = std::make_unique<llama_kvbits_codec>();
     codec->version = get_u32(metadata.get(), "kvbits.version");
-    require(codec->version == LLAMA_KVBITS_VERSION || codec->version == 2, "unsupported version");
-    if (has_key(metadata.get(), "kvbits.quantization")) {
-        codec->quantization = get_str(metadata.get(), "kvbits.quantization");
-    }
-    require(codec->quantization == "odd_int4" || codec->quantization == "q4_0", "unsupported quantization");
-    require(codec->version >= 2 || codec->quantization == "odd_int4", "Q4_0 requires sidecar version 2");
-    require(codec->version < 2 || has_key(metadata.get(), "kvbits.quantization"), "missing quantization format");
-    if (codec->quantization == "q4_0") {
-        require(get_u32(metadata.get(), "kvbits.quantization.block_size") == 32, "unsupported Q4_0 block size");
-        require(get_u32(metadata.get(), "kvbits.quantization.block_bytes") == 18, "unsupported Q4_0 block bytes");
-        require(get_str(metadata.get(), "kvbits.quantization.scale_type") == "f16", "unsupported Q4_0 scale type");
-    }
+    require(codec->version == LLAMA_KVBITS_VERSION, "unsupported version; re-export a Q4_0 sidecar");
+    codec->quantization = get_str(metadata.get(), "kvbits.quantization");
+    require(codec->quantization == "q4_0", "KVBits requires Q4_0 quantization");
+    require(get_u32(metadata.get(), "kvbits.quantization.block_size") == 32, "unsupported Q4_0 block size");
+    require(get_u32(metadata.get(), "kvbits.quantization.block_bytes") == 18, "unsupported Q4_0 block bytes");
+    require(get_str(metadata.get(), "kvbits.quantization.scale_type") == "f16", "unsupported Q4_0 scale type");
     codec->model_identity = get_str(metadata.get(), "kvbits.model_identity");
     codec->input_pipeline = get_str(metadata.get(), "kvbits.input_pipeline");
     codec->precision_plan = get_str(metadata.get(), "kvbits.precision_plan");
@@ -301,8 +295,7 @@ std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_load(const char * path) {
     require(!codec->model_identity.empty(), "empty model identity");
     require(codec->input_pipeline == "f16" || codec->input_pipeline == "q8_kv", "unsupported input pipeline");
     require(!codec->precision_plan.empty(), "empty precision plan");
-    require(codec->r > 0 && codec->r <= uint32_t(kvbits_max_r) && codec->r % 2 == 0, "invalid r");
-    require(codec->quantization != "q4_0" || codec->r % 32 == 0, "Q4_0 requires r aligned to 32");
+    require(codec->r > 0 && codec->r <= uint32_t(kvbits_max_r) && codec->r % 32 == 0, "invalid r");
 
     const uint32_t n_sources = get_u32(metadata.get(), "kvbits.n_sources");
     require(n_sources > 0 && n_sources <= LLAMA_KVBITS_MAX_SOURCES, "invalid source count");
@@ -419,6 +412,75 @@ std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_load(const char * path) {
     return codec;
 }
 
+std::unique_ptr<llama_kvbits_codec> llama_kvbits_codec_init(const llama_model & model, ggml_type exact_type) {
+    require(model.arch == LLM_ARCH_MUSE_GLIMMER, "automatic Q4_0 initialization requires Muse Glimmer");
+    require(exact_type == GGML_TYPE_F16 || exact_type == GGML_TYPE_Q8_KV, "unsupported exact cache type");
+    const auto & hp = model.hparams;
+    auto codec = std::make_unique<llama_kvbits_codec>();
+    codec->version = LLAMA_KVBITS_VERSION;
+    codec->model_identity = "muse-glimmer-full-rank-q4-initialization";
+    codec->input_pipeline = exact_type == GGML_TYPE_F16 ? "f16" : "q8_kv";
+    codec->precision_plan = "full-rank-initialization-no-training";
+    codec->horizon = hp.n_ctx_train;
+    llama_kvbits_group_desc group;
+    group.name = "full";
+    for (uint32_t il = 0; il < hp.n_layer_all; ++il) {
+        if (hp.is_swa(il)) { continue; }
+        llama_kvbits_source_desc source;
+        source.name = "full-" + std::to_string(il);
+        source.h_kv = hp.n_head_kv(il);
+        source.d_k = hp.n_embd_head_k(il);
+        source.d_v = hp.n_embd_head_v(il);
+        source.n_rot = hp.has_rope(il) ? hp.n_rot(il) : 0;
+        source.freq_base = hp.rope_freq_base_train;
+        require(source.h_kv > 0 && source.h_kv <= 32 && source.d_k > 0 && source.d_k <= 4096 &&
+                source.d_v > 0 && source.d_v <= 4096 && codec->sources.size() < LLAMA_KVBITS_MAX_SOURCES,
+                "invalid automatic codec geometry");
+        const int64_t width = source.f_width();
+        require(source.n_rot == 0 && width > 0 && width <= 4096 && width % 32 == 0,
+                "automatic Q4_0 initialization requires unrotated Full writers with aligned dimensions");
+        require(codec->r + width <= kvbits_max_r, "automatic codec rank exceeds limit");
+        source.r_a = int32_t(width);
+        source.direct_q4 = true;
+        source.indices.resize(width);
+        for (int a = 0; a < width; ++a) { source.indices[a] = codec->r + a; }
+        source.mu.assign(size_t(source.h_kv)*source.d_k, 0.0f);
+        source.b_k = source.mu;
+        source.b_v.assign(size_t(source.h_kv)*source.d_v, 0.0f);
+        source.c.assign(width, 0.0f);
+        source.lk.assign(size_t(source.h_kv)*source.d_k*source.d_k, 0.0f);
+        source.lv.assign(size_t(source.h_kv)*source.d_v*source.d_v, 0.0f);
+        source.e.assign(size_t(width)*width, 0.0f);
+        for (int a = 0; a < width; ++a) { source.e[size_t(a)*width + a] = 1.0f; }
+        source.e_f = source.e;
+        source.d = source.e;
+        source.a_k.assign(size_t(source.h_kv)*width*source.d_k, 0.0f);
+        source.a_v.assign(size_t(source.h_kv)*source.d_v*width, 0.0f);
+        for (int h = 0; h < source.h_kv; ++h) {
+            for (int d = 0; d < source.d_k; ++d) {
+                source.lk[(size_t(h)*source.d_k + d)*source.d_k + d] = 1.0f;
+                source.a_k[(size_t(h)*width + h*source.d_k + d)*source.d_k + d] = 1.0f;
+            }
+            for (int d = 0; d < source.d_v; ++d) {
+                source.lv[(size_t(h)*source.d_v + d)*source.d_v + d] = 1.0f;
+                source.a_v[(size_t(h)*source.d_v + d)*width + source.h_kv*source.d_k + h*source.d_v + d] = 1.0f;
+            }
+        }
+        group.sources.push_back(codec->sources.size());
+        codec->sources.push_back(std::move(source));
+        codec->r += width;
+    }
+    require(!codec->sources.empty() && codec->sources.size() <= LLAMA_KVBITS_MAX_SOURCES, "invalid Full writer count");
+    group.r = group.b = codec->r;
+    codec->groups.push_back(std::move(group));
+    codec->e_bias.assign(codec->r, 0.0f);
+    codec->e_bias_eff = codec->e_bias;
+    codec->fingerprint = compute_fingerprint(*codec);
+    LLAMA_LOG_INFO("%s: full-rank Q4_0 initialization, r=%u sources=%zu; quantization is lossy, no codec training\n",
+            __func__, codec->r, codec->sources.size());
+    return codec;
+}
+
 int32_t llama_kvbits_model_adapter::source_for_layer(int32_t physical_layer) const {
     if (physical_layer < 0 || size_t(physical_layer) >= physical_source.size()) {
         return -1;
@@ -462,7 +524,8 @@ llama_kvbits_model_adapter llama_kvbits_model_adapter_build(
         ggml_type type_k_swa,
         ggml_type type_v_swa,
         const llama_kvbits_codec & codec) {
-    require(model.arch == LLM_ARCH_GEMMA4, "KVBits currently supports Gemma 4 and Lumen 4 only");
+    require(model.arch == LLM_ARCH_GEMMA4 || model.arch == LLM_ARCH_MUSE_GLIMMER,
+            "KVBits requires Gemma 4, Lumen 4 or Muse Glimmer");
     require(!cparams.training, "KVBits does not support training");
     require(cparams.causal_attn && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT,
             "KVBits requires a causal default decoder context");
@@ -477,7 +540,9 @@ llama_kvbits_model_adapter llama_kvbits_model_adapter_build(
     require(!hparams.use_mrope(), "KVBits does not support M-RoPE");
     require(hparams.swa_type != LLAMA_SWA_TYPE_NONE && hparams.n_swa > 0, "Gemma 4 KVBits requires SWA");
     require(hparams.swa_type == LLAMA_SWA_TYPE_STANDARD, "KVBits currently supports standard SWA only");
-    require(hparams.f_attention_scale == 1.0f, "Gemma 4 KVBits requires attention scale 1.0");
+    if (model.arch == LLM_ARCH_GEMMA4) {
+        require(hparams.f_attention_scale == 1.0f, "Gemma 4 KVBits requires attention scale 1.0");
+    }
     require(!hparams.attn_soft_cap, "KVBits does not support attention logit softcapping");
     require(hparams.n_layer_kv_from_start < 0 || hparams.n_layer_kv_from_start == int32_t(hparams.n_layer_all),
             "KVBits does not support shared KV layers");
@@ -495,7 +560,7 @@ llama_kvbits_model_adapter llama_kvbits_model_adapter_build(
             require(model.layers[il].rope_freqs == nullptr, "KVBits requires plain SWA RoPE");
         } else {
             adapter.full_writer_layers.push_back(int32_t(il));
-            require(model.layers[il].wv == nullptr && model.layers[il].wqkv == nullptr,
+            require(model.arch != LLM_ARCH_GEMMA4 || (model.layers[il].wv == nullptr && model.layers[il].wqkv == nullptr),
                     "Gemma 4 Full KVBits requires V reconstruction from the raw K projection");
         }
         require(approx_equal(model.get_rope_freq_scale(cparams, il), 1.0f),
@@ -515,7 +580,7 @@ llama_kvbits_model_adapter llama_kvbits_model_adapter_build(
         require(source.h_kv == int32_t(hparams.n_head_kv(il)), "codec source H_kv mismatch");
         require(source.d_k == int32_t(hparams.n_embd_head_k(il)), "codec source K dimension mismatch");
         require(source.d_v == int32_t(hparams.n_embd_head_v(il)), "codec source V dimension mismatch");
-        require(source.n_rot == int32_t(hparams.n_rot(il)), "codec source RoPE width mismatch");
+        require(source.n_rot == int32_t(hparams.has_rope(il) ? hparams.n_rot(il) : 0), "codec source RoPE width mismatch");
         if (type_k == GGML_TYPE_Q8_KV) {
             require(source.d_k % 64 == 0 && source.d_v % 64 == 0, "Q8_KV dimensions must be multiples of 64");
         }

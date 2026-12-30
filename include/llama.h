@@ -446,7 +446,6 @@ extern "C" {
         uint32_t kv_paged_block_size; // tokens per physical page, default 16
         uint32_t kv_paged_n_blocks;   // physical page budget, 0 = derive from context
         const char * kvbits_codec;    // KVBits sidecar path, nullptr = disabled
-        const char * kvbits_type;     // odd_int4 or q4_0
 
         // Keep the booleans together and at the end of the struct to avoid misalignment during copy-by-value.
         bool embeddings;  // if true, extract embeddings (together with logits, except for a pooling type other than NONE)

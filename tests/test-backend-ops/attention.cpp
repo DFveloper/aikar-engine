@@ -1981,20 +1981,22 @@ struct test_flash_attn_ext_grad : public test_case {
 struct test_kvbits_attn : public test_case {
     test_group group(ggml_tensor *) override { return TEST_GROUP_ATTENTION; }
     ggml_type cache_type;
+    bool direct_q4;
     int dim, heads_kv, heads_q, r, r_a, n_rot, tokens, max_tokens, mode, window, page_size, pages;
     ggml_tensor * map = nullptr;
     ggml_tensor * queries = nullptr;
     ggml_tensor * payload = nullptr;
+    ggml_tensor * code = nullptr;
 
     test_kvbits_attn(ggml_type type, int d, int hk, int hq, int rank, int rank_a, int rot,
-            int nt, int max_tok, int md, int win, int ps, int np) :
-        cache_type(type), dim(d), heads_kv(hk), heads_q(hq), r(rank), r_a(rank_a), n_rot(rot),
+            int nt, int max_tok, int md, int win, int ps, int np, bool direct = false) :
+        cache_type(type), direct_q4(direct), dim(d), heads_kv(hk), heads_q(hq), r(rank), r_a(rank_a), n_rot(rot),
         tokens(nt), max_tokens(max_tok), mode(md), window(win), page_size(ps), pages(np) {}
 
     std::string vars() override {
         return VARS_TO_STR8(cache_type, dim, heads_kv, r, n_rot, mode, window, page_size) +
             ",heads_q=" + std::to_string(heads_q) + ",r_a=" + std::to_string(r_a) +
-            ",tokens=" + std::to_string(tokens) + ",max_tokens=" + std::to_string(max_tokens);
+            ",tokens=" + std::to_string(tokens) + ",max_tokens=" + std::to_string(max_tokens) + ",direct_q4=" + std::to_string(direct_q4);
     }
 
     double max_nmse_err() override { return 1e-5; }
@@ -2003,19 +2005,26 @@ struct test_kvbits_attn : public test_case {
         ggml_tensor * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, dim, heads_q, tokens);
         ggml_tensor * exact_k = ggml_new_tensor_4d(ctx, cache_type, dim, page_size, heads_kv, pages);
         ggml_tensor * exact_v = ggml_new_tensor_4d(ctx, cache_type, dim, page_size, heads_kv, pages);
-        const int row_bytes = (r/2 + 31)/32*32;
-        ggml_tensor * code = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, row_bytes, page_size, pages);
+        const int row_bytes = ggml_row_size(GGML_TYPE_Q4_0, r);
+        code = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, row_bytes, page_size, pages);
         map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, max_tokens, 1);
         queries = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, tokens);
         const auto layout = ggml_kvbits_payload_layout_compute(heads_kv, dim, dim, r_a, n_rot);
         payload = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, mode ? int64_t(layout.total) : 1);
-        return ggml_kvbits_attn(ctx, q, payload, code, exact_k, exact_v, map, queries, nullptr,
+        ggml_tensor * out = ggml_kvbits_attn(ctx, q, payload, code, exact_k, exact_v, map, queries, nullptr,
                 mode, mode ? r_a : 0, mode ? r : 0, heads_kv, dim, dim, mode ? n_rot : 0, window,
                 true, true, 10000.0f, 1.0f);
+        ggml_kvbits_attn_set_cache(out, (max_tokens + 255)/256*256, tokens > 1, direct_q4 ? 1 : 0);
+        return out;
     }
 
     void initialize_tensors(ggml_context * ctx) override {
         test_case::initialize_tensors(ctx);
+        std::vector<float> values(size_t(r)*page_size*pages);
+        for (size_t i = 0; i < values.size(); ++i) { values[i] = 0.1f*std::sin(float(i)); }
+        std::vector<uint8_t> packed(ggml_nbytes(code));
+        ggml_quantize_chunk(GGML_TYPE_Q4_0, values.data(), packed.data(), 0, page_size*pages, r, nullptr);
+        ggml_backend_tensor_set(code, packed.data(), 0, packed.size());
         std::vector<int32_t> map_data(size_t(max_tokens)*GGML_KVBITS_MAP_FIELDS, 0);
         for (int i = 0; i < max_tokens; ++i) {
             int32_t * row = map_data.data() + size_t(i)*GGML_KVBITS_MAP_FIELDS;
@@ -2055,6 +2064,20 @@ struct test_kvbits_attn : public test_case {
             }
             for (int i = 0; i < r_a; ++i) {
                 reinterpret_cast<int32_t *>(bytes.data() + layout.off_indices)[i] = (i*3) % r;
+            }
+            if (direct_q4) {
+                GGML_ASSERT(r_a == heads_kv*2*dim && r_a == r && n_rot == 0);
+                std::fill(bytes.begin(), bytes.end(), 0);
+                auto * ak_direct = reinterpret_cast<ggml_fp16_t *>(bytes.data() + layout.off_ak);
+                auto * av_direct = reinterpret_cast<ggml_fp16_t *>(bytes.data() + layout.off_av);
+                for (int h = 0; h < heads_kv; ++h) {
+                    for (int d = 0; d < dim; ++d) {
+                        ak_direct[(size_t(h)*r_a + h*dim + d)*dim + d] = ggml_fp32_to_fp16(1.0f);
+                        av_direct[(size_t(h)*dim + d)*r_a + heads_kv*dim + h*dim + d] = ggml_fp32_to_fp16(1.0f);
+                    }
+                }
+                auto * indices = reinterpret_cast<int32_t *>(bytes.data() + layout.off_indices);
+                for (int a = 0; a < r_a; ++a) { indices[a] = a; }
             }
             ggml_backend_tensor_set(payload, bytes.data(), 0, bytes.size());
         }
@@ -2234,7 +2257,7 @@ struct test_kvbits_pack : public test_case {
         ggml_tensor * q = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, d, heads_q, 1);
         ggml_tensor * exact_k = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
         ggml_tensor * exact_v = ggml_new_tensor_4d(ctx, cache_type, d, page_size, heads_kv, pages);
-        const int row_bytes = (r/2 + 31)/32*32;
+        const int row_bytes = ggml_row_size(GGML_TYPE_Q4_0, r);
         code = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, row_bytes, page_size, pages);
         map = ggml_new_tensor_3d(ctx, GGML_TYPE_I32, GGML_KVBITS_MAP_FIELDS, max_tokens, 1);
         refs = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n_tokens);
@@ -2807,6 +2830,8 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 8, 1}, 4096, 4, true, false, 8.0f, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false,  512));
 
     // flash attention over a list of K/V rows per slice (unified KV cache)
+    test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 2, 16, 1024, 256, 1, 1, GGML_TYPE_F16));
+    test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 2, 16, 2048, 512, 1, 1, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 4, 1, 1000, 257, 3, 2, GGML_TYPE_F16, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(64, 2, 1, 1000, 257, 256, 2, GGML_TYPE_F16, true));
     test_cases.emplace_back(new test_flash_attn_ext_kv_rows(128, 4, 1, 1000, 256, 8, 2, GGML_TYPE_BF16));
@@ -3380,15 +3405,23 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
 
     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_Q8_KV}) {
         test_cases.emplace_back(new test_kvbits_write(type, 64, 2, 4, 2, 3));
+        for (int nt : {1, 32}) {
+            test_cases.emplace_back(new test_kvbits_attn(type, 128, 2, 4, 32, 8, 128,
+                    nt, 64, 0, 32, 16, 4));
+            test_cases.emplace_back(new test_kvbits_attn(type, 128, 2, 4, 512, 256, 0,
+                    nt, 64, 1, 0, 16, 4));
+            test_cases.emplace_back(new test_kvbits_attn(type, 128, 2, 4, 512, 512, 0,
+                    nt, 64, 1, 0, 16, 4, true));
+        }
         test_cases.emplace_back(new test_kvbits_gather(type, 64, 2, 4, 2, 4, 4, 8));
-        test_cases.emplace_back(new test_kvbits_pack(type, 64, 2, 4, 16, 8, 8, 2, 2, 4));
+        test_cases.emplace_back(new test_kvbits_pack(type, 64, 2, 4, 32, 8, 8, 2, 2, 4));
         for (int mode : {0, 1}) {
             for (int ps : {1, 3, 7, 16}) {
-                test_cases.emplace_back(new test_kvbits_attn(type, 64, 2, 4, 16, 8, 8,
+                test_cases.emplace_back(new test_kvbits_attn(type, 64, 2, 4, 32, 8, 8,
                         1, 32, mode, mode ? 0 : 8, ps, 4));
             }
         }
-        test_cases.emplace_back(new test_kvbits_attn(type, 64, 2, 4, 16, 8, 8,
+        test_cases.emplace_back(new test_kvbits_attn(type, 64, 2, 4, 32, 8, 8,
                 1, 32, 1, 8, 4, 4));
     }
 }

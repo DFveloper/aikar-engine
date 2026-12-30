@@ -4733,6 +4733,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             }
             return true;
         case GGML_OP_OPT_STEP_ADAMW: {
+            if (ggml_get_op_params_i32(op, 0)) {
+                return true;
+            }
             const ggml_tensor * a = op->src[0];
             const ggml_tensor * g = op->src[1];
             const ggml_tensor * m = op->src[2];

@@ -1356,8 +1356,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
 
         // the vec kernel reads quantized/bf16/f8 K/V in place, the MMA kernel would convert the whole cache to f16
         // only for K/V pairs with a compiled vec kernel, the f16 fallback of the vec kernel also converts the whole cache
+        const bool volta_f16_rows = cc == GGML_CUDA_CC_VOLTA && Q->ne[0] == 128 && n_kv <= 2048 &&
+            K->type == GGML_TYPE_F16 && V->type == GGML_TYPE_F16;
         const bool vec_rows = n_kv % FATTN_KQ_STRIDE == 0 &&
-            (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) && K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
+            (volta_f16_rows || K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) &&
+            K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
             Q->ne[1] == 1 && logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
         if (vec_rows) {
             return BEST_FATTN_KERNEL_VEC;

@@ -388,6 +388,7 @@ struct cmd_params {
     bool                             no_warmup;
     output_formats                   output_format;
     output_formats                   output_format_stderr;
+    std::string                      kvbits_codec;
 };
 
 static const cmd_params cmd_params_defaults = {
@@ -444,6 +445,7 @@ static const cmd_params cmd_params_defaults = {
     /* no_warmup            */ false,
     /* output_format        */ MARKDOWN,
     /* output_format_stderr */ NONE,
+    /* kvbits_codec         */ "",
 };
 
 static void print_usage(int /* argc */, char ** argv) {
@@ -461,6 +463,7 @@ static void print_usage(int /* argc */, char ** argv) {
     printf("  --list-devices                              list available devices and exit\n");
     printf("  -v, --verbose                               verbose output\n");
     printf("  --progress                                  print test progress indicators\n");
+    printf("  --kvbits-codec <path|auto>                  Q4_0 KVBits codec (default: disabled)\n");
     printf("  --no-warmup                                 skip warmup runs before benchmarking\n");
     printf("  -fitt, --fit-target <MiB>                   fit model to device memory with this margin per device in MiB (default: off)\n");
     printf("  -fitc, --fit-ctx <n>                        minimum ctx size for --fit-target (default: 0)\n");
@@ -566,6 +569,12 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
             } else if (arg == "--version") {
                 llama_print_build_info(llama_version());
                 exit(0);
+            } else if (arg == "--kvbits-codec") {
+                if (++i >= argc || !argv[i][0]) {
+                    invalid_param = true;
+                    break;
+                }
+                params.kvbits_codec = argv[i];
             } else if (arg == "-m" || arg == "--model") {
                 if (++i >= argc) {
                     invalid_param = true;
@@ -1361,6 +1370,7 @@ struct cmd_params_instance {
     bool               repack;
     size_t             fit_target;
     uint32_t           fit_min_ctx;
+    std::string        kvbits_codec;
 
     llama_model_params to_llama_mparams() const {
         llama_model_params mparams = llama_model_default_params();
@@ -1446,6 +1456,7 @@ struct cmd_params_instance {
         cparams.embeddings      = embeddings;
         cparams.op_offload      = !no_op_offload;
         cparams.swa_full        = false;
+        cparams.kvbits_codec    = kvbits_codec.empty() ? nullptr : kvbits_codec.c_str();
 
         return cparams;
     }
@@ -1547,6 +1558,7 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .repack                = */ rpk,
                 /* .fit_target            = */ fpt,
                 /* .fit_min_ctx           = */ fpc,
+                /* .kvbits_codec          = */ params.kvbits_codec,
             };
             instances.push_back(instance);
         }
@@ -1591,6 +1603,7 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .repack                = */ rpk,
                 /* .fit_target            = */ fpt,
                 /* .fit_min_ctx           = */ fpc,
+                /* .kvbits_codec          = */ params.kvbits_codec,
             };
             instances.push_back(instance);
         }
@@ -1635,6 +1648,7 @@ static std::vector<cmd_params_instance> get_cmd_params_instances(const cmd_param
                 /* .repack                = */ rpk,
                 /* .fit_target            = */ fpt,
                 /* .fit_min_ctx           = */ fpc,
+                /* .kvbits_codec          = */ params.kvbits_codec,
             };
             instances.push_back(instance);
         }
@@ -1651,6 +1665,7 @@ struct test {
     const std::string        gpu_info;
     std::string              model_filename;
     std::string              model_type;
+    std::string              kvbits_codec;
     uint64_t                 model_size;
     uint64_t                 model_n_params;
     int                      n_batch;
@@ -1695,6 +1710,7 @@ struct test {
         gpu_info(get_gpu_info()) {
 
         model_filename = inst.model;
+        kvbits_codec   = inst.kvbits_codec;
         char buf[128];
         llama_model_desc(lmodel, buf, sizeof(buf));
         model_type     = buf;
@@ -1783,7 +1799,7 @@ struct test {
     static const std::vector<std::string> & get_fields() {
         static const std::vector<std::string> fields = {
             "build_commit",   "build_number",   "cpu_info",      "gpu_info",       "backends",
-            "model_filename", "model_type",     "model_size",    "model_n_params", "n_batch",
+            "model_filename", "model_type", "kvbits_codec",     "model_size",    "model_n_params", "n_batch",
             "n_ubatch",       "n_threads",      "cpu_mask",      "cpu_strict",     "poll",
             "type_k",         "type_v",         "type_k_swa",    "type_v_swa",
             "cache_hadamard_k", "cache_hadamard_v", "cache_hadamard_k_swa", "cache_hadamard_v_swa", "n_gpu_layers",
@@ -1867,6 +1883,7 @@ struct test {
                                             get_backend(),
                                             model_filename,
                                             model_type,
+                                            kvbits_codec,
                                             std::to_string(model_size),
                                             std::to_string(model_n_params),
                                             std::to_string(n_batch),

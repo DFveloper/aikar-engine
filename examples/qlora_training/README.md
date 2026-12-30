@@ -14,7 +14,7 @@ M = Q8_0 QLion momentum
 R = Q4_0 error-feedback residual
 ```
 
-One update decodes a 32-value block from each state, applies the QLion update, requantizes Q, stores `target - dequant(Q)` in R, and requantizes M. Dense parameter gradients are consumed by an in-graph update operation without a persistent full-model gradient accumulator. Routed MoE weights use a fused sparse update from routed activations, upstream gradients, and expert IDs, so `OUT_PROD_ID` does not materialize a full F32 expert gradient. Routed dX reads the native quantized expert weights without a whole-expert F32 transpose.
+One update decodes a 32-value block from each state, applies the QLion update, requantizes Q, stores `target - dequant(Q)` in R, and requantizes M. The update direction is the sign of `beta1 * M + (1 - beta1) * gradient`. The stored momentum is `beta2 * M + (1 - beta2) * gradient`. Set these independently with `--qat-beta1` and `--qat-beta2` (defaults 0.9 and 0.99). Dense parameter gradients are consumed by an in-graph update operation without a persistent full-model gradient accumulator. Routed MoE weights use a fused sparse update from routed activations, upstream gradients, and expert IDs, so `OUT_PROD_ID` does not materialize a full F32 expert gradient. Routed dX reads the native quantized expert weights without a whole-expert F32 transpose.
 
 ```bash
 ./build/bin/llama-finetune-qlion \
@@ -91,13 +91,29 @@ For limited VRAM, use explicit tensor placement with `--no-op-offload` to keep o
 
 ### QLion2
 
-Select `--optimizer qlion2` (case-insensitive) to enable 32-element adaptive LR scaling automatically. Use `--qat-lr-scale element` for independent scaling of each weight from its old momentum magnitude, or `--qat-lr-scale element-current` to scale from the updated momentum magnitude. Both avoid group reduction and require fixed tau. Other QLion2 scale settings retain the default 32-element unit. Existing QLion retains all its scale modes. QLion2 shares QLion's quantized update and gradient accumulation paths.
+Select `--optimizer qlion2` (case-insensitive) for QLion2. Scaling defaults to `off`. Use `--qat-lr-scale 32` for 32-element adaptive scaling, `--qat-lr-scale element` to scale from each old momentum magnitude, or `--qat-lr-scale element-current` to scale from the magnitude of the beta1 update interpolation. Both element modes avoid group reduction and require fixed tau. QLion2 maps `layer` and `256` to its 32-element mode. QLion2 shares QLion's quantized update and gradient accumulation paths.
 
 QLion2 state formats are selectable: `--qat-momentum q8_0|iq4_nl` and `--qat-residual q4_0|iq4_nl|q8_0`. IQ4_NL stores 18 bytes per 32 values against 34 bytes for Q8_0, so `--qat-momentum iq4_nl` roughly halves momentum memory. Measured on a tiny Q4 byte-LM at LR 0.01, mean validation cross-entropy was 1.9118 for Q8_0 momentum/Q4_0 residual, 1.9027 for IQ4_NL/IQ4_NL, and 1.8930 for IQ4_NL momentum/Q8_0 residual, the best of the three. The numbers above use QLion2; CPU and CUDA implement every combination, and Vulkan falls back to the CPU path for IQ4_NL state.
 
-QLion2 computes old-momentum RMS inside the update kernel. CPU updates use local decoded blocks; CUDA assigns one 32-element group to a warp and uses register values plus shuffle reductions. Fixed-tau updates allocate no FP32 group-statistics tensor and launch no separate statistics pass. Optional `--qat-lr-warmup N` retains the layer-RMS threshold estimate using a nine-float result and two persistent floats per tensor, without a per-group FP32 array. Q2_0 updates apply separate LR scales to the two 32-element groups in each 64-element weight block. CUDA supports MXFP4, Q2_0, Q4_0 and Q8_0 weights; Vulkan falls back to CPU for QLion2.
+In 32-element mode, QLion2 computes old-momentum RMS inside the update kernel. CPU updates use local decoded blocks; CUDA assigns one 32-element group to a warp and uses register values plus shuffle reductions. Fixed-tau updates allocate no FP32 group-statistics tensor and launch no separate statistics pass. Optional `--qat-lr-warmup N` retains the layer-RMS threshold estimate using a ten-float result and two persistent floats per tensor, without a per-group FP32 array. Q2_0 updates apply separate LR scales to the two 32-element groups in each 64-element weight block. CUDA supports MXFP4, Q2_0, Q4_0 and Q8_0 weights; Vulkan falls back to CPU for QLion2.
 
 The `cosine-warmup` scheduler increases LR with a cosine ramp for `--warmup-steps`, then holds the base LR constant. It works with both trainers and advances per optimizer update, including gradient accumulation and checkpoint resume.
+
+### Grouped and reconstructed AdamW STE
+
+Use `--optimizer adamw_ste_qat --qat-adamw-group 32 --qat-momentum f32` to store one FP32 second moment per group. Add `--qat-adamw-reconstruct` to reconstruct each coordinate's second moment from its squared bias-corrected first moment and a shared variance. Reconstruction defaults to groups of 32 if no group size is supplied. Groups may contain 8, 16, 32, or 64 elements and reset at tensor boundaries. The final group uses its actual element count.
+
+The first moment may use `f32`, `bf16`, or `q8_0` storage. The current update uses the FP32 first moment before rounding for the next step. Grouped AdamW keeps the FP32 STE master and the usual projection back to model weights. The CUDA optimizer kernel updates the master without allocating a reconstructed velocity tensor or casting accumulated Q8 gradients to a separate F32 tensor. CUDA also uses a bounded GEMM tile for large tied-embedding accumulations in grouped modes. Checkpoints retain the group size, reconstruction mode, AdamW betas, and typed state tensors.
+
+For a Lion comparison, use `--optimizer qlion2 --qat-momentum bf16 --qat-lr-scale off`. BF16 stores the momentum of quantized weights, and F32 trainable tensors retain F32 momentum.
+
+### Cyclic parabolic search
+
+Pass `--optimizer qlion2 --qat-parabolic` to search along the two-beta QLion direction after each optimizer batch. Use `-lr` for the minimum radius. `--qat-parabolic-cycles` defaults to 5 and `--qat-parabolic-ratio` defaults to 100. The phase uses the consumed compute units divided by `--qat-parabolic-budget`. A zero budget sets seven units per scheduled update. A gradient accumulation pass costs three units. The baseline and each search evaluation cost one unit, so a search consumes up to seven units.
+
+The trainer evaluates the original weights, the two radius probes, and the fitted parabolic minimum when it falls inside the bracket. All evaluations use the same training windows. The direction falls back to the normalized negative gradient when the momentum direction is non-descending. The trainer projects trial weights to the model format and updates momentum once per batch. The accepted trial stores the corresponding quantization residual. Checkpoints retain the consumed search budget and dataset position.
+
+The search uses a full context batch after alignment and supports the hard-label objective with Q4_0, F16, and F32 trainable weights. Use a constant LR without warmup, weight decay, adaptive scaling, or fast state-scale reuse. Trial projection runs on the host, and the forward evaluations use the trainer's configured backend.
 
 ### Gradient-adaptive QLion learning rate
 
@@ -109,13 +125,13 @@ scale = G / (G + tau)
 target = weight + residual - learning_rate * scale * (direction + weight_decay * weight)
 ```
 
-Use `--qat-lr-scale layer|256|32` to select one trainable tensor, 256 contiguous elements, or 32 contiguous elements. `layer` means one parameter tensor, including the entire expert tensor for routed weights. Groups use flat tensor indices, and a final partial 256-element group uses its actual element count. The default is `--qat-lr-scale off`, which retains the original five-parameter update path and allocates no adaptive state.
+Use `--qat-lr-scale layer|256|32` to select one trainable tensor, 256 contiguous elements, or 32 contiguous elements. `layer` means one parameter tensor, including the entire expert tensor for routed weights. Groups use flat tensor indices, and a final partial 256-element group uses its actual element count. The default is `--qat-lr-scale off`, which allocates no adaptive state.
 
 `--qat-lr-tau F` selects a finite, nonnegative fixed threshold (default: 0.001). Alternatively, `--qat-lr-warmup N` estimates a separate threshold for each tensor as the arithmetic mean of its layer RMS over the first N updates, then freezes it. These warmup updates use the original learning rate. The estimate includes zero-momentum samples; an all-zero estimate is floored at `1e-30`. Collection happens once per optimizer update, after microbatch accumulation. LR schedule warmup (`--warmup-steps`) is independent.
 
-Scaling uses the old restored momentum; the direction still uses the current gradient and updated momentum. Consequently, the first fixed-threshold update with initially zero momentum has scale zero while momentum is initialized. Zero RMS always gives scale zero, including when tau is zero. A zero gradient can still produce an update when momentum remains nonzero. Weight decay is scaled together with the original update; residual feedback is added unchanged.
+Scaling uses the old restored momentum; the direction uses the beta1 interpolation of the current gradient and old momentum. Consequently, the first fixed-threshold update with initially zero momentum has scale zero while momentum is initialized. Zero RMS always gives scale zero, including when tau is zero. A zero gradient can still produce an update when momentum remains nonzero. Weight decay is scaled together with the original update; residual feedback is added unchanged.
 
-CPU, CUDA, and Vulkan reduce Q8_0 momentum before updating it, without a full F32 momentum copy. Temporary statistics use `4 * (9 + number_of_elements / 32)` bytes per active tensor. The update kernel computes the scale directly from those statistics. The only new persistent data is two F32 values per tensor (warmup mean and sample count); checkpoints save these values and the scaling settings. Resume requires matching settings. Existing checkpoints remain usable with scaling off.
+CPU, CUDA, and Vulkan reduce Q8_0 momentum before updating it, without a full F32 momentum copy. Temporary statistics use `4 * (10 + number_of_elements / 32)` bytes per active tensor. The update kernel computes the scale directly from those statistics. The only new persistent data is two F32 values per tensor (warmup mean and sample count); checkpoints save these values and the scaling settings. Resume requires matching settings. Existing checkpoints remain usable with scaling off.
 
 For example, append `--qat-lr-scale layer --qat-lr-tau 0.01` to the native trainer command. A warmup estimate is optional and does not guarantee that the resulting threshold will suppress oscillation. See [the LR=1 comparisons](gradient-adaptive-lr.md) for measurements and their limits.
 

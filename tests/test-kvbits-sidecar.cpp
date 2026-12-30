@@ -34,22 +34,15 @@ int main(int argc, char ** argv) {
         require(false, "unsupported sidecar must be rejected");
     }
     auto codec = llama_kvbits_codec_load(argv[1]);
-    if (codec->quantization == "q4_0") {
-        require(codec->version == 2, "Q4_0 version");
-        require(codec->r % 32 == 0, "Q4_0 block alignment");
-        require(codec->fingerprint.size() == 71, "Q4_0 fingerprint");
-        std::puts("PASS kvbits Q4_0 sidecar");
-        return 0;
-    }
     require(codec->version == LLAMA_KVBITS_VERSION, "version");
-    require(codec->r == 24, "r");
+    require(codec->r == 32, "r");
     require(codec->sources.size() == 1, "source count");
     require(codec->groups.size() == 1, "group count");
     require(codec->groups[0].name == "default", "group name");
-    require(codec->groups[0].r == 24 && codec->groups[0].g == 0 && codec->groups[0].b == 24, "group shape");
+    require(codec->groups[0].r == 32 && codec->groups[0].g == 0 && codec->groups[0].b == 32, "group shape");
     require(codec->groups[0].sources.size() == 1 && codec->groups[0].sources[0] == 0, "group sources");
-    require(codec->e_bias.size() == 24, "e_bias size");
-    require(codec->e_bias_eff.size() == 24, "e_bias_eff size");
+    require(codec->e_bias.size() == 32, "e_bias size");
+    require(codec->e_bias_eff.size() == 32, "e_bias_eff size");
     near(codec->e_bias[3], 0.3f, "e_bias value");
     require(codec->fingerprint.size() == 71, "fingerprint length");
     require(codec->fingerprint.compare(0, 7, "sha256:") == 0, "fingerprint prefix");
@@ -89,9 +82,9 @@ int main(int argc, char ** argv) {
         }
         gguf_set_val_u32(bad.get(), "kvbits.n_groups", 1);
         gguf_set_val_str(bad.get(), "kvbits.group.0.name", "default");
-        gguf_set_val_u32(bad.get(), "kvbits.group.0.r", 24);
+        gguf_set_val_u32(bad.get(), "kvbits.group.0.r", 32);
         gguf_set_val_u32(bad.get(), "kvbits.group.0.g", 0);
-        gguf_set_val_u32(bad.get(), "kvbits.group.0.b", 24);
+        gguf_set_val_u32(bad.get(), "kvbits.group.0.b", 32);
         gguf_set_val_u32(bad.get(), "kvbits.group.0.n_sources", 1);
         gguf_set_val_u32(bad.get(), "kvbits.group.0.sources", 0);
         require(gguf_write_to_file(bad.get(), argv[2], false), "write malformed fixture");

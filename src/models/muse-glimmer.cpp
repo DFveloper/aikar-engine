@@ -71,7 +71,8 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
     cb(inpL, "embd_norm", -1);
 
     ggml_tensor * inp_pos = build_inp_pos();
-    auto * inp_attn = build_attn_inp_kv_iswa();
+    llm_graph_input_i * inp_attn = cparams.kvbits_codec.empty() ?
+        static_cast<llm_graph_input_i *>(build_attn_inp_kv_iswa()) : build_attn_inp_kv_latent();
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
     const float kq_scale = 1.0f / sqrtf(float(n_embd_head));

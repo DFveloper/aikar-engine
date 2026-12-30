@@ -2218,6 +2218,8 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                    ggml_are_same_shape(op->src[1], op->src[2]) &&
                    ggml_are_same_shape(op->src[1], op);
         case GGML_OP_OPT_STEP_ADAMW:
+            if (ggml_get_op_params_i32(op, 0) != 0) return false;
+            // fall through
         case GGML_OP_OPT_STEP_SGD:
             {
                 for (int i = 0; i < GGML_MAX_SRC && op->src[i]; ++i) {

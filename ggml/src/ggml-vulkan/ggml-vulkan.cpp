@@ -14957,7 +14957,9 @@ static void ggml_vk_opt_step_qlion_qat(ggml_backend_vk_context * ctx, vk_context
     GGML_ASSERT(weight->type == GGML_TYPE_MXFP4 || weight->type == GGML_TYPE_Q4_0);
     GGML_ASSERT((grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0) &&
         momentum->type == GGML_TYPE_Q8_0 && residual->type == GGML_TYPE_Q4_0);
-    GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
+    const int64_t npar = ggml_nelements(params);
+    GGML_ASSERT(params->type == GGML_TYPE_F32 &&
+        (npar == 5 || npar == 8 || npar == 9 || npar == 10 || npar == 10 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad));
     GGML_ASSERT(ggml_is_contiguous(momentum) && ggml_is_contiguous(residual) && ggml_is_contiguous(params));
     vk_pipeline pipeline = ggml_vk_op_get_pipeline(ctx, weight, grad, momentum, dst, GGML_OP_OPT_STEP_QLION_QAT);
@@ -21278,7 +21280,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
         case GGML_OP_DIAG:
             return ggml_vk_is_float_elementwise(op);
         case GGML_OP_OPT_STEP_ADAMW:
-            return op->src[0]->type == GGML_TYPE_F32 &&
+            return ggml_get_op_params_i32(op, 0) == 0 &&
+                   op->src[0]->type == GGML_TYPE_F32 &&
                    op->src[1]->type == GGML_TYPE_F32 &&
                    op->src[2]->type == GGML_TYPE_F32 &&
                    op->src[3]->type == GGML_TYPE_F32 &&
@@ -21290,9 +21293,9 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                    ggml_is_contiguous(op->src[4]) &&
                    ggml_nelements(op->src[4]) == 8;
         case GGML_OP_QLION_QAT_STATS:
-            return ggml_nelements(op) == 9 + ggml_nelements(op->src[0]) / 32 && op->src[0]->type == GGML_TYPE_Q8_0 && ggml_is_contiguous(op->src[0]) &&
+            return ggml_nelements(op) == 10 + ggml_nelements(op->src[0]) / 32 && op->src[0]->type == GGML_TYPE_Q8_0 && ggml_is_contiguous(op->src[0]) &&
                 op->src[1]->type == GGML_TYPE_F32 && ggml_nelements(op->src[1]) == 2 &&
-                op->src[2]->type == GGML_TYPE_F32 && ggml_nelements(op->src[2]) == 8;
+                op->src[2]->type == GGML_TYPE_F32 && (ggml_nelements(op->src[2]) == 8 || ggml_nelements(op->src[2]) == 9);
         case GGML_OP_ACC_QLION_QAT:
             return ggml_get_op_params_i32(op, 1) == 0 && ggml_get_op_params_i32(op, 2) == 0 &&
                    op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32 &&
@@ -21308,7 +21311,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                    ggml_is_contiguous(op->src[2]) &&
                    ggml_is_contiguous(op->src[3]) &&
                    ggml_is_contiguous(op->src[4]) &&
-                   (ggml_nelements(op->src[4]) == 5 || ggml_nelements(op->src[4]) == 9 + ggml_nelements(op->src[0]) / 32);
+                   (ggml_nelements(op->src[4]) == 5 || ggml_nelements(op->src[4]) == 8 || ggml_nelements(op->src[4]) == 9 ||
+                    ggml_nelements(op->src[4]) == 10 || ggml_nelements(op->src[4]) == 10 + ggml_nelements(op->src[0]) / 32);
         case GGML_OP_OPT_STEP_QLION_QAT_ID:
             return (op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_Q4_0) &&
                    op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_F32 &&
@@ -21318,7 +21322,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                    ggml_is_contiguous(op->src[2]) && ggml_is_contiguous(op->src[3]) &&
                    ggml_is_contiguous(op->src[4]) && ggml_is_contiguous(op->src[5]) &&
                    ggml_is_contiguous(op->src[6]) &&
-                   (ggml_nelements(op->src[6]) == 5 || ggml_nelements(op->src[6]) == 9 + ggml_nelements(op->src[0]) / 32);
+                   (ggml_nelements(op->src[6]) == 5 || ggml_nelements(op->src[6]) == 8 || ggml_nelements(op->src[6]) == 9 ||
+                    ggml_nelements(op->src[6]) == 10 || ggml_nelements(op->src[6]) == 10 + ggml_nelements(op->src[0]) / 32);
         case GGML_OP_OPT_STEP_QLION_QAT_ROWS:
             return (op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_Q4_0) &&
                    op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_I32 &&
@@ -21327,7 +21332,8 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                    ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op->src[2]) &&
                    ggml_is_contiguous(op->src[3]) && ggml_is_contiguous(op->src[4]) &&
                    ggml_is_contiguous(op->src[5]) &&
-                   (ggml_nelements(op->src[5]) == 5 || ggml_nelements(op->src[5]) == 9 + ggml_nelements(op->src[0]) / 32);
+                   (ggml_nelements(op->src[5]) == 5 || ggml_nelements(op->src[5]) == 8 || ggml_nelements(op->src[5]) == 9 ||
+                    ggml_nelements(op->src[5]) == 10 || ggml_nelements(op->src[5]) == 10 + ggml_nelements(op->src[0]) / 32);
         case GGML_OP_OPT_STEP_SGD:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32;
         case GGML_OP_ARGSORT:
@@ -22609,7 +22615,7 @@ static void ggml_vk_check_results_0(ggml_backend_vk_context * ctx, ggml_cgraph *
             tensor_clone = ggml_opt_step_adamw(ggml_ctx, src_clone[0], src_clone[1],
             src_clone[2], src_clone[3], src_clone[4]);
         } else if (tensor->op == GGML_OP_QLION_QAT_STATS) {
-            tensor_clone = ggml_qlion_qat_stats(ggml_ctx, src_clone[0], src_clone[1], src_clone[2], ggml_nelements(tensor) == 9);
+            tensor_clone = ggml_qlion_qat_stats(ggml_ctx, src_clone[0], src_clone[1], src_clone[2], ggml_nelements(tensor) == 10);
         } else if (tensor->op == GGML_OP_ACC_QLION_QAT) {
             if (src_clone[4]) {
                 tensor_clone = ggml_acc_qlion_qat_tied(ggml_ctx, src_clone[0], src_clone[1], src_clone[2],

@@ -4,6 +4,8 @@ List of GGML operations and backend support status.
 
 The experimental SM70 NVFP4 `MUL_MAT` and `MUL_MAT_ID` path and its validation status are documented in [CUDA Volta NVFP4](backend/CUDA-VOLTA-NVFP4.md). GPU coverage records must be regenerated on a CUDA device before adding its new cases to `docs/ops/CUDA.csv`.
 
+KVBits CPU/CUDA operations use Q4_0 latent storage. Cache precision, supported model layouts and CUDA exact-attention dispatch are described in [KVBits Q4_0 cache](backend/KVBITS.md).
+
 ## How to add a backend to this table:
 
 1. Run `test-backend-ops support --output csv` with your backend name and redirect output to a csv file in `docs/ops/` (e.g., `docs/ops/CUDA.csv`)

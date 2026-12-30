@@ -173,7 +173,7 @@ llama_kv_cache_latent::llama_kv_cache_latent(
     }
 
     const uint32_t r = codec_->r;
-    const uint32_t row_bytes = codec_->quantization == "q4_0" ? uint32_t(ggml_row_size(GGML_TYPE_Q4_0, r)) : uint32_t((uint64_t(r)/2 + 31) / 32 * 32);
+    const uint32_t row_bytes = uint32_t(ggml_row_size(GGML_TYPE_Q4_0, r));
     const size_t n_tensors = size_t(2)*hparams.n_layer_all + 2*codec_->sources.size() + 8;
     const size_t mem_size = n_tensors*ggml_tensor_overhead() + 32*ggml_tensor_overhead();
     ggml_context_ptr ctx(ggml_init({ mem_size, nullptr, true }));
@@ -939,8 +939,17 @@ bool llama_kv_cache_latent::prepare(batch_plan & plan, memory_state & candidate)
             return a.seq == b.seq && a.ordinal == b.ordinal;
         }), dirty.end());
     };
+    plan.encode_refs.resize(size_t(GGML_KVBITS_ENCODE_FIELDS)*std::max(1u, encoded_blocks*flush_block));
     dedup(plan.dirty_full);
     dedup(plan.dirty_swa);
+    plan.has_coded = false;
+    plan.has_shift = false;
+    for (const auto & seq : candidate.seqs) {
+        plan.has_coded |= !seq.code_blocks.empty();
+        for (const auto & token : seq.tokens) {
+            plan.has_shift |= token.valid && token.pos_enc != token.pos_vis;
+        }
+    }
     return true;
 }
 
@@ -1110,10 +1119,12 @@ void llama_kv_cache_latent::set_input(const batch_plan & plan,
     }
     GGML_ASSERT(int64_t(plan.queries.size()) == queries->ne[0]*queries->ne[1]);
     GGML_ASSERT(int64_t(plan.write_refs.size()) == write_refs->ne[0]*write_refs->ne[1]);
-    GGML_ASSERT(int64_t(plan.encode_refs.size()) == encode_refs->ne[0]*encode_refs->ne[1]);
+    GGML_ASSERT(!encode_refs || int64_t(plan.encode_refs.size()) == encode_refs->ne[0]*encode_refs->ne[1]);
     ggml_backend_tensor_set(queries, plan.queries.data(), 0, plan.queries.size()*sizeof(int32_t));
     ggml_backend_tensor_set(write_refs, plan.write_refs.data(), 0, plan.write_refs.size()*sizeof(int32_t));
-    ggml_backend_tensor_set(encode_refs, plan.encode_refs.data(), 0, plan.encode_refs.size()*sizeof(int32_t));
+    if (encode_refs) {
+        ggml_backend_tensor_set(encode_refs, plan.encode_refs.data(), 0, plan.encode_refs.size()*sizeof(int32_t));
+    }
 }
 
 void llama_kv_cache_latent::release_seq_pages(seq_state & state, std::array<llama_block_manager, 3> & pools) const {

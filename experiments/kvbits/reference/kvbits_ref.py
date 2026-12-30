@@ -15,10 +15,7 @@ from typing import Iterable, Sequence
 import numpy as np
 
 QK8_KV = 64
-ODD_LEVELS = 16
-ODD_MIN = -15
-ODD_MAX = 15
-KVBITS_VERSION = 1
+KVBITS_VERSION = 2
 
 
 def align_up(value: int, alignment: int) -> int:
@@ -97,63 +94,10 @@ def unpack_q8_kv_row(data: bytes, dim: int) -> tuple[np.ndarray, np.ndarray]:
     return scale, qs
 
 
-def quantize_latent_odd(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize to the odd INT4 grid {-15, -13, ..., 15}.
-
-    Returns (z_i8, unsigned_nibble_u8). Quantization uses round-to-nearest-even.
-    """
-    values = np.asarray(values, dtype=np.float64)
-    u = np.clip(round_even((values + 15.0) / 2.0), 0.0, 15.0).astype(np.uint8)
-    z = (u.astype(np.int16) * 2 - 15).astype(np.int8)
-    return z, u
-
-
-def dequantize_latent_odd(z: np.ndarray) -> np.ndarray:
-    z = np.asarray(z, dtype=np.int16)
-    if np.any((z < ODD_MIN) | (z > ODD_MAX)) or np.any((z & 1) == 0):
-        raise ValueError("latent code must be an odd integer in [-15, 15]")
-    return z.astype(np.float64)
-
-
 def latent_row_bytes(r: int) -> int:
-    if r <= 0 or r % 2 != 0:
-        raise ValueError("latent width r must be a positive even integer")
-    return align_up(r // 2, 32)
-
-
-def pack_latent_odd(z: np.ndarray) -> np.ndarray:
-    """Pack odd codes as unsigned nibbles, even index in low nibble."""
-    z = np.asarray(z, dtype=np.int16)
-    if z.shape[-1] % 2 != 0:
-        raise ValueError("latent width must be even")
-    if np.any((z < ODD_MIN) | (z > ODD_MAX)) or np.any((z & 1) == 0):
-        raise ValueError("latent code must be an odd integer in [-15, 15]")
-    u = ((z + 15) // 2).astype(np.uint8)
-    return (u[..., 0::2] | (u[..., 1::2] << 4)).astype(np.uint8)
-
-
-def pack_latent_rows(z: np.ndarray, r: int) -> np.ndarray:
-    packed = pack_latent_odd(z)
-    row_bytes = latent_row_bytes(r)
-    if packed.shape[-1] != r // 2:
-        raise ValueError("latent width mismatch")
-    if row_bytes == r // 2:
-        return packed
-    padding = np.zeros((*packed.shape[:-1], row_bytes - r // 2), dtype=np.uint8)
-    return np.concatenate([packed, padding], axis=-1)
-
-
-def unpack_latent_odd(packed: np.ndarray, r: int) -> np.ndarray:
-    packed = np.asarray(packed, dtype=np.uint8)
-    if packed.shape[-1] < r // 2:
-        raise ValueError("packed latent is too short")
-    packed = packed[..., : r // 2]
-    low = (packed & 0x0F).astype(np.int16)
-    high = ((packed >> 4) & 0x0F).astype(np.int16)
-    u = np.empty((*packed.shape[:-1], r), dtype=np.int16)
-    u[..., 0::2] = low
-    u[..., 1::2] = high
-    return (u * 2 - 15).astype(np.int8)
+    if r <= 0 or r % 32:
+        raise ValueError("Q4_0 latent width must be positive and aligned to 32")
+    return r // 32 * 18
 
 
 def rope_neox(
@@ -348,10 +292,13 @@ class Codec:
     precision_plan: str = "default"
     horizon: int = 0
     groups: list["GroupSpec"] = field(default_factory=list)
+    quantization: str = "q4_0"
 
     def validate(self) -> None:
-        if self.r <= 0 or self.r % 2 != 0:
-            raise ValueError("r must be positive and even")
+        if self.quantization != "q4_0":
+            raise ValueError("KVBits requires Q4_0 quantization")
+        if self.r <= 0 or self.r % 32 != 0:
+            raise ValueError("Q4_0 r must be positive and aligned to 32")
         if self.e_bias.size == 0:
             self.e_bias = np.zeros(self.r, dtype=np.float64)
         if self.e_bias.shape != (self.r,):
@@ -388,7 +335,7 @@ class Codec:
         """Encode all sources in the given fixed order.
 
         Each item is (source, K, V, positions). K is post-RoPE and V is post-norm.
-        Returns h [T, r], z [T, r], packed [T, align_up(r/2, 32)].
+        Returns h [T, r], z [T, r], packed Q4_0 [T, r/32*18].
         """
         self.validate()
         h: np.ndarray | None = None
@@ -402,8 +349,9 @@ class Codec:
         if h is None:
             raise ValueError("no sources supplied")
         h += self.e_bias[None]
-        z, _ = quantize_latent_odd(h)
-        packed = pack_latent_rows(z, self.r)
+        from q4_0 import quantize, dequantize
+        packed = quantize(h)
+        z = dequantize(packed)
         return h, z, packed
 
     def encode_uncentered(self, data: Iterable[tuple[SourceSpec, np.ndarray, np.ndarray, np.ndarray]]) -> np.ndarray:

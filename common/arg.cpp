@@ -1846,16 +1846,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
-        {"--kvbits-type"}, "TYPE", "KVBits latent format: odd_int4 or q4_0 (default: odd_int4)",
-        [](common_params & params, const std::string & value) {
-            if (value != "odd_int4" && value != "q4_0") {
-                throw std::invalid_argument("unsupported KVBits quantization format");
-            }
-            params.kvbits_type = value;
-        }
-    ));
-    add_opt(common_arg(
-        {"--kvbits-codec"}, "PATH", "KVBits codec sidecar path (default: disabled)",
+        {"--kvbits-codec"}, "PATH|auto", "Q4_0 KVBits sidecar, or full-rank Muse Glimmer initialization (default: disabled)",
         [](common_params & params, const std::string & value) {
             if (value.empty()) {
                 throw std::invalid_argument("KVBits codec path must not be empty");
@@ -5669,11 +5660,72 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
-        {"--qat-momentum"}, "q8_0|iq4_nl",
+        {"--qat-adamw-group"}, "8|16|32|64",
+        "grouped second moment for AdamW STE",
+        [](common_params & params, int value) {
+            if (value != 8 && value != 16 && value != 32 && value != 64) {
+                throw std::invalid_argument("--qat-adamw-group must be 8, 16, 32 or 64");
+            }
+            params.qat_adamw_group = value;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-adamw-reconstruct"},
+        "reconstruct per-element AdamW variance from grouped state (group size defaults to 32)",
+        [](common_params & params) { params.qat_adamw_reconstruct = true; }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-adamw-beta1"}, "F", "AdamW STE first moment decay",
+        [](common_params & params, const std::string & value) {
+            const float beta = std::stof(value);
+            if (!(beta >= 0 && beta < 1)) throw std::invalid_argument("AdamW beta1 must be in [0, 1)");
+            params.qat_adamw_beta1 = beta;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-adamw-beta2"}, "F", "AdamW STE second moment decay",
+        [](common_params & params, const std::string & value) {
+            const float beta = std::stof(value);
+            if (!(beta >= 0 && beta < 1)) throw std::invalid_argument("AdamW beta2 must be in [0, 1)");
+            params.qat_adamw_beta2 = beta;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-parabolic"},
+        "use cyclic parabolic line search for QLion2; -lr sets the minimum radius",
+        [](common_params & params) { params.qat_parabolic = true; }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-parabolic-cycles"}, "N",
+        "number of raised-cosine search cycles (default: 5)",
+        [](common_params & params, int value) {
+            if (value <= 0) throw std::invalid_argument("--qat-parabolic-cycles must be positive");
+            params.qat_parabolic_cycles = value;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-parabolic-ratio"}, "F",
+        "ratio of maximum to minimum search radius (default: 100)",
+        [](common_params & params, const std::string & value) {
+            const float ratio = std::stof(value);
+            if (!std::isfinite(ratio) || ratio < 1) throw std::invalid_argument("--qat-parabolic-ratio must be finite and at least one");
+            params.qat_parabolic_ratio = ratio;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-parabolic-budget"}, "N",
+        "search compute budget in forward equivalents (0 = seven per planned update)",
+        [](common_params & params, int value) {
+            if (value != 0 && value < 7) throw std::invalid_argument("--qat-parabolic-budget must be zero or at least seven");
+            params.qat_parabolic_budget = value;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-momentum"}, "q8_0|iq4_nl|bf16|f32",
         "native QAT momentum format (default: q8_0; iq4_nl halves momentum state memory)",
         [](common_params & params, const std::string & value) {
-            if (value != "q8_0" && value != "iq4_nl") {
-                throw std::invalid_argument("--qat-momentum only supports q8_0 or iq4_nl");
+            if (value != "q8_0" && value != "iq4_nl" && value != "bf16" && value != "f32") {
+                throw std::invalid_argument("unsupported --qat-momentum");
             }
             params.qat_momentum = value;
         }
@@ -5686,6 +5738,28 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("--qat-residual only supports q4_0, iq4_nl or q8_0");
             }
             params.qat_residual = value;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-beta1"}, "F",
+        "Lion update interpolation beta1 for the QLion update direction (default: 0.9)",
+        [](common_params & params, const std::string & value) {
+            const float beta = std::stof(value);
+            if (!std::isfinite(beta) || beta < 0 || beta >= 1) {
+                throw std::invalid_argument("--qat-beta1 must be finite and in [0, 1)");
+            }
+            params.qat_beta1 = beta;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    add_opt(common_arg(
+        {"--qat-beta2"}, "F",
+        "Lion momentum EMA beta2 for QLion state tracking (default: 0.99)",
+        [](common_params & params, const std::string & value) {
+            const float beta = std::stof(value);
+            if (!std::isfinite(beta) || beta < 0 || beta >= 1) {
+                throw std::invalid_argument("--qat-beta2 must be finite and in [0, 1)");
+            }
+            params.qat_beta2 = beta;
         }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
@@ -5708,7 +5782,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
     add_opt(common_arg(
         {"--qat-lr-scale"}, "off|layer|256|32|element|element-current",
-        "gradient-adaptive QLion LR scaling unit (default: off; QLion2 defaults to 32; element-current scales by the updated momentum magnitude)",
+        "gradient-adaptive QLion LR scaling unit (default: off; element-current scales by the beta1 interpolation magnitude)",
         [](common_params & params, const std::string & value) {
             if (value != "off" && value != "layer" && value != "256" && value != "32" && value != "element" && value != "element-current") {
                 throw std::invalid_argument("unsupported --qat-lr-scale");

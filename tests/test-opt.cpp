@@ -1410,6 +1410,35 @@ static bool test_scheduler_replacement(const std::vector<ggml_backend_t> & backe
 }
 
 
+static bool test_qlion2_betas(ggml_backend_t backend) {
+    auto * sched = ggml_backend_sched_new(&backend, nullptr, 1, GGML_DEFAULT_GRAPH_SIZE, false, true);
+    auto cd = helper_get_ctx_data(GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT, sched, backend, true, true, 1, 1,
+        GGML_OPT_LOSS_TYPE_MEAN_SQUARED_ERROR);
+    const auto params = ggml_opt_get_default_optimizer_params(nullptr).qlion_qat;
+    const float initial = float(ndata) / 2;
+    const float inputs[] = {1 - initial, -0.25f - (initial - params.alpha)};
+    const float targets[] = {initial - params.alpha, initial};
+    const float label = 0;
+    float momentum[2];
+    bool ok = true;
+    for (int i = 0; i < 2; ++i) {
+        ggml_opt_alloc(cd.opt_ctx, true);
+        ggml_backend_tensor_set(cd.inputs, &inputs[i], 0, sizeof(float));
+        ggml_backend_tensor_set(ggml_opt_labels(cd.opt_ctx), &label, 0, sizeof(float));
+        ggml_opt_eval(cd.opt_ctx, cd.result);
+
+        float weight;
+        ggml_backend_tensor_get(cd.weights, &weight, 0, sizeof(float));
+        ggml_backend_tensor_get(ggml_opt_qat_state_momentum(cd.opt_ctx, 0), &momentum[i], 0, sizeof(float));
+        ok &= almost_equal(weight, targets[i], 1e-6f);
+    }
+    ok &= almost_equal(momentum[0], 0.02f, 1e-6f) && almost_equal(momentum[1], 0.0148f, 1e-6f);
+    helper_free_ctx_data(cd);
+    ggml_backend_sched_free(sched);
+    return ok;
+}
+
+
 int main(void) {
     ggml_log_set(nullptr, nullptr);
     ggml_backend_load_all();
@@ -1439,6 +1468,15 @@ int main(void) {
         ++n_total;
         if (test_retained_dynamic_graph(backends) && test_scheduler_replacement(backends)) {
             ++n_ok;
+        }
+    }
+    for (size_t i = 0; i < dev_count; ++i) {
+        if (ggml_backend_dev_type(devs[i]) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            ++n_total;
+            const bool ok = test_qlion2_betas(backends[i]);
+            printf("  test_qlion2_betas: ");
+            print_ok(ok);
+            n_ok += ok;
         }
     }
     for (enum ggml_opt_optimizer_type optim : { GGML_OPT_OPTIMIZER_TYPE_ADAMW, GGML_OPT_OPTIMIZER_TYPE_SGD }) {

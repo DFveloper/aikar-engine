@@ -1,4 +1,4 @@
-"""Create the tiny v1 sidecar fixture used by the C++ loader test."""
+"""Create the tiny Q4_0 sidecar fixture used by the C++ loader test."""
 
 from pathlib import Path
 import numpy as np
@@ -8,7 +8,7 @@ from sidecar import write_sidecar
 
 
 def main() -> None:
-    r = 24
+    r = 32
     h_kv, d_k, d_v = 2, 4, 4
     r_a = 8
     f_width = h_kv * (d_k + d_v)
@@ -41,11 +41,11 @@ def main() -> None:
         precision_plan="reference-v1",
         horizon=4096,
     )
-    path = Path(__file__).resolve().parent / "fixtures" / "tiny-codec-v1.gguf"
+    path = Path(__file__).resolve().parent / "fixtures" / "tiny-codec-v2.gguf"
     write_sidecar(path, codec, overwrite=True)
     print(path)
 
-    adapter_r = 16
+    adapter_r = 32
     adapter_r_a = 2
     adapter_sources = []
     for index in range(5):
@@ -75,9 +75,9 @@ def main() -> None:
         input_pipeline="f16",
         precision_plan="reference-v1",
         horizon=4096,
-        groups=[GroupSpec(name="full", r=adapter_r, g=2, b=14, sources=[0, 1, 2, 3, 4])],
+        groups=[GroupSpec(name="full", r=adapter_r, g=2, b=30, sources=[0, 1, 2, 3, 4])],
     )
-    adapter_path = Path(__file__).resolve().parent / "fixtures" / "tiny-adapter-v1.gguf"
+    adapter_path = Path(__file__).resolve().parent / "fixtures" / "tiny-adapter-v2.gguf"
     write_sidecar(adapter_path, adapter_codec, overwrite=True)
     print(adapter_path)
 

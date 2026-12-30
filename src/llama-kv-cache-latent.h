@@ -120,6 +120,8 @@ public:
 
     struct batch_plan {
         llama_ubatch ubatch;
+        bool has_coded = true;
+        bool has_shift = true;
         std::vector<pool_op> pool_ops;
         std::vector<page_change> page_changes;
         std::vector<page_copy> page_copies;

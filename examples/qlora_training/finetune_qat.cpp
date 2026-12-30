@@ -6,9 +6,11 @@
 #include "llama-model-saver.h"
 #include "qlion-adapter.h"
 #include "mixed-cache.h"
+#include "qat-parabolic.h"
 
 #include <cerrno>
 #include <cstdlib>
+#include <chrono>
 #include <ctime>
 
 static int64_t train_sample_split_by_conversation(
@@ -187,11 +189,18 @@ static bool qat_inspect_model(const std::string & path, const std::vector<enum g
 struct qat_opt_lr_context {
     qlora_lr_schedule * schedule;
     bool fast_state_scale;
+    float beta1;
+    float beta2;
     int32_t lr_scale_unit;
     float lr_scale_tau;
     int32_t lr_scale_warmup;
     enum ggml_type momentum_type;
     enum ggml_type residual_type;
+    bool external_update;
+    int adamw_group;
+    bool adamw_reconstruct;
+    float adamw_beta1;
+    float adamw_beta2;
 };
 
 static ggml_opt_optimizer_params qat_opt_lr_pars(
@@ -217,8 +226,12 @@ static ggml_opt_optimizer_params qat_opt_lr_pars(
     result.adamw.alpha =
         schedule.current_lr;
 
-    result.adamw.wd =
-        schedule.lr->wd;
+    result.adamw.wd = schedule.lr->wd;
+    result.adamw.beta1 = opt.adamw_beta1;
+    result.adamw.beta2 = opt.adamw_beta2;
+    result.adamw.group_size = opt.adamw_group;
+    result.adamw.reconstruct = opt.adamw_reconstruct;
+    result.adamw.momentum_type = opt.momentum_type;
 
     result.qlion_qat.wd =
         schedule.lr->wd;
@@ -226,11 +239,14 @@ static ggml_opt_optimizer_params qat_opt_lr_pars(
     result.qlion_qat.fast_state_scale =
         opt.fast_state_scale;
 
+    result.qlion_qat.beta = opt.beta1;
+    result.qlion_qat.beta2 = opt.beta2;
     result.qlion_qat.lr_scale_unit = opt.lr_scale_unit;
     result.qlion_qat.lr_scale_tau = opt.lr_scale_tau;
     result.qlion_qat.lr_scale_warmup = opt.lr_scale_warmup;
     result.qlion_qat.momentum_type = opt.momentum_type;
     result.qlion_qat.residual_type = opt.residual_type;
+    result.qlion_qat.external_update = opt.external_update;
     return result;
 }
 
@@ -239,6 +255,8 @@ struct qat_resume_state {
     int64_t window = 0;
     int64_t schedule_step = 0;
     int64_t windows_per_update = 1;
+    int64_t search_used = 0;
+    int64_t search_budget = 0;
 };
 
 static std::string qat_state_path(const std::string & model_path) {
@@ -252,7 +270,9 @@ static bool qat_save_state(
         int64_t window,
         int64_t schedule_step,
         const std::string & quant_type,
-        const common_params & config) {
+        const common_params & config,
+        int64_t search_used = 0,
+        int64_t search_budget = 0) {
     const int64_t count = llama_opt_qat_state_count(lctx);
     struct ggml_init_params meta_params = {
         std::max<int64_t>(1, 3 * count) * ggml_tensor_overhead(), nullptr, true
@@ -268,6 +288,23 @@ static bool qat_save_state(
     gguf_set_val_u32(gctx, "training.qat.parallel", config.n_parallel);
     gguf_set_val_u32(gctx, "training.qat.grad_accum_steps", config.grad_accum_steps);
     gguf_set_val_str(gctx, "training.qat.loss", config.distill_cache.empty() ? "ce" : "top_k_tail_kl");
+    gguf_set_val_f32(gctx, "training.qat.beta1", config.qat_beta1);
+    gguf_set_val_f32(gctx, "training.qat.beta2", config.qat_beta2);
+    if (config.qat_adamw_group) {
+        gguf_set_val_i32(gctx, "training.qat.adamw.group", config.qat_adamw_group);
+        gguf_set_val_bool(gctx, "training.qat.adamw.reconstruct", config.qat_adamw_reconstruct);
+    }
+    if (adamw_qat) {
+        gguf_set_val_f32(gctx, "training.qat.adamw.beta1", config.qat_adamw_beta1);
+        gguf_set_val_f32(gctx, "training.qat.adamw.beta2", config.qat_adamw_beta2);
+    }
+    if (config.qat_parabolic) {
+        gguf_set_val_i64(gctx, "training.qat.parabolic.used", search_used);
+        gguf_set_val_i64(gctx, "training.qat.parabolic.budget", search_budget);
+        gguf_set_val_u32(gctx, "training.qat.parabolic.cycles", config.qat_parabolic_cycles);
+        gguf_set_val_f32(gctx, "training.qat.parabolic.ratio", config.qat_parabolic_ratio);
+        gguf_set_val_f32(gctx, "training.qat.parabolic.minimum", config.lr.lr0);
+    }
     if (!config.distill_cache.empty()) {
         gguf_set_val_str(gctx, "training.qat.distill_cache", std::filesystem::weakly_canonical(config.distill_cache).string().c_str());
         gguf_set_val_u32(gctx, "training.qat.distill_top_k", config.distill_top_k);
@@ -296,7 +333,7 @@ static bool qat_save_state(
         }
     }
     gguf_set_val_u32(gctx, "training.dataset.window_stride", std::max(1, loop_only ? config.n_ctx : config.n_ctx / 2));
-    gguf_set_val_str(gctx, "training.qat.momentum_type", adamw_qat ? "f32" : all_float ? "f32" : all_quantized ? momentum_type_name : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.momentum_type", adamw_qat ? ggml_type_name(llama_opt_qat_state_momentum(lctx, 0)->type) : all_float ? "f32" : all_quantized ? momentum_type_name : "per_tensor");
     gguf_set_val_str(gctx, "training.qat.residual_type", adamw_qat ? "f32" : all_float ? "none" : all_quantized ? residual_type_name : "per_tensor");
     gguf_set_val_i64(gctx, "training.qat.state_count", count);
     gguf_set_val_i64(gctx, "training.optimizer.step", llama_opt_step(lctx));
@@ -395,6 +432,53 @@ static bool qat_load_state(
         LOG_ERR("cannot open %s\n", path.c_str());
         return false;
     }
+    const int group_key = gguf_find_key(gctx, "training.qat.adamw.group");
+    const int rebuild_key = gguf_find_key(gctx, "training.qat.adamw.reconstruct");
+    const int adamw_beta1 = gguf_find_key(gctx, "training.qat.adamw.beta1");
+    const int adamw_beta2 = gguf_find_key(gctx, "training.qat.adamw.beta2");
+    if ((config.qat_adamw_group != 0) != (group_key >= 0) ||
+            (group_key >= 0 && (gguf_get_kv_type(gctx, group_key) != GGUF_TYPE_INT32 ||
+                gguf_get_val_i32(gctx, group_key) != config.qat_adamw_group || rebuild_key < 0 ||
+                gguf_get_kv_type(gctx, rebuild_key) != GGUF_TYPE_BOOL ||
+                gguf_get_val_bool(gctx, rebuild_key) != config.qat_adamw_reconstruct)) ||
+            (adamw_beta1 >= 0 && (gguf_get_kv_type(gctx, adamw_beta1) != GGUF_TYPE_FLOAT32 ||
+                gguf_get_val_f32(gctx, adamw_beta1) != config.qat_adamw_beta1)) ||
+            (adamw_beta2 >= 0 && (gguf_get_kv_type(gctx, adamw_beta2) != GGUF_TYPE_FLOAT32 ||
+                gguf_get_val_f32(gctx, adamw_beta2) != config.qat_adamw_beta2))) {
+        LOG_ERR("checkpoint AdamW moment settings differ from the requested optimizer\n");
+        gguf_free(gctx);
+        ggml_free(data_ctx);
+        return false;
+    }
+    const int used_key = gguf_find_key(gctx, "training.qat.parabolic.used");
+    if (config.qat_parabolic && used_key >= 0) {
+        const int budget_key = gguf_find_key(gctx, "training.qat.parabolic.budget");
+        const int cycles_key = gguf_find_key(gctx, "training.qat.parabolic.cycles");
+        const int ratio_key = gguf_find_key(gctx, "training.qat.parabolic.ratio");
+        const int minimum_key = gguf_find_key(gctx, "training.qat.parabolic.minimum");
+        if (budget_key < 0 || cycles_key < 0 || ratio_key < 0 || minimum_key < 0 ||
+                gguf_get_kv_type(gctx, used_key) != GGUF_TYPE_INT64 ||
+                gguf_get_kv_type(gctx, budget_key) != GGUF_TYPE_INT64 ||
+                gguf_get_kv_type(gctx, cycles_key) != GGUF_TYPE_UINT32 ||
+                gguf_get_kv_type(gctx, ratio_key) != GGUF_TYPE_FLOAT32 ||
+                gguf_get_kv_type(gctx, minimum_key) != GGUF_TYPE_FLOAT32 ||
+                gguf_get_val_u32(gctx, cycles_key) != (uint32_t) config.qat_parabolic_cycles ||
+                gguf_get_val_f32(gctx, ratio_key) != config.qat_parabolic_ratio ||
+                gguf_get_val_f32(gctx, minimum_key) != config.lr.lr0) {
+            LOG_ERR("checkpoint parabolic search settings do not match the requested radius schedule\n");
+            gguf_free(gctx);
+            ggml_free(data_ctx);
+            return false;
+        }
+        resume.search_used = gguf_get_val_i64(gctx, used_key);
+        resume.search_budget = gguf_get_val_i64(gctx, budget_key);
+        if (resume.search_used < 0 || resume.search_used > resume.search_budget || resume.search_budget < 7) {
+            LOG_ERR("checkpoint parabolic search budget is invalid\n");
+            gguf_free(gctx);
+            ggml_free(data_ctx);
+            return false;
+        }
+    }
     const int context_key = gguf_find_key(gctx, "training.qat.context_length");
     const int loss_key = gguf_find_key(gctx, "training.qat.loss");
     const int cache_key = gguf_find_key(gctx, "training.qat.distill_cache");
@@ -431,6 +515,17 @@ static bool qat_load_state(
     if (optimizer_key >= 0 && (gguf_get_kv_type(gctx, optimizer_key) != GGUF_TYPE_STRING ||
         std::strcmp(gguf_get_val_str(gctx, optimizer_key), ggml_opt_optimizer_name(config.optimizer)) != 0)) {
         LOG_ERR("checkpoint optimizer does not match --optimizer\n");
+        gguf_free(gctx);
+        ggml_free(data_ctx);
+        return false;
+    }
+    const int beta1_key = gguf_find_key(gctx, "training.qat.beta1");
+    const int beta2_key = gguf_find_key(gctx, "training.qat.beta2");
+    if ((beta1_key >= 0 && (gguf_get_kv_type(gctx, beta1_key) != GGUF_TYPE_FLOAT32 ||
+            gguf_get_val_f32(gctx, beta1_key) != config.qat_beta1)) ||
+        (beta2_key >= 0 && (gguf_get_kv_type(gctx, beta2_key) != GGUF_TYPE_FLOAT32 ||
+            gguf_get_val_f32(gctx, beta2_key) != config.qat_beta2))) {
+        LOG_ERR("checkpoint QLion beta settings differ from --qat-beta1/--qat-beta2\n");
         gguf_free(gctx);
         ggml_free(data_ctx);
         return false;
@@ -729,12 +824,14 @@ static bool qat_save_checkpoint(
         int64_t window,
         int64_t schedule_step,
         const std::string & quant_type,
-        const common_params & config) {
+        const common_params & config,
+        int64_t search_used = 0,
+        int64_t search_budget = 0) {
     llama_synchronize(lctx);
     if (!qat_save_model(model, source_path, path)) {
         return false;
     }
-    if (!qat_save_state(lctx, path, epoch, window, schedule_step, quant_type, config)) {
+    if (!qat_save_state(lctx, path, epoch, window, schedule_step, quant_type, config, search_used, search_budget)) {
         return false;
     }
     LOG_INF("checkpoint saved to %s and %s\n", path.c_str(), qat_state_path(path).c_str());
@@ -786,11 +883,22 @@ struct qat_callback_context {
     const std::vector<ggml_tensor *> * adapter_tensors;
     double update_loss = 0.0;
     uint64_t stop_at_unix = 0;
+    int64_t stop_at_us = 0;
+    int64_t search_budget = 0;
+    int64_t search_used = 0;
+    int64_t search_window = 0;
+    int64_t last_completed_window = 0;
 };
 
 struct qat_stop_requested {};
 
 static thread_local struct qat_callback_context * g_qat_callback = nullptr;
+
+static void qat_log_training_clock(const char * stage) {
+    const auto unix_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    LOG_INF("training_clock: stage=%s unix_us=%lld\n", stage, (long long) unix_us);
+}
 
 struct qat_eval_flags {
     std::vector<std::pair<ggml_tensor *, int32_t>> saved;
@@ -825,6 +933,189 @@ static void qat_run_periodic_eval(ggml_opt_dataset_t dataset, int64_t step) {
     LOG_INF("validation: step=%ld epoch=%ld loss=%.8f acc=%.4f%%\n",
         (long) step, (long) (callback->epoch + 1), loss, 100.0 * accuracy);
     ggml_opt_result_reset(callback->result_eval);
+}
+
+static std::vector<float> qat_search_decode(const ggml_tensor * tensor, const std::vector<uint8_t> & bytes) {
+    std::vector<float> values(ggml_nelements(tensor));
+    if (tensor->type == GGML_TYPE_F32) {
+        std::memcpy(values.data(), bytes.data(), bytes.size());
+    } else {
+        ggml_get_type_traits(tensor->type)->to_float(bytes.data(), values.data(), values.size());
+    }
+    return values;
+}
+
+static std::vector<float> qat_search_read(const ggml_tensor * tensor) {
+    std::vector<uint8_t> bytes(ggml_nbytes(tensor));
+    ggml_backend_tensor_get(tensor, bytes.data(), 0, bytes.size());
+    return qat_search_decode(tensor, bytes);
+}
+
+static void qat_search_write(ggml_tensor * tensor, const std::vector<float> & values, std::vector<uint8_t> & bytes) {
+    bytes.resize(ggml_nbytes(tensor));
+    if (tensor->type == GGML_TYPE_F32) {
+        ggml_backend_tensor_set(tensor, values.data(), 0, bytes.size());
+    } else {
+        ggml_get_type_traits(tensor->type)->from_float_ref(values.data(), bytes.data(), values.size());
+        ggml_backend_tensor_set(tensor, bytes.data(), 0, bytes.size());
+    }
+}
+
+struct qat_search_tensor {
+    ggml_tensor * weight;
+    ggml_tensor * momentum;
+    ggml_tensor * residual;
+    std::vector<uint8_t> original;
+    std::vector<float> base;
+    std::vector<float> gradient;
+    std::vector<float> direction;
+    std::vector<float> next_momentum;
+};
+
+static void qat_search_apply(std::vector<qat_search_tensor> & tensors, ggml_opt_context_t opt, double alpha, bool commit) {
+    std::vector<uint8_t> encoded;
+    std::vector<float> target;
+    for (auto & t : tensors) {
+        if (alpha == 0.0) {
+            ggml_backend_tensor_set(t.weight, t.original.data(), 0, t.original.size());
+        } else {
+            target.resize(t.base.size());
+            const float limit = t.weight->type == GGML_TYPE_Q4_0 ? 8.0f * 65504.0f :
+                t.weight->type == GGML_TYPE_F16 ? 65504.0f : std::numeric_limits<float>::max();
+            for (size_t j = 0; j < target.size(); ++j) {
+                const double value = t.base[j] + alpha * t.direction[j];
+                target[j] = std::clamp(value, -(double) limit, (double) limit);
+            }
+            qat_search_write(t.weight, target, encoded);
+            if (commit && t.residual) {
+                const auto projected = qat_search_decode(t.weight, encoded);
+                for (size_t j = 0; j < target.size(); ++j) {
+                    target[j] = std::clamp(target[j] - projected[j], -8.0f * 65504.0f, 8.0f * 65504.0f);
+                }
+                qat_search_write(t.residual, target, encoded);
+            }
+        }
+        if (commit) {
+            qat_search_write(t.momentum, t.next_momentum, encoded);
+        }
+    }
+    ggml_opt_qat_sync_aliases(opt);
+}
+
+static void qat_run_parabolic_search(qat_callback_context & cb, ggml_opt_context_t opt,
+        ggml_opt_dataset_t dataset, int64_t step, int64_t end) {
+    if (end <= cb.search_window || end > cb.validation_start) {
+        throw std::runtime_error("parabolic search received an invalid training window");
+    }
+    const auto & p = *cb.params;
+    const auto start_us = ggml_time_us();
+    const double progress = (double) cb.search_used / cb.search_budget;
+    const double h = qat_parabolic_radius(p.lr.lr0, p.qat_parabolic_ratio, p.qat_parabolic_cycles, progress);
+
+    std::vector<qat_search_tensor> tensors;
+    double slope = 0;
+    double norm2 = 0;
+    for (int64_t i = 0; i < ggml_opt_qat_state_count(opt); ++i) {
+        const auto * accumulated = ggml_opt_qat_state_gradient_accumulator(opt, i);
+        if (!accumulated) {
+            continue;
+        }
+        auto * weight = ggml_opt_qat_state_param(opt, i);
+        if (ggml_nelements(accumulated) != ggml_nelements(weight)) {
+            throw std::runtime_error("parabolic search requires a dense gradient accumulator");
+        }
+        auto & t = tensors.emplace_back();
+        t.weight = weight;
+        t.momentum = ggml_opt_qat_state_momentum(opt, i);
+        t.residual = ggml_opt_qat_state_residual(opt, i);
+        t.original.resize(ggml_nbytes(weight));
+        ggml_backend_tensor_get(weight, t.original.data(), 0, t.original.size());
+        t.base = qat_search_decode(weight, t.original);
+        t.gradient = qat_search_read(accumulated);
+        t.next_momentum = qat_search_read(t.momentum);
+        t.direction.resize(t.base.size());
+
+        const auto residual = t.residual ? qat_search_read(t.residual) : std::vector<float>{};
+        for (size_t j = 0; j < t.base.size(); ++j) {
+            if (t.residual) t.base[j] += residual[j];
+            if (!std::isfinite(t.base[j])) {
+                throw std::runtime_error(std::string("parabolic search found a nonfinite weight or residual in ") + weight->name);
+            }
+            const float old = std::isfinite(t.next_momentum[j]) ? t.next_momentum[j] : 0;
+            float & g = t.gradient[j];
+            if (!std::isfinite(g)) g = 0;
+            const float update = p.qat_beta1 * old + (1.0f - p.qat_beta1) * g;
+            t.direction[j] = (update < 0) - (update > 0);
+            slope += (double) g * t.direction[j];
+            norm2 += (double) g * g;
+
+            const float m = p.qat_beta2 * old + (1.0f - p.qat_beta2) * g;
+            t.next_momentum[j] = t.residual ? std::clamp(m, -128.0f * 65504.0f, 128.0f * 65504.0f) : m;
+        }
+    }
+    if (tensors.empty()) {
+        throw std::runtime_error("parabolic search found no accumulated gradients");
+    }
+
+    const bool fallback = slope >= 0.0 && norm2 > 0.0;
+    if (fallback) {
+        const double norm = std::sqrt(norm2);
+        for (auto & t : tensors) {
+            for (size_t j = 0; j < t.direction.size(); ++j) {
+                t.direction[j] = -t.gradient[j] / norm;
+            }
+        }
+    }
+
+    std::unique_ptr<ggml_opt_result, decltype(&ggml_opt_result_free)> probe(ggml_opt_result_init(), ggml_opt_result_free);
+    const auto loss = [&]() {
+        ggml_opt_result_reset(probe.get());
+        qat_eval_flags flags(cb.lctx);
+        llama_opt_eval_range(cb.lctx, dataset, probe.get(), cb.search_window, end, nullptr);
+        double result;
+        ggml_opt_result_loss(probe.get(), &result, nullptr);
+        ++cb.search_used;
+        return result;
+    };
+    cb.search_used += 3;
+    const double loss0 = loss();
+    if (!std::isfinite(loss0)) {
+        throw std::runtime_error("parabolic search baseline loss is nonfinite");
+    }
+    double best_loss = loss0;
+    double best_alpha = 0;
+    double loss1 = loss0;
+    double loss2 = loss0;
+    double vertex = std::numeric_limits<double>::quiet_NaN();
+    double loss_vertex = vertex;
+    try {
+        const auto test = [&](double alpha) {
+            qat_search_apply(tensors, opt, alpha, false);
+            const double value = loss();
+            if (std::isfinite(value) && (value < best_loss || (value == best_loss && alpha < best_alpha))) {
+                best_loss = value;
+                best_alpha = alpha;
+            }
+            return value;
+        };
+        if (norm2 > 0.0) {
+            loss1 = test(h);
+            loss2 = test(2.0 * h);
+            vertex = qat_parabolic_vertex(h, loss0, loss1, loss2);
+            if (std::isfinite(vertex) && vertex != h) {
+                loss_vertex = test(vertex);
+            }
+        }
+        qat_search_apply(tensors, opt, best_alpha, true);
+    } catch (...) {
+        qat_search_apply(tensors, opt, 0, false);
+        throw;
+    }
+    cb.search_window = end;
+    cb.schedule->current_lr = best_alpha;
+    LOG_INF("parabolic: step=%ld windows=%ld units=%ld/%ld h=%.9g L0=%.8g L1=%.8g L2=%.8g vertex=%.9g L_vertex=%.8g alpha=%.9g loss=%.8g fallback=%d duration_us=%ld\n",
+        (long) step, (long) end, (long) cb.search_used, (long) cb.search_budget, h, loss0, loss1, loss2, vertex,
+        loss_vertex, best_alpha, best_loss, fallback, (long) (ggml_time_us() - start_us));
 }
 
 static void qat_epoch_callback(
@@ -862,6 +1153,13 @@ static void qat_epoch_callback(
         return;
     }
     g_qat_callback->last_observed_step = step;
+    if (g_qat_callback->search_budget > 0) {
+        if (ibatch % g_qat_callback->ubatches_per_window != 0) {
+            throw std::runtime_error("parabolic search must finish a complete training window");
+        }
+        qat_run_parabolic_search(*g_qat_callback, opt_ctx, dataset, step,
+            g_qat_callback->window_start + ibatch / g_qat_callback->ubatches_per_window);
+    }
     ++g_qat_callback->schedule->step;
     if (g_qat_callback->params->eval_every > 0 && step % g_qat_callback->params->eval_every == 0) {
         qat_run_periodic_eval(dataset, step);
@@ -876,6 +1174,9 @@ static void qat_epoch_callback(
         g_qat_callback->update_loss = 0.0;
     }
     const bool window_complete = ibatch > 0 && ibatch % g_qat_callback->ubatches_per_window == 0;
+    if (window_complete) {
+        g_qat_callback->last_completed_window = g_qat_callback->window_start + ibatch / g_qat_callback->ubatches_per_window;
+    }
     const bool first_save_due = g_qat_callback->first_save_pending &&
         g_qat_callback->params->save_first_at > 0 &&
         step >= g_qat_callback->params->save_first_at;
@@ -888,7 +1189,8 @@ static void qat_epoch_callback(
             const std::string path = g_qat_callback->params->qat_out + ".step" + std::to_string(step) + ".gguf";
             saved = qat_save_checkpoint(g_qat_callback->lctx, g_qat_callback->model,
                 g_qat_callback->params->model.path, path, g_qat_callback->epoch, window,
-                g_qat_callback->schedule->step, g_qat_callback->params->qat_quant_type, *g_qat_callback->params);
+                g_qat_callback->schedule->step, g_qat_callback->params->qat_quant_type, *g_qat_callback->params,
+                g_qat_callback->search_used, g_qat_callback->search_budget);
             if (saved) qat_prune_checkpoints(g_qat_callback->params->qat_out, path);
         }
         if (g_qat_callback->mtp_lctx) {
@@ -917,7 +1219,8 @@ static void qat_epoch_callback(
                     path, g_qat_callback->params->qat_adapter_units);
                 if (g_qat_callback->params->qat_out.empty()) {
                     saved = qat_save_state(g_qat_callback->lctx, path, g_qat_callback->epoch, window,
-                        g_qat_callback->schedule->step, g_qat_callback->params->qat_quant_type, *g_qat_callback->params);
+                        g_qat_callback->schedule->step, g_qat_callback->params->qat_quant_type, *g_qat_callback->params,
+                        g_qat_callback->search_used, g_qat_callback->search_budget);
                 }
                 if (saved) {
                     LOG_INF("adapter_checkpoint: saved step=%ld path=%s\n", (long) step, path.c_str());
@@ -936,8 +1239,9 @@ static void qat_epoch_callback(
             LOG_ERR("checkpoint set failed at step %ld window %ld\n", (long) step, (long) window);
         }
     }
-    if (g_qat_callback->stop_at_unix > 0 &&
-            (uint64_t) std::time(nullptr) >= g_qat_callback->stop_at_unix) {
+    if ((g_qat_callback->search_budget > 0 && g_qat_callback->search_budget - g_qat_callback->search_used < 7) ||
+            (g_qat_callback->stop_at_us > 0 && ggml_time_us() >= g_qat_callback->stop_at_us) ||
+            (g_qat_callback->stop_at_unix > 0 && (uint64_t) std::time(nullptr) >= g_qat_callback->stop_at_unix)) {
         throw qat_stop_requested{};
     }
 }
@@ -1044,6 +1348,17 @@ int main(int argc, char ** argv) {
         stop_at_unix = (uint64_t) parsed;
         LOG_INF("stop_at_unix: %llu\n", (unsigned long long) stop_at_unix);
     }
+    int64_t train_seconds = 0;
+    if (const char * duration = std::getenv("QAT_TRAIN_SECONDS")) {
+        errno = 0;
+        char * end = nullptr;
+        const long long parsed = std::strtoll(duration, &end, 10);
+        if (errno != 0 || *end != '\0' || parsed <= 0 || parsed > INT32_MAX) {
+            LOG_ERR("QAT_TRAIN_SECONDS must be a positive integer of at most %d\n", INT32_MAX);
+            return 1;
+        }
+        train_seconds = parsed;
+    }
     if ((!params.distill_cache.empty() || params.distill_max_windows) &&
             (params.critical_token_mode != "none" || params.mtp_mode != "off")) {
         LOG_ERR("distillation does not support critical-token weighting or MTP\n");
@@ -1065,18 +1380,43 @@ int main(int argc, char ** argv) {
         LOG_ERR("training only supports --optimizer qlion, qlion2, or adamw_ste_qat\n");
         return 1;
     }
+    if (params.qat_adamw_reconstruct && !params.qat_adamw_group) {
+        params.qat_adamw_group = 32;
+    }
+    const bool adamw_ste = params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
+    if (params.qat_adamw_group && (!adamw_ste || params.qat_momentum == "iq4_nl")) {
+        LOG_ERR("grouped moments require AdamW STE and f32, bf16 or q8_0 momentum\n");
+        return 1;
+    }
+    if (!adamw_ste && params.qat_momentum == "f32") {
+        LOG_ERR("f32 momentum is available for grouped AdamW STE\n");
+        return 1;
+    }
+    if (!adamw_ste && params.qat_momentum == "bf16" &&
+            (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_unit ||
+             params.qat_lr_scale_warmup || params.qat_parabolic)) {
+        LOG_ERR("BF16 Lion momentum requires QLion2 with LR scaling and parabolic search off\n");
+        return 1;
+    }
+    if (params.qat_parabolic && (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT ||
+            params.qat_lr_scale_unit || params.qat_lr_scale_warmup || params.qat_fast_state_scale || params.qat_static_graph ||
+            params.critical_token_mode != "none" || !params.distill_cache.empty() || params.mtp_mode != "off" ||
+            params.lr.wd != 0 || params.lr_scheduler != "constant" || params.warmup_steps ||
+            !std::isfinite(params.lr.lr0) || params.lr.lr0 <= 0)) {
+        LOG_ERR("parabolic search requires QLion2 hard-label training with constant positive LR, zero warmup and weight decay, regular QAT state scales and dynamic graphs\n");
+        return 1;
+    }
     if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) {
         params.qat_lr_scale_unit = 0;
         params.qat_lr_scale_warmup = 0;
-    } else if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT && params.qat_lr_scale_unit != 2 && params.qat_lr_scale_unit != 3) {
-        params.qat_lr_scale_unit = 32;
     }
     if ((params.qat_lr_scale_unit == 2 || params.qat_lr_scale_unit == 3) && (params.optimizer != GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT || params.qat_lr_scale_warmup)) {
         LOG_ERR("element scaling requires QLion2 with fixed tau (no LR warmup estimation)\n");
         return 1;
     }
-    LOG_INF("optimizer=%s lr_scale_unit=%d tau=%.9g lr_scale_warmup=%d\n",
-            ggml_opt_optimizer_name(params.optimizer), params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup);
+    LOG_INF("optimizer=%s beta1=%.9g beta2=%.9g lr_scale_unit=%d tau=%.9g lr_scale_warmup=%d\n",
+            ggml_opt_optimizer_name(params.optimizer), params.qat_beta1, params.qat_beta2,
+            params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup);
     if (params.n_ctx <= 0 || params.n_batch != params.n_ctx || params.n_ubatch <= 0) {
         LOG_ERR("training requires explicit -c N -b N with positive -ub M\n");
         return 1;
@@ -1154,6 +1494,10 @@ int main(int argc, char ** argv) {
     }
     LOG_INF("dataset chat template=%s\n", params.chat_template.empty() ? "model metadata" : "command-line override");
     const llama_vocab * vocab = llama_model_get_vocab(model);
+    if ((params.qat_parabolic || params.qat_adamw_group) && llama_n_batch(lctx) < llama_n_ctx(lctx)) {
+        LOG_ERR("this optimizer mode requires a full context batch after context alignment (-c and -b in multiples of 256)\n");
+        return 1;
+    }
     const int32_t n_ctx = llama_n_ctx(lctx) / params.n_parallel;
     if (params.n_ubatch < n_ctx) {
         char arch[64] = {};
@@ -1315,13 +1659,16 @@ int main(int argc, char ** argv) {
         &params.lr, params.lr_scheduler, params.warmup_steps, params.warmup_init_ratio,
         params.lr_decay_steps, 0, 0
     };
-    const enum ggml_type qat_momentum_type = params.qat_momentum == "iq4_nl" ? GGML_TYPE_IQ4_NL : GGML_TYPE_Q8_0;
+    const enum ggml_type qat_momentum_type = params.qat_momentum == "iq4_nl" ? GGML_TYPE_IQ4_NL :
+        params.qat_momentum == "bf16" ? GGML_TYPE_BF16 : params.qat_momentum == "f32" ? GGML_TYPE_F32 : GGML_TYPE_Q8_0;
     const enum ggml_type qat_residual_type = params.qat_residual == "iq4_nl" ? GGML_TYPE_IQ4_NL :
         params.qat_residual == "q8_0" ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
     qat_opt_lr_context qat_lr_ctx {
         &schedule,
-        params.qat_fast_state_scale, params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup,
-        qat_momentum_type, qat_residual_type
+        params.qat_fast_state_scale, params.qat_beta1, params.qat_beta2,
+        params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup,
+        qat_momentum_type, qat_residual_type, params.qat_parabolic, params.qat_adamw_group,
+        params.qat_adamw_reconstruct, params.qat_adamw_beta1, params.qat_adamw_beta2
     };
     struct llama_opt_params opt_params {
         0, params.mtp_mode == "only" ? lora_param_filter_none : qat_param_filter, &qat_filter, qat_opt_lr_pars, &qat_lr_ctx,
@@ -1355,6 +1702,12 @@ int main(int argc, char ** argv) {
         auto * tensor = llama_opt_qat_state_param(lctx, i);
         adapter_tensors.push_back(tensor);
         selected_bytes += ggml_nbytes(tensor);
+        if (params.qat_parabolic && tensor->type != GGML_TYPE_Q4_0 &&
+                tensor->type != GGML_TYPE_F32 && tensor->type != GGML_TYPE_F16) {
+            LOG_ERR("parabolic search supports Q4_0, F32 and F16 weights, got %s for %s\n",
+                ggml_type_name(tensor->type), tensor->name);
+            return 1;
+        }
         LOG_INF("target: %s type=%s shape=[%lld,%lld,%lld,%lld] bytes=%zu\n", tensor->name,
             ggml_type_name(tensor->type), (long long) tensor->ne[0], (long long) tensor->ne[1],
             (long long) tensor->ne[2], (long long) tensor->ne[3], ggml_nbytes(tensor));
@@ -1444,6 +1797,18 @@ int main(int argc, char ** argv) {
         result_eval, idata_split, ndata,
         params.save_first_at > schedule.step, &adapter_base, &adapter_tensors, 0.0, stop_at_unix
     };
+    if (params.qat_parabolic) {
+        callback_ctx.search_budget = params.qat_parabolic_budget > 0 ? params.qat_parabolic_budget :
+            resume.search_budget > 0 ? resume.search_budget : 7 * std::min<int64_t>(schedule.total_steps, INT64_MAX / 7);
+        callback_ctx.search_used = resume.search_used;
+        callback_ctx.search_window = resume.window;
+        if (callback_ctx.search_budget - callback_ctx.search_used < 7 && resume.epoch < params.lr.epochs) {
+            LOG_ERR("parabolic search needs at least seven remaining compute units\n");
+            return 1;
+        }
+        LOG_INF("parabolic: cycles=%d ratio=%.9g minimum=%.9g budget=%ld\n",
+            params.qat_parabolic_cycles, params.qat_parabolic_ratio, params.lr.lr0, (long) callback_ctx.search_budget);
+    }
     g_qat_callback = &callback_ctx;
     if (params.shuffle_dataset) {
         for (int64_t epoch = 0; epoch < resume.epoch; ++epoch) {
@@ -1454,10 +1819,16 @@ int main(int argc, char ** argv) {
         callback_ctx.epoch = resume.epoch;
         qat_run_periodic_eval(dataset, llama_opt_step(params.mtp_mode == "only" ? mtp.ctx.get() : lctx));
     }
+    if (train_seconds > 0) {
+        qat_log_training_clock("start");
+        callback_ctx.stop_at_us = ggml_time_us() + train_seconds*1000000;
+    }
     for (params.lr.epoch = (int) resume.epoch; params.lr.epoch < params.lr.epochs; ++params.lr.epoch) {
         const int64_t start = params.lr.epoch == resume.epoch ? resume.window : 0;
         callback_ctx.epoch = params.lr.epoch;
         callback_ctx.window_start = start;
+        callback_ctx.search_window = start;
+        callback_ctx.last_completed_window = start;
         bool stopped_early = false;
         try {
             llama_opt_epoch_range(lctx, dataset, result_train, result_eval, start, idata_split,
@@ -1477,7 +1848,12 @@ int main(int argc, char ** argv) {
         LOG_INF("epoch: epoch=%d/%d loss=%.8f uncertainty=%.8f optimizer_step=%ld\n",
             params.lr.epoch + 1, params.lr.epochs, train_loss, train_unc, (long) optimizer_step);
         if (stopped_early) {
-            LOG_INF("stop_at_unix: stopped after completed optimizer step %ld\n", (long) optimizer_step);
+            if (train_seconds > 0) {
+                qat_log_training_clock("stop");
+            }
+            const bool budget_reached = callback_ctx.search_budget > 0 && callback_ctx.search_budget - callback_ctx.search_used < 7;
+            LOG_INF("%s: stopped after completed optimizer step %ld\n",
+                budget_reached ? "parabolic budget" : train_seconds > 0 ? "training stop" : "stop_at_unix", (long) optimizer_step);
             if (idata_split < ndata) {
                 qat_run_periodic_eval(dataset, optimizer_step);
             }
@@ -1495,14 +1871,17 @@ int main(int argc, char ** argv) {
         ggml_opt_result_reset(result_eval);
     }
     llama_synchronize(lctx);
+    const bool save_position = params.qat_parabolic || params.qat_adamw_group;
+    const int64_t final_epoch = save_position && params.lr.epoch < params.lr.epochs ? params.lr.epoch : params.lr.epochs;
+    const int64_t final_window = final_epoch < params.lr.epochs ? callback_ctx.last_completed_window : 0;
     bool final_save_ok = true;
     if (params.mtp_mode != "only" && !params.qat_out.empty()) {
         if (!qat_save_model(model, params.model.path, params.qat_out)) {
             final_save_ok = false;
         } else {
             LOG_INF("model saved to %s\n", params.qat_out.c_str());
-            final_save_ok = qat_save_state(lctx, params.qat_out, params.lr.epochs, 0,
-                    schedule.step, params.qat_quant_type, params) && final_save_ok;
+            final_save_ok = qat_save_state(lctx, params.qat_out, final_epoch, final_window,
+                    schedule.step, params.qat_quant_type, params, callback_ctx.search_used, callback_ctx.search_budget) && final_save_ok;
             if (final_save_ok) qat_prune_checkpoints(params.qat_out, params.qat_out);
         }
     }

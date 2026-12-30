@@ -2346,7 +2346,6 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.kv_paged_block_size = params.kv_paged_block_size;
     cparams.kv_paged_n_blocks = params.kv_paged_n_blocks;
     cparams.kvbits_codec      = params.kvbits_codec.empty() ? nullptr : params.kvbits_codec.c_str();
-    cparams.kvbits_type       = params.kvbits_type.c_str();
     cparams.kv_unified        = params.kv_unified;
     const bool has_hadamard_policy = params.cache_hadamard_k_local || params.cache_hadamard_v_local ||
         params.cache_hadamard_k_global || params.cache_hadamard_v_global;

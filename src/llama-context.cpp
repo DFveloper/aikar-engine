@@ -412,10 +412,6 @@ llama_context::llama_context(
     cparams.kv_paged_block_size = params.kv_paged_block_size;
     cparams.kv_paged_n_blocks = params.kv_paged_n_blocks;
     cparams.kvbits_codec = params.kvbits_codec ? params.kvbits_codec : "";
-    cparams.kvbits_type = params.kvbits_type ? params.kvbits_type : "odd_int4";
-    if (cparams.kvbits_type != "odd_int4" && cparams.kvbits_type != "q4_0") {
-        throw std::runtime_error("unsupported KVBits quantization format");
-    }
     cparams.kv_unified = params.kv_unified || params.kv_paged || !cparams.kvbits_codec.empty();
     if ((params.kv_paged || !cparams.kvbits_codec.empty()) &&
             (!params.kv_paged_block_size || (params.kv_paged_block_size > 32 && params.kv_paged_block_size != 64 && params.kv_paged_block_size != 128))) {
@@ -6104,7 +6100,6 @@ llama_context_params llama_context_default_params() {
         /*.kv_paged_block_size         =*/ 16,
         /*.kv_paged_n_blocks           =*/ 0,
         /*.kvbits_codec                =*/ nullptr,
-        /*.kvbits_type                 =*/ "odd_int4",
         /*.embeddings                  =*/ false,
         /*.offload_kqv                 =*/ true,
         /*.no_perf                     =*/ true,

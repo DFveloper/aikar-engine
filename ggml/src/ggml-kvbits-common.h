@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ggml.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -7,6 +9,16 @@
 #define GGML_KVBITS_ENCODE_FIELDS 6
 #define GGML_KVBITS_FLUSH_BLOCK 16
 #define GGML_KVBITS_ATTN_TILE 32
+#define GGML_KVBITS_ATTN_N_KV 12
+#define GGML_KVBITS_ATTN_UNSHIFTED 14
+#define GGML_KVBITS_ATTN_Q4_OFFSET 13 // first direct Q4_0 coordinate plus one, zero uses the general codec
+
+static inline void ggml_kvbits_attn_set_cache(struct ggml_tensor * tensor, int32_t n_kv, bool unshifted, int32_t q4_offset) {
+    GGML_ASSERT(tensor->op == GGML_OP_KVBITS_ATTN && n_kv > 0);
+    tensor->op_params[GGML_KVBITS_ATTN_N_KV] = n_kv;
+    tensor->op_params[GGML_KVBITS_ATTN_UNSHIFTED] = unshifted;
+    tensor->op_params[GGML_KVBITS_ATTN_Q4_OFFSET] = q4_offset;
+}
 
 enum ggml_kvbits_map_field {
     GGML_KVBITS_MAP_FLAGS     = 0,

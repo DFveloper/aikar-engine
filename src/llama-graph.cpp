@@ -5863,6 +5863,38 @@ llm_graph_input_i * llm_graph_context::build_attn_inp_kv_paged() const {
     return res->add_input(std::move(inp));
 }
 
+static int32_t kvbits_n_kv(const llama_kv_cache_latent_context * mc) {
+    int64_t count = mc->kv->max_tokens();
+    if (!mc->plans.empty() && mc->index < mc->plans.size()) {
+        count = 1;
+        const auto & queries = mc->plans[mc->index].queries;
+        for (size_t i = 2; i < queries.size(); i += 4) {
+            count = std::max(count, int64_t(queries[i]));
+        }
+    }
+    count = (count + 255)/256*256;
+    if (count > INT32_MAX) { throw std::runtime_error("KVBits key count exceeds INT32_MAX"); }
+    return int32_t(count);
+}
+
+static bool kvbits_has_coded(const llama_kv_cache_latent_context * mc) {
+    return mc->plans.empty() || mc->index >= mc->plans.size() || mc->plans[mc->index].has_coded;
+}
+
+static bool kvbits_has_shift(const llama_kv_cache_latent_context * mc) {
+    return mc->plans.empty() || mc->index >= mc->plans.size() || mc->plans[mc->index].has_shift;
+}
+
+static int64_t kvbits_encode_refs(const llama_kv_cache_latent_context * mc) {
+    return mc->plans.empty() || mc->index >= mc->plans.size() ?
+        int64_t(llama_kv_cache_latent::flush_block)*mc->kv->max_encode_blocks() :
+        mc->plans[mc->index].encode_refs.size()/GGML_KVBITS_ENCODE_FIELDS;
+}
+
+static bool kvbits_has_encode(const llama_kv_cache_latent_context * mc) {
+    return mc->plans.empty() || mc->index >= mc->plans.size() || mc->plans[mc->index].encode_refs[0] >= 0;
+}
+
 bool llm_graph_input_attn_kv_latent::can_reuse(const llm_graph_params & params) {
     const auto * next = static_cast<const llama_kv_cache_latent_context *>(params.mctx);
     if (!next || !next->kv || !mctx || next->kv != mctx->kv) {
@@ -5870,7 +5902,10 @@ bool llm_graph_input_attn_kv_latent::can_reuse(const llm_graph_params & params) 
     }
     bool res = queries && queries->ne[0] == 4 && queries->ne[1] == params.ubatch.n_tokens;
     res &= write_refs && write_refs->ne[0] == 3 && write_refs->ne[1] == int64_t(params.ubatch.n_tokens)*n_seq_max;
-    res &= encode_refs && encode_refs->ne[0] == GGML_KVBITS_ENCODE_FIELDS && encode_refs->ne[1] == n_encode_refs;
+    res &= !has_encode || (encode_refs && encode_refs->ne[0] == GGML_KVBITS_ENCODE_FIELDS && encode_refs->ne[1] == n_encode_refs);
+    res &= n_encode_refs == kvbits_encode_refs(next) && has_encode == kvbits_has_encode(next);
+    res &= has_shift == kvbits_has_shift(next);
+    res &= has_coded == kvbits_has_coded(next) && n_kv == kvbits_n_kv(next);
     mctx = next;
     return res;
 }
@@ -5896,17 +5931,23 @@ llm_graph_input_attn_kv_latent * llm_graph_context::build_attn_inp_kv_latent() c
     }
     mc->kv->set_backend(owner);
     const int64_t n_seq_max = cparams.n_seq_max;
-    const int64_t n_encode_refs = int64_t(llama_kv_cache_latent::flush_block)*mc->kv->max_encode_blocks();
+    const int64_t n_encode_refs = kvbits_encode_refs(mc);
     auto inp = std::make_unique<llm_graph_input_attn_kv_latent>(mc, n_tokens, n_seq_max, n_encode_refs);
+    inp->has_coded = kvbits_has_coded(mc);
+    inp->has_shift = kvbits_has_shift(mc);
+    inp->has_encode = kvbits_has_encode(mc);
+    inp->n_kv = kvbits_n_kv(mc);
     inp->queries = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, 4, n_tokens);
     ggml_set_input(inp->queries);
     ggml_set_name(inp->queries, "kvbits_queries");
     inp->write_refs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, 3, n_tokens*n_seq_max);
     ggml_set_input(inp->write_refs);
     ggml_set_name(inp->write_refs, "kvbits_write_refs");
-    inp->encode_refs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n_encode_refs);
-    ggml_set_input(inp->encode_refs);
-    ggml_set_name(inp->encode_refs, "kvbits_encode_refs");
+    if (inp->has_encode) {
+        inp->encode_refs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, GGML_KVBITS_ENCODE_FIELDS, n_encode_refs);
+        ggml_set_input(inp->encode_refs);
+        ggml_set_name(inp->encode_refs, "kvbits_encode_refs");
+    }
     return static_cast<llm_graph_input_attn_kv_latent *>(res->add_input(std::move(inp)));
 }
 
@@ -5935,7 +5976,6 @@ ggml_tensor * llm_graph_context::build_kvbits_encode(llm_graph_input_attn_kv_lat
     h = ggml_add(ctx0, h, kv->e_bias_eff());
     ggml_tensor * fence = ggml_kvbits_pack(ctx0, h, kv->code_pool(), kv->map_full(), inp->encode_refs,
             int32_t(codec.r));
-    ggml_kvbits_set_type(fence, codec.quantization == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_I8);
     ggml_set_name(fence, "kvbits_encode_fence");
     cb(fence, "kvbits_encode", -1);
     return fence;
@@ -5958,7 +5998,7 @@ ggml_tensor * llm_graph_context::build_attn(
     const bool is_swa = hparams.is_swa(il);
 
     if (!inp->encode_built) {
-        inp->encode_fence = build_kvbits_encode(inp);
+        inp->encode_fence = inp->has_encode ? build_kvbits_encode(inp) : nullptr;
         inp->sync_fence = inp->encode_fence;
         inp->encode_built = true;
     }
@@ -5973,33 +6013,37 @@ ggml_tensor * llm_graph_context::build_attn(
                 inp->write_refs, int32_t(inp->write_refs->ne[1]));
         ggml_set_name(write, "kvbits_write_fence");
         cb(write, "kvbits_write", il);
-        inp->sync_fence = inp->sync_fence ? ggml_add(ctx0, inp->sync_fence, write) : write;
+        // Layer inputs already depend on the preceding attention writes.
+        inp->sync_fence = inp->encode_fence && inp->sync_fence == inp->encode_fence ?
+            ggml_add(ctx0, inp->encode_fence, write) : write;
         ggml_set_name(inp->sync_fence, "kvbits_sync_fence");
     }
     ggml_tensor * fence = inp->sync_fence;
 
     ggml_tensor * cur = nullptr;
-    if (is_swa) {
+    int32_t q4_offset = 0;
+    if (is_swa || !inp->has_coded) {
         const bool causal = cparams.causal_attn;
         const bool causal_swa = cparams.causal_attn || hparams.non_causal_type == LLAMA_NON_CAUSAL_TYPE_DENSE_ONLY;
         cur = ggml_kvbits_attn(ctx0, q, nullptr, nullptr,
-                kv->exact_k(il), kv->exact_v(il), kv->map_swa(), inp->queries, fence,
+                kv->exact_k(il), kv->exact_v(il), is_swa ? kv->map_swa() : kv->map_full(), inp->queries, fence,
                 0, 0, 0, int32_t(hparams.n_head_kv(il)), int32_t(hparams.n_embd_head_k(il)),
-                int32_t(hparams.n_embd_head_v(il)), int32_t(hparams.n_rot(il)), int32_t(hparams.n_swa),
+                int32_t(hparams.n_embd_head_v(il)), int32_t(hparams.has_rope(il) ? hparams.n_rot(il) : 0), is_swa ? int32_t(hparams.n_swa) : 0,
                 causal, causal_swa, model.get_rope_freq_base(cparams, il), kq_scale);
     } else {
         const int32_t source_index = kv->adapter().source_for_layer(il);
         GGML_ASSERT(source_index >= 0 && size_t(source_index) < kv->codec().sources.size());
         const auto & source = kv->codec().sources[source_index];
+        q4_offset = source.direct_q4 ? source.indices[0] + 1 : 0;
         const bool causal = cparams.causal_attn;
         const bool causal_swa = cparams.causal_attn || hparams.non_causal_type == LLAMA_NON_CAUSAL_TYPE_DENSE_ONLY;
-        GGML_ASSERT(kq_scale == 1.0f);
+
         cur = ggml_kvbits_attn(ctx0, q, kv->payload(source_index), kv->code_pool(),
                 kv->exact_k(il), kv->exact_v(il), kv->map_full(), inp->queries, fence,
                 1, source.r_a, int32_t(kv->codec().r), source.h_kv, source.d_k, source.d_v,
                 source.n_rot, 0, causal, causal_swa, source.freq_base, kq_scale);
-        ggml_kvbits_set_type(cur, kv->codec().quantization == "q4_0" ? GGML_TYPE_Q4_0 : GGML_TYPE_I8);
     }
+    ggml_kvbits_attn_set_cache(cur, inp->n_kv, !inp->has_shift, q4_offset);
     cb(cur, "kvbits_kqv_out", il);
     cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]);
     if (wo) {

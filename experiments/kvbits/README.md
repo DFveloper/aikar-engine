@@ -1,5 +1,7 @@
 # KVBits 통합 연구 및 인수인계
 
+Current runtime: Q4_0-only version 2 sidecars; see [KVBits Q4_0 cache](../../docs/backend/KVBITS.md). Older design notes below describe the retired version 1 Odd INT4 format.
+
 조사일: 2026-12-28. 엔진 기준: `1e5373946a10dd61327b3b78b6c29c2713d5828d`. 공식 구현 기준: `fc751bd765354a0b58c81af2ec67a7637b8071bd`. 이 디렉터리는 연구와 구현 명세이며 KVBits 엔진 구현은 포함하지 않는다. 실제 구현 담당자는 Lumen이다.
 
 ## 결론

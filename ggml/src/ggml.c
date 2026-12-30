@@ -8,6 +8,7 @@
 #include "ggml-kvbits-common.h"
 #include "ggml-threading.h"
 #include "ggml-cpu.h"
+#include "ggml-opt.h"
 #include "ggml.h"
 
 // FIXME: required here for quantization functions
@@ -7062,6 +7063,33 @@ struct ggml_tensor * ggml_opt_step_adamw(
     return result;
 }
 
+struct ggml_tensor * ggml_opt_step_adamw_grouped(
+        struct ggml_context * ctx, struct ggml_tensor * a, struct ggml_tensor * grad,
+        struct ggml_tensor * m, struct ggml_tensor * v, struct ggml_tensor * params,
+        int32_t group_size, bool reconstruct) {
+    GGML_ASSERT(group_size == 8 || group_size == 16 || group_size == 32 || group_size == 64);
+    GGML_ASSERT(a->type == GGML_TYPE_F32 && (a->flags & GGML_TENSOR_FLAG_PARAM));
+    GGML_ASSERT(ggml_are_same_shape(a, grad) && (grad->type == GGML_TYPE_F32 || grad->type == GGML_TYPE_Q8_0));
+    const int64_t n = ggml_nelements(a);
+    GGML_ASSERT((m->type == GGML_TYPE_Q8_0 && ggml_nelements(m) == ((n + 31) / 32) * 32) ||
+        ((m->type == GGML_TYPE_F32 || m->type == GGML_TYPE_BF16) && ggml_nelements(m) == n));
+    GGML_ASSERT(v->type == GGML_TYPE_F32 && ggml_nelements(v) == (n + group_size - 1) / group_size);
+    GGML_ASSERT(params->type == GGML_TYPE_F32 && ggml_nelements(params) == 8);
+    GGML_ASSERT(ggml_is_contiguous(a) && ggml_is_contiguous(grad) && ggml_is_contiguous(m) &&
+        ggml_is_contiguous(v) && ggml_is_contiguous(params));
+
+    struct ggml_tensor * result = ggml_view_tensor(ctx, a);
+    result->op = GGML_OP_OPT_STEP_ADAMW;
+    result->src[0] = a;
+    result->src[1] = grad;
+    result->src[2] = m;
+    result->src[3] = v;
+    result->src[4] = params;
+    ggml_set_op_params_i32(result, 0, group_size);
+    ggml_set_op_params_i32(result, 1, reconstruct);
+    return result;
+}
+
 // opt_step_sgd
 
 struct ggml_tensor * ggml_opt_step_sgd(
@@ -7085,7 +7113,7 @@ struct ggml_tensor * ggml_opt_step_sgd(
 }
 
 static bool ggml_is_qlion_state_type_momentum(enum ggml_type type) {
-    return type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL;
+    return type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_BF16;
 }
 
 static bool ggml_is_qlion_state_type_residual(enum ggml_type type) {
@@ -7100,8 +7128,8 @@ struct ggml_tensor * ggml_qlion_qat_stats(
         bool compact) {
     GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_contiguous(momentum));
     GGML_ASSERT(state->type == GGML_TYPE_F32 && ggml_nelements(state) == 2 && ggml_is_contiguous(state));
-    GGML_ASSERT(params->type == GGML_TYPE_F32 && ggml_nelements(params) == 8 && ggml_is_contiguous(params));
-    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, compact ? 9 : 9 + ggml_nelements(momentum) / 32);
+    GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 8 || ggml_nelements(params) == 9) && ggml_is_contiguous(params));
+    struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, compact ? 10 : 10 + ggml_nelements(momentum) / 32);
     result->op = GGML_OP_QLION_QAT_STATS;
     result->src[0] = momentum;
     result->src[1] = state;
@@ -7303,7 +7331,8 @@ struct ggml_tensor * ggml_opt_step_qlion_qat(
     GGML_ASSERT(ggml_nelements(momentum) == ggml_nelements(weight));
     GGML_ASSERT(!residual || ggml_nelements(residual) == ggml_nelements(weight));
     GGML_ASSERT(params->type == GGML_TYPE_F32);
-    GGML_ASSERT((ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
+    GGML_ASSERT(ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 ||
+        ggml_nelements(params) == 10 || ggml_nelements(params) == 10 + ggml_nelements(weight) / 32);
 
     struct ggml_tensor * result = ggml_view_tensor(ctx, weight);
     result->op     = GGML_OP_OPT_STEP_QLION_QAT;
@@ -7342,7 +7371,9 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_id(
     GGML_ASSERT(ids->ne[1] == n_tokens);
     GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
-    GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
+    GGML_ASSERT(params->type == GGML_TYPE_F32 &&
+        (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 ||
+         ggml_nelements(params) == 10 || ggml_nelements(params) == 10 + ggml_nelements(weight) / 32));
 
     struct ggml_tensor * result = ggml_view_tensor(ctx, weight);
     result->op = GGML_OP_OPT_STEP_QLION_QAT_ID;
@@ -7372,7 +7403,9 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_rows(
     GGML_ASSERT(weight->ne[2] == 1 && weight->ne[3] == 1);
     GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
-    GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
+    GGML_ASSERT(params->type == GGML_TYPE_F32 &&
+        (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 ||
+         ggml_nelements(params) == 10 || ggml_nelements(params) == 10 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
     GGML_ASSERT(ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
 
@@ -7405,7 +7438,9 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_sparse_rows(
     GGML_ASSERT(weight->ne[2] == 1 && weight->ne[3] == 1);
     GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
-    GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
+    GGML_ASSERT(params->type == GGML_TYPE_F32 &&
+        (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 ||
+         ggml_nelements(params) == 10 || ggml_nelements(params) == 10 + ggml_nelements(weight) / 32));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(grad) && ggml_is_contiguous(ids));
     GGML_ASSERT(ggml_is_contiguous(count) && ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
 
@@ -7440,7 +7475,9 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_experts(
     GGML_ASSERT(ggml_is_qlion_state_type_momentum(momentum->type) && ggml_is_qlion_state_type_residual(residual->type));
     GGML_ASSERT(ggml_are_same_shape(weight, momentum) && ggml_are_same_shape(weight, residual));
     GGML_ASSERT(ggml_is_contiguous(weight) && ggml_is_contiguous(momentum) && ggml_is_contiguous(residual));
-    GGML_ASSERT(params->type == GGML_TYPE_F32 && (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32));
+    GGML_ASSERT(params->type == GGML_TYPE_F32 &&
+        (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 ||
+         ggml_nelements(params) == 10 || ggml_nelements(params) == 10 + ggml_nelements(weight) / 32));
     struct ggml_tensor * step = ggml_view_tensor(ctx, weight);
     step->op = GGML_OP_OPT_STEP_QLION_QAT_SPARSE_ROWS;
     step->src[0] = ggml_reshape_2d(ctx, weight, width, weight->ne[2]);
@@ -7482,7 +7519,8 @@ struct ggml_tensor * ggml_opt_step_qlion_qat_tied(
 
     GGML_ASSERT(
         params->type == GGML_TYPE_F32 &&
-        (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 || ggml_nelements(params) == 9 + ggml_nelements(weight) / 32)
+        (ggml_nelements(params) == 5 || ggml_nelements(params) == 8 || ggml_nelements(params) == 9 ||
+         ggml_nelements(params) == 10 || ggml_nelements(params) == 10 + ggml_nelements(weight) / 32)
     );
 
     GGML_ASSERT(
@@ -10089,7 +10127,7 @@ struct ggml_tensor * ggml_kvbits_attn(
     if (mode == 1) {
         GGML_ASSERT(payload != NULL && payload->type == GGML_TYPE_I8);
         GGML_ASSERT(code != NULL && code->type == GGML_TYPE_I8 && code->ne[1] > 0);
-        GGML_ASSERT(r > 0 && r % 2 == 0 && r_a > 0 && r_a <= r && code->ne[0] >= r / 2);
+        GGML_ASSERT(r > 0 && r % QK4_0 == 0 && r_a > 0 && r_a <= r && (size_t) code->ne[0] >= ggml_row_size(GGML_TYPE_Q4_0, r));
     } else {
         GGML_ASSERT(r_a == 0 && r == 0);
     }
@@ -10166,19 +10204,6 @@ struct ggml_tensor * ggml_kvbits_gather(
     return result;
 }
 
-void ggml_kvbits_set_type(struct ggml_tensor * tensor, enum ggml_type type) {
-    GGML_ASSERT(type == GGML_TYPE_I8 || type == GGML_TYPE_Q4_0);
-    GGML_ASSERT(tensor->op == GGML_OP_KVBITS_PACK || tensor->op == GGML_OP_KVBITS_ATTN);
-    const bool pack = tensor->op == GGML_OP_KVBITS_PACK;
-    const int32_t r = ggml_get_op_params_i32(tensor, pack ? 0 : 4);
-    if (type == GGML_TYPE_Q4_0) {
-        const struct ggml_tensor * code = tensor->src[pack ? 1 : 2];
-        GGML_ASSERT(r > 0 && r % QK4_0 == 0 && code != NULL);
-        GGML_ASSERT(code->ne[0] >= (r / QK4_0) * (int64_t) sizeof(block_q4_0));
-    }
-    ggml_set_op_params_i32(tensor, pack ? 1 : 12, type == GGML_TYPE_Q4_0 ? 1 : 0);
-}
-
 struct ggml_tensor * ggml_kvbits_pack(
         struct ggml_context * ctx,
         struct ggml_tensor * h,
@@ -10188,7 +10213,7 @@ struct ggml_tensor * ggml_kvbits_pack(
         int32_t r) {
     GGML_ASSERT(h->type == GGML_TYPE_F32 && ggml_is_contiguous(h));
     GGML_ASSERT(code->type == GGML_TYPE_I8 && ggml_is_contiguous(code) && code->ne[1] > 0);
-    GGML_ASSERT(r > 0 && r % 2 == 0 && h->ne[0] == r && code->ne[0] >= r / 2);
+    GGML_ASSERT(r > 0 && r % QK4_0 == 0 && h->ne[0] == r && (size_t) code->ne[0] >= ggml_row_size(GGML_TYPE_Q4_0, r));
     GGML_ASSERT(map->type == GGML_TYPE_I32 && map->ne[0] == GGML_KVBITS_MAP_FIELDS && ggml_is_contiguous(map));
     GGML_ASSERT(refs->type == GGML_TYPE_I32 && refs->ne[0] == GGML_KVBITS_ENCODE_FIELDS && refs->ne[1] == h->ne[1] && ggml_is_contiguous(refs));
     struct ggml_tensor * result = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);

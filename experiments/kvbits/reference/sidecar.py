@@ -1,4 +1,4 @@
-"""GGUF sidecar exporter/loader for KVBits codec version 1."""
+"""GGUF sidecar exporter/loader for KVBits codec version 2 (Q4_0)."""
 
 from __future__ import annotations
 
@@ -60,6 +60,10 @@ def write_sidecar(path: str | Path, codec: Codec, overwrite: bool = False) -> No
     path.parent.mkdir(parents=True, exist_ok=True)
     writer = gguf.GGUFWriter(str(path), "kvbits")
     writer.add_uint32("kvbits.version", KVBITS_VERSION)
+    writer.add_string("kvbits.quantization", "q4_0")
+    writer.add_uint32("kvbits.quantization.block_size", 32)
+    writer.add_uint32("kvbits.quantization.block_bytes", 18)
+    writer.add_string("kvbits.quantization.scale_type", "f16")
     writer.add_string("kvbits.model_identity", codec.model_identity)
     writer.add_string("kvbits.input_pipeline", codec.input_pipeline)
     writer.add_string("kvbits.precision_plan", codec.precision_plan)
@@ -136,13 +140,18 @@ def read_sidecar(path: str | Path) -> Codec:
     version = _require_meta(reader, "kvbits.version")
     if version != KVBITS_VERSION:
         raise ValueError(f"unsupported kvbits.version: {version}")
+    if (_require_meta(reader, "kvbits.quantization") != "q4_0"
+            or _require_meta(reader, "kvbits.quantization.block_size") != 32
+            or _require_meta(reader, "kvbits.quantization.block_bytes") != 18
+            or _require_meta(reader, "kvbits.quantization.scale_type") != "f16"):
+        raise ValueError("unsupported Q4_0 format")
     model_identity = _require_meta(reader, "kvbits.model_identity")
     input_pipeline = _require_meta(reader, "kvbits.input_pipeline")
     precision_plan = _require_meta(reader, "kvbits.precision_plan")
     horizon = int(_require_meta(reader, "kvbits.horizon"))
     r = int(_require_meta(reader, "kvbits.r"))
     n_sources = int(_require_meta(reader, "kvbits.n_sources"))
-    if r <= 0 or r % 2 != 0:
+    if r <= 0 or r % 32 != 0:
         raise ValueError("invalid kvbits.r")
     if n_sources <= 0:
         raise ValueError("sidecar must define at least one source")

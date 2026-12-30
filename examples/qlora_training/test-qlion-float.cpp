@@ -26,7 +26,7 @@ static void run(ggml_backend_dev_t device, ggml_type type, int unit, bool benchm
     auto * w = ggml_new_tensor_1d(ctx, type, n);
     auto * g = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
     auto * m = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
-    auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+    auto * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
     ggml_set_param(w);
     auto * step = ggml_opt_step_qlion_qat(ctx, w, g, m, nullptr, p);
     auto * graph = ggml_new_graph(ctx);
@@ -42,7 +42,7 @@ static void run(ggml_backend_dev_t device, ggml_type type, int unit, bool benchm
         half[i] = GGML_FP32_TO_FP16(weights[i]);
     }
     gradients[0] = NAN;
-    const float pars[] = {0.01f, 0.9f, 0.02f, 0.25f, 0, float(unit), 0.001f, 0};
+    const float pars[] = {0.01f, 0.9f, 0.02f, 0.25f, 0, float(unit), 0.001f, 0, 0.99f};
     ggml_backend_tensor_set(w, type == GGML_TYPE_F32 ? (void *) weights.data() : (void *) half.data(), 0, ggml_nbytes(w));
     ggml_backend_tensor_set(m, momentum.data(), 0, ggml_nbytes(m));
     ggml_backend_tensor_set(g, gradients.data(), 0, ggml_nbytes(g));
@@ -62,14 +62,14 @@ static void run(ggml_backend_dev_t device, ggml_type type, int unit, bool benchm
                     for (int64_t j = begin; j < end; ++j) sum += momentum[j] * momentum[j];
                     magnitude = std::sqrt(sum / (end - begin));
                 }
-                const float alpha = pars[0] * (magnitude > 0 ? magnitude / (magnitude + pars[6]) : 0.0f);
+                const float alpha = unit == 0 ? pars[0] : pars[0] * (magnitude > 0 ? magnitude / (magnitude + pars[6]) : 0.0f);
                 const float gradient = std::isfinite(gradients[i]) ? std::max(-pars[3], std::min(pars[3], gradients[i])) : 0;
-                const float next_m = pars[1] * momentum[i] + (1 - pars[1]) * gradient;
-                expected[i] = weights[i] - alpha * ((next_m > 0) - (next_m < 0) + pars[2] * weights[i]);
+                const float update = pars[1] * momentum[i] + (1 - pars[1]) * gradient;
+                expected[i] = weights[i] - alpha * ((update > 0) - (update < 0) + pars[2] * weights[i]);
             }
             for (int64_t i = 0; i < n; ++i) {
                 const float gradient = std::isfinite(gradients[i]) ? std::max(-pars[3], std::min(pars[3], gradients[i])) : 0;
-                momentum[i] = pars[1] * momentum[i] + (1 - pars[1]) * gradient;
+                momentum[i] = pars[8] * momentum[i] + (1 - pars[8]) * gradient;
                 if (type == GGML_TYPE_F16) expected[i] = GGML_FP16_TO_FP32(GGML_FP32_TO_FP16(expected[i]));
             }
         }
@@ -129,7 +129,7 @@ int main(int argc, char ** argv) {
         if (benchmark && ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) continue;
         if (!benchmark) test_small_reduction(device);
         for (auto type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
-            for (int unit : {-32, -1}) run(device, type, unit, benchmark);
+            for (int unit : {0, -32, -1}) run(device, type, unit, benchmark);
         }
     }
     GGML_UNUSED(argv);

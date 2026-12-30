@@ -115,6 +115,9 @@ extern "C" {
             float eps;   // epsilon for numerical stability
             float wd;    // weight decay - 0.0f to disable
             float gclip; // element-wise gradient clipping threshold - 0.0f to disable
+            int32_t group_size; // 0 uses dense velocity
+            bool reconstruct;
+            enum ggml_type momentum_type;
         } adamw;
         struct {
             float alpha; // learning rate
@@ -122,18 +125,25 @@ extern "C" {
         } sgd;
         struct {
             float alpha; // learning rate
-            float beta;  // momentum
+            float beta;  // Lion update interpolation beta1
+            float beta2; // Lion momentum EMA beta2
             float wd;    // weight decay
             float gclip; // element-wise gradient clipping threshold - 0.0f to disable
             bool  fast_state_scale;
             bool  fp32_residual; // dense QLion error feedback; routed updates retain Q4_0
             enum ggml_type momentum_type; // GGML_TYPE_Q8_0 or GGML_TYPE_IQ4_NL
             enum ggml_type residual_type; // GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL or GGML_TYPE_Q8_0 (fp32_residual overrides)
-            int32_t lr_scale_unit; // QLion: 0 disables scaling; 1/32/256 selects the unit. QLion2: 2 selects element scaling, 3 element scaling from the updated momentum, otherwise 32.
+            int32_t lr_scale_unit; // 0 disables scaling. QLion: 1/32/256 selects the unit. QLion2: 2 uses old momentum, 3 uses the update interpolation, otherwise 32 elements.
             float lr_scale_tau;
             int32_t lr_scale_warmup; // collect this many layer RMS samples, then freeze tau
+            bool external_update; // accumulate gradients for a caller-provided QLion2 update
         } qlion_qat;
     };
+
+    GGML_API struct ggml_tensor * ggml_opt_step_adamw_grouped(
+            struct ggml_context * ctx, struct ggml_tensor * a, struct ggml_tensor * grad,
+            struct ggml_tensor * m, struct ggml_tensor * v, struct ggml_tensor * params,
+            int32_t group_size, bool reconstruct);
 
     // callback to calculate optimizer parameters prior to a backward pass
     // userdata can be used to pass arbitrary data
@@ -247,6 +257,7 @@ extern "C" {
     GGML_API struct ggml_tensor * ggml_opt_qat_state_residual(ggml_opt_context_t opt_ctx, int64_t index);
     GGML_API struct ggml_tensor * ggml_opt_qat_state_lr_scale(ggml_opt_context_t opt_ctx, int64_t index);
     GGML_API struct ggml_tensor * ggml_opt_qat_state_gradient_accumulator(ggml_opt_context_t opt_ctx, int64_t index);
+    GGML_API void ggml_opt_qat_sync_aliases(ggml_opt_context_t opt_ctx);
     GGML_API void ggml_opt_set_current_period(ggml_opt_context_t opt_ctx, int32_t period);
     GGML_API int64_t ggml_opt_step(ggml_opt_context_t opt_ctx);
     GGML_API void ggml_opt_set_step(ggml_opt_context_t opt_ctx, int64_t step);

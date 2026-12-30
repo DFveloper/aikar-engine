@@ -9,25 +9,21 @@ import numpy as np
 from kvbits_ref import (
     Codec,
     SourceSpec,
-    dequantize_latent_odd,
     dequantize_q8_kv,
     direct_attention_source,
     latent_row_bytes,
-    pack_latent_rows,
     pack_q8_kv_row,
-    quantize_latent_odd,
     quantize_q8_kv,
     reconstructed_attention_source,
     rope_neox,
     round_away_from_zero,
     round_even,
-    unpack_latent_odd,
     unpack_q8_kv_row,
 )
 from sidecar import read_sidecar, write_sidecar
 
 
-def make_source(rng: np.random.Generator, r: int = 24) -> SourceSpec:
+def make_source(rng: np.random.Generator, r: int = 32) -> SourceSpec:
     h_kv, d_k, d_v = 2, 8, 8
     r_a = 16
     n_rot = 8
@@ -66,25 +62,15 @@ class KVBitsReferenceTest(unittest.TestCase):
         np.testing.assert_array_equal(round_even(values), [-2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 4.0])
         np.testing.assert_array_equal(round_away_from_zero(values), [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0])
 
-    def test_latent_odd_grid_and_pack(self) -> None:
-        h = np.array([[-16.0, -15.0, -14.0, -13.0, -1.0, 0.0, 1.0, 13.0, 14.0, 15.0, 16.0, 4.9, 5.1, 2.5]])
-        z, u = quantize_latent_odd(h)
-        expected = np.array([[-15, -15, -15, -13, -1, 1, 1, 13, 13, 15, 15, 5, 5, 3]], dtype=np.int8)
-        np.testing.assert_array_equal(z, expected)
-        np.testing.assert_array_equal(u, ((expected.astype(np.int16) + 15) // 2).astype(np.uint8))
-        np.testing.assert_array_equal(dequantize_latent_odd(z), expected.astype(np.float64))
-
-        packed = pack_latent_rows(z, 14)
-        self.assertEqual(packed.shape, (1, latent_row_bytes(14)))
-        self.assertTrue(np.all(packed[..., 7:] == 0))
-        np.testing.assert_array_equal(unpack_latent_odd(packed, 14), z)
-        # even index low nibble, odd index high nibble
-        self.assertEqual(int(packed[0, 0] & 0x0F), 0)
-        self.assertEqual(int((packed[0, 0] >> 4) & 0x0F), 0)
-        self.assertEqual(int(packed[0, 1] & 0x0F), 0)
-        self.assertEqual(int((packed[0, 1] >> 4) & 0x0F), 1)
-        self.assertEqual(int(packed[0, 2] & 0x0F), 7)
-        self.assertEqual(int((packed[0, 2] >> 4) & 0x0F), 8)
+    def test_latent_q4_blocks(self) -> None:
+        from q4_0 import quantize, dequantize
+        x = np.arange(-32, 32, dtype=np.float32).reshape(1, 64)
+        packed = quantize(x)
+        self.assertEqual(packed.shape, (1, latent_row_bytes(64)))
+        y = dequantize(packed)
+        self.assertEqual(y.shape, x.shape)
+        self.assertTrue(np.isfinite(y).all())
+        np.testing.assert_array_equal(quantize(y), packed)
 
     def test_q8_kv_blocks(self) -> None:
         rng = np.random.default_rng(7)
@@ -121,7 +107,7 @@ class KVBitsReferenceTest(unittest.TestCase):
     def test_codec_and_direct_attention_equivalence(self) -> None:
         rng = np.random.default_rng(11)
         source = make_source(rng)
-        codec = Codec(r=24, sources=[source], e_bias=rng.normal(0.0, 0.01, 24))
+        codec = Codec(r=32, sources=[source], e_bias=rng.normal(0.0, 0.01, 32))
 
         n_coded = 6
         k = rng.normal(0.0, 1.0, (n_coded, source.h_kv, source.d_k))
@@ -131,9 +117,9 @@ class KVBitsReferenceTest(unittest.TestCase):
         h, z, packed = codec.encode([(source, k, v, positions)])
         h_uncentered = codec.encode_uncentered([(source, k, v, positions)])
         np.testing.assert_allclose(h, h_uncentered, rtol=0.0, atol=1e-12)
-        z2, _ = quantize_latent_odd(h)
-        np.testing.assert_array_equal(z, z2)
-        np.testing.assert_array_equal(unpack_latent_odd(packed, codec.r), z)
+        from q4_0 import quantize, dequantize
+        np.testing.assert_array_equal(packed, quantize(h))
+        np.testing.assert_array_equal(dequantize(packed), z)
 
         # Reconstruct through the explicit D/c path and compare with A_K/A_V folding.
         y_hat = z[:, source.indices] @ source.D + source.c
@@ -191,9 +177,9 @@ class KVBitsReferenceTest(unittest.TestCase):
         rng = np.random.default_rng(19)
         source = make_source(rng)
         codec = Codec(
-            r=24,
+            r=32,
             sources=[source],
-            e_bias=rng.normal(0.0, 0.01, 24),
+            e_bias=rng.normal(0.0, 0.01, 32),
             model_identity="fixture-m2",
             input_pipeline="f16",
             precision_plan="reference-v1",

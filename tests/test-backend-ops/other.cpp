@@ -3646,7 +3646,7 @@ struct test_qlion_qat_stats : public test_case {
         ggml_set_name(m, "momentum");
         ggml_tensor * state = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
         ggml_set_name(state, "warmup");
-        ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
+        ggml_tensor * p = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 9);
         ggml_set_name(p, "params");
         ggml_tensor * result = ggml_qlion_qat_stats(ctx, m, state, p, threshold_only);
         result->op_params[0] = threshold_only;
@@ -3656,7 +3656,7 @@ struct test_qlion_qat_stats : public test_case {
     void initialize_tensors(ggml_context * ctx) override {
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
             if (strcmp(t->name, "params") == 0) {
-                const float p[] = { 1, 0.9f, 0, 0, 0, threshold_only ? -32.0f : 256.0f, 1, 2 };
+                const float p[] = { 1, 0.9f, 0, 0, 0, threshold_only ? -32.0f : 256.0f, 1, 2, 0.99f };
                 ggml_backend_tensor_set(t, p, 0, sizeof(p));
             } else if (threshold_only && strcmp(t->name, "warmup") == 0) {
                 const float frozen[] = { 0.25f, 2 };
