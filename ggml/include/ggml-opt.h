@@ -95,6 +95,8 @@ extern "C" {
         GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT,
         GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT,
 
+        GGML_OPT_OPTIMIZER_TYPE_BADA,
+
         GGML_OPT_OPTIMIZER_TYPE_COUNT
     };
 
@@ -248,6 +250,19 @@ extern "C" {
     GGML_API enum ggml_opt_optimizer_type ggml_opt_context_optimizer_type(ggml_opt_context_t); //TODO consistent naming scheme
 
     GGML_API const char * ggml_opt_optimizer_name(enum ggml_opt_optimizer_type);
+
+    struct ggml_opt_lowbit_memory {
+        uint64_t parameters;
+        uint64_t packed_bytes;
+        uint64_t host_state_bytes;
+        uint64_t device_buffer_bytes;
+        uint64_t metadata_bytes;
+    };
+    GGML_API bool ggml_opt_lowbit_get_memory(ggml_opt_context_t opt_ctx, struct ggml_opt_lowbit_memory * memory);
+
+    // BADA Gen57 optimizer state only; model weights must be saved separately.
+    GGML_API bool ggml_opt_lowbit_save(ggml_opt_context_t opt_ctx, const char * path);
+    GGML_API bool ggml_opt_lowbit_load(ggml_opt_context_t opt_ctx, const char * path);
 
     GGML_API int64_t ggml_opt_qat_state_count(ggml_opt_context_t opt_ctx);
     GGML_API void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor * param);

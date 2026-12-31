@@ -1,0 +1,388 @@
+{
+  "model": "/home/user/gemma4-tiny-Q4_0.gguf",
+  "model_sha256": "4b41dda786e02beef5adbd24cd67372b62bcd3e1a78be257bf672ca0822b6bbf",
+  "dataset": "/mnt/openwebui/AIKAR/From-scratch/data/final_search_tool/train_val.jsonl",
+  "dataset_sha256": "cb887a7ab3820f91eca2d55eb43a1d68efb0e953f0916416cfa4677b2044904c",
+  "model_parameters": 6822950,
+  "tensors": [
+    {
+      "name": "output_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "rope_freqs.weight",
+      "elements": 32,
+      "type": "F32"
+    },
+    {
+      "name": "token_embd.weight",
+      "elements": 2097152,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.0.attn_k_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.0.attn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.0.attn_output.weight",
+      "elements": 65536,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.0.attn_q_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.0.attn_qkv.weight",
+      "elements": 131072,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.0.ffn_down.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.0.ffn_gate.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.0.ffn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.0.ffn_up.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.0.layer_output_scale.weight",
+      "elements": 1,
+      "type": "F32"
+    },
+    {
+      "name": "blk.0.post_attention_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.0.post_ffw_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.attn_k_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.attn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.attn_output.weight",
+      "elements": 65536,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.1.attn_q_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.attn_qkv.weight",
+      "elements": 131072,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.1.ffn_down.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.1.ffn_gate.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.1.ffn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.ffn_up.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.1.layer_output_scale.weight",
+      "elements": 1,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.post_attention_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.1.post_ffw_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.attn_k_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.attn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.attn_output.weight",
+      "elements": 65536,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.2.attn_q_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.attn_qkv.weight",
+      "elements": 131072,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.2.ffn_down.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.2.ffn_gate.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.2.ffn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.ffn_up.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.2.layer_output_scale.weight",
+      "elements": 1,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.post_attention_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.2.post_ffw_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.attn_k_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.attn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.attn_output.weight",
+      "elements": 65536,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.3.attn_q_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.attn_qkv.weight",
+      "elements": 131072,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.3.ffn_down.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.3.ffn_gate.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.3.ffn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.ffn_up.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.3.layer_output_scale.weight",
+      "elements": 1,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.post_attention_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.3.post_ffw_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.attn_k_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.attn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.attn_output.weight",
+      "elements": 65536,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.4.attn_q_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.attn_qkv.weight",
+      "elements": 131072,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.4.ffn_down.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.4.ffn_gate.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.4.ffn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.ffn_up.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.4.layer_output_scale.weight",
+      "elements": 1,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.post_attention_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.4.post_ffw_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.attn_k_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.attn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.attn_output.weight",
+      "elements": 65536,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.5.attn_q_norm.weight",
+      "elements": 64,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.attn_qkv.weight",
+      "elements": 131072,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.5.ffn_down.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.5.ffn_gate.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.5.ffn_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.ffn_up.weight",
+      "elements": 196608,
+      "type": "Q4_0"
+    },
+    {
+      "name": "blk.5.layer_output_scale.weight",
+      "elements": 1,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.post_attention_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    },
+    {
+      "name": "blk.5.post_ffw_norm.weight",
+      "elements": 256,
+      "type": "F32"
+    }
+  ],
+  "checkpoint_estimate_per_run_bytes": 87026920,
+  "planned_output_budget_bytes": 4294967296,
+  "root_disk_free": 5871259648,
+  "benchmark_disk_free": 107027881984
+}

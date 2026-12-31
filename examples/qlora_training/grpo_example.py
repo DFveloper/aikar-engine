@@ -8,7 +8,7 @@ No external dependencies required — only Python stdlib.
 Usage:
     python3 grpo_example.py \
         --model   /path/to/model-q4_k_m.gguf \
-        --lora-out /path/to/output-adapter.gguf \
+        --output /path/to/output-adapter.gguf \
         [--lora    /path/to/resume-adapter.gguf] \
         [--binary  /path/to/llama-finetune-qlora] \
         [--n-steps 200] \
@@ -220,7 +220,7 @@ def run_grpo(args: argparse.Namespace):
     cmd = [
         str(binary),
         "--model",          args.model,
-        "--lora-out",       args.lora_out,
+        "--output",       args.output,
         "--lora-rank",      str(args.rank),
         "--lora-alpha",     str(args.rank // 2),
         "-c",               str(args.ctx_size),
@@ -229,7 +229,7 @@ def run_grpo(args: argparse.Namespace):
         "-ngl",             str(args.ngl),
         "-lr",              str(args.lr),
         "--seed",           str(args.seed),
-        "--grad-checkpoint","48",
+        "--activation-recompute", "on",
         "--shuffle-dataset",
         "--grpo-mode",
         "--n-gen",          str(args.n_gen),
@@ -240,8 +240,8 @@ def run_grpo(args: argparse.Namespace):
 
     if args.lora:
         cmd += ["--lora", args.lora]
-    if args.resume:
-        cmd += ["--resume", args.resume]
+    if args.resume_ckpt:
+        cmd += ["--resume-ckpt", args.resume_ckpt]
 
     if args.save_every > 0:
         cmd += ["--save-every", str(args.save_every)]
@@ -377,10 +377,10 @@ def parse_args() -> argparse.Namespace:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument("--model",       required=True,          help="Base GGUF model path")
-    p.add_argument("--lora-out",    required=True,          help="Output adapter GGUF path")
+    p.add_argument("--output",    required=True,          help="Output adapter GGUF path")
     init = p.add_mutually_exclusive_group()
     init.add_argument("--lora",   default=None, help="Initialize weights from an adapter GGUF")
-    init.add_argument("--resume", default=None, help="Resume from a --save-every checkpoint GGUF")
+    init.add_argument("--resume-ckpt", default=None, help="Resume from a --save-every checkpoint GGUF")
     p.add_argument("--binary",      default=str(default_bin), help="Path to llama-finetune-qlora binary")
     p.add_argument("--rank",        type=int,   default=16,   help="LoRA rank")
     p.add_argument("--n-steps",     type=int,   default=200,  help="Number of GRPO steps")

@@ -1,0 +1,276 @@
+{
+  "step_definition": "one parameter update after five accumulated minibatches at parallel92,context512",
+  "selection": "all shared recorded validation/update counts; latest common step is the long comparison endpoint",
+  "timing_scope": "descriptive only: sustained runs have active SW thermal throttling; do not infer optimizer-caused speedups",
+  "common_steps": [
+    10,
+    20,
+    30,
+    40,
+    50,
+    60,
+    70
+  ],
+  "latest_common_step": 70,
+  "rows": [
+    {
+      "step": 10,
+      "observations": {
+        "adamw": {
+          "nll": 5.30755887,
+          "accuracy_percent": 13.1175,
+          "input_tokens": 2355200,
+          "supervised_tokens": 2354668,
+          "elapsed_s": 69.834137,
+          "training_update_loss": 5.68966568
+        },
+        "bada": {
+          "nll": 5.0490222,
+          "accuracy_percent": 12.3307,
+          "input_tokens": 2355200,
+          "supervised_tokens": 2354668,
+          "elapsed_s": 73.626245,
+          "training_update_loss": 5.41153729
+        },
+        "bada9": {
+          "nll": 5.09991579,
+          "accuracy_percent": 12.3307,
+          "input_tokens": 2355200,
+          "supervised_tokens": 2354668,
+          "elapsed_s": 74.623022,
+          "training_update_loss": 5.46080649
+        },
+        "int8": {
+          "nll": 8.7136738,
+          "accuracy_percent": 1.0147,
+          "input_tokens": 2355200,
+          "supervised_tokens": 2354668,
+          "elapsed_s": 70.205843,
+          "training_update_loss": 8.79160988
+        }
+      }
+    },
+    {
+      "step": 20,
+      "observations": {
+        "adamw": {
+          "nll": 3.27229087,
+          "accuracy_percent": 23.4928,
+          "input_tokens": 4710400,
+          "supervised_tokens": 4709374,
+          "elapsed_s": 137.061756,
+          "training_update_loss": 3.35834455
+        },
+        "bada": {
+          "nll": 3.37036815,
+          "accuracy_percent": 18.278,
+          "input_tokens": 4710400,
+          "supervised_tokens": 4709374,
+          "elapsed_s": 148.175435,
+          "training_update_loss": 3.41531348
+        },
+        "bada9": {
+          "nll": 3.28224259,
+          "accuracy_percent": 21.6514,
+          "input_tokens": 4710400,
+          "supervised_tokens": 4709374,
+          "elapsed_s": 149.97871,
+          "training_update_loss": 3.32350659
+        },
+        "int8": {
+          "nll": 7.02337611,
+          "accuracy_percent": 12.3288,
+          "input_tokens": 4710400,
+          "supervised_tokens": 4709374,
+          "elapsed_s": 137.86206,
+          "training_update_loss": 7.18341696
+        }
+      }
+    },
+    {
+      "step": 30,
+      "observations": {
+        "adamw": {
+          "nll": 2.8938212,
+          "accuracy_percent": 26.045,
+          "input_tokens": 7065600,
+          "supervised_tokens": 7064082,
+          "elapsed_s": 202.936341,
+          "training_update_loss": 2.89168894
+        },
+        "bada": {
+          "nll": 3.09065753,
+          "accuracy_percent": 23.7153,
+          "input_tokens": 7065600,
+          "supervised_tokens": 7064082,
+          "elapsed_s": 225.034056,
+          "training_update_loss": 3.04355055
+        },
+        "bada9": {
+          "nll": 3.01612246,
+          "accuracy_percent": 23.7768,
+          "input_tokens": 7065600,
+          "supervised_tokens": 7064082,
+          "elapsed_s": 225.568414,
+          "training_update_loss": 2.97884917
+        },
+        "int8": {
+          "nll": 5.43811692,
+          "accuracy_percent": 12.3288,
+          "input_tokens": 7065600,
+          "supervised_tokens": 7064082,
+          "elapsed_s": 204.08138,
+          "training_update_loss": 5.59386086
+        }
+      }
+    },
+    {
+      "step": 40,
+      "observations": {
+        "adamw": {
+          "nll": 2.71237495,
+          "accuracy_percent": 28.1577,
+          "input_tokens": 9420800,
+          "supervised_tokens": 9418832,
+          "elapsed_s": 268.844514,
+          "training_update_loss": 2.71996766
+        },
+        "bada": {
+          "nll": 2.90920685,
+          "accuracy_percent": 25.4825,
+          "input_tokens": 9420800,
+          "supervised_tokens": 9418832,
+          "elapsed_s": 306.746586,
+          "training_update_loss": 2.91287369
+        },
+        "bada9": {
+          "nll": 2.79698403,
+          "accuracy_percent": 27.02,
+          "input_tokens": 9420800,
+          "supervised_tokens": 9418832,
+          "elapsed_s": 306.839007,
+          "training_update_loss": 2.82320398
+        },
+        "int8": {
+          "nll": 4.22859785,
+          "accuracy_percent": 12.3288,
+          "input_tokens": 9420800,
+          "supervised_tokens": 9418832,
+          "elapsed_s": 270.473891,
+          "training_update_loss": 4.30947006
+        }
+      }
+    },
+    {
+      "step": 50,
+      "observations": {
+        "adamw": {
+          "nll": 2.55997619,
+          "accuracy_percent": 30.6973,
+          "input_tokens": 11776000,
+          "supervised_tokens": 11773490,
+          "elapsed_s": 334.992156,
+          "training_update_loss": 2.53205529
+        },
+        "bada": {
+          "nll": 2.72178263,
+          "accuracy_percent": 29.1327,
+          "input_tokens": 11776000,
+          "supervised_tokens": 11773490,
+          "elapsed_s": 394.264118,
+          "training_update_loss": 2.69241661
+        },
+        "bada9": {
+          "nll": 2.64118643,
+          "accuracy_percent": 30.0678,
+          "input_tokens": 11776000,
+          "supervised_tokens": 11773490,
+          "elapsed_s": 390.531641,
+          "training_update_loss": 2.62007159
+        },
+        "int8": {
+          "nll": 3.79462252,
+          "accuracy_percent": 11.9671,
+          "input_tokens": 11776000,
+          "supervised_tokens": 11773490,
+          "elapsed_s": 336.785993,
+          "training_update_loss": 3.77453393
+        }
+      }
+    },
+    {
+      "step": 60,
+      "observations": {
+        "adamw": {
+          "nll": 2.41312832,
+          "accuracy_percent": 34.9769,
+          "input_tokens": 14131200,
+          "supervised_tokens": 14128200,
+          "elapsed_s": 401.399993,
+          "training_update_loss": 2.37058124
+        },
+        "bada": {
+          "nll": 2.67767399,
+          "accuracy_percent": 29.5975,
+          "input_tokens": 14131200,
+          "supervised_tokens": 14128200,
+          "elapsed_s": 483.60765,
+          "training_update_loss": 2.66778982
+        },
+        "bada9": {
+          "nll": 2.61647136,
+          "accuracy_percent": 30.1583,
+          "input_tokens": 14131200,
+          "supervised_tokens": 14128200,
+          "elapsed_s": 476.552404,
+          "training_update_loss": 2.61657846
+        },
+        "int8": {
+          "nll": 3.68062666,
+          "accuracy_percent": 12.3126,
+          "input_tokens": 14131200,
+          "supervised_tokens": 14128200,
+          "elapsed_s": 403.3562,
+          "training_update_loss": 3.69400144
+        }
+      }
+    },
+    {
+      "step": 70,
+      "observations": {
+        "adamw": {
+          "nll": 2.30725223,
+          "accuracy_percent": 38.1206,
+          "input_tokens": 16486400,
+          "supervised_tokens": 16482936,
+          "elapsed_s": 468.019387,
+          "training_update_loss": 2.27726999
+        },
+        "bada": {
+          "nll": 2.52728918,
+          "accuracy_percent": 32.6309,
+          "input_tokens": 16486400,
+          "supervised_tokens": 16482936,
+          "elapsed_s": 576.691096,
+          "training_update_loss": 2.51295477
+        },
+        "bada9": {
+          "nll": 2.4363204,
+          "accuracy_percent": 34.6007,
+          "input_tokens": 16486400,
+          "supervised_tokens": 16482936,
+          "elapsed_s": 562.345262,
+          "training_update_loss": 2.42579541
+        },
+        "int8": {
+          "nll": 3.60957502,
+          "accuracy_percent": 12.3307,
+          "input_tokens": 16486400,
+          "supervised_tokens": 16482936,
+          "elapsed_s": 470.145016,
+          "training_update_loss": 3.58846855
+        }
+      }
+    }
+  ]
+}

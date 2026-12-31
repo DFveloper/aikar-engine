@@ -1,0 +1,46 @@
+[
+  {
+    "mode": "adamw",
+    "returncode": 0,
+    "validation_step": 0,
+    "validation_nll": 2.07809282,
+    "validation_accuracy_percent": 43.9125,
+    "max_batch_parallel": 94,
+    "max_batch_final_step": 89,
+    "checkpoint": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/max-batch-time-adamw/equal-time_adamw_p94_a5_lr0.001/final.gguf",
+    "scope": "frozen final checkpoint; epochs0; parallel4; identical108 validation windows"
+  },
+  {
+    "mode": "int8",
+    "returncode": 0,
+    "validation_step": 0,
+    "validation_nll": 3.55919079,
+    "validation_accuracy_percent": 12.1516,
+    "max_batch_parallel": 94,
+    "max_batch_final_step": 80,
+    "checkpoint": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/max-batch-time-int8/equal-time_int8_p94_a5_lr0.001/final.gguf",
+    "scope": "frozen final checkpoint; epochs0; parallel4; identical108 validation windows"
+  },
+  {
+    "mode": "bada9",
+    "returncode": 0,
+    "validation_step": 0,
+    "validation_nll": 2.31518444,
+    "validation_accuracy_percent": 37.0896,
+    "max_batch_parallel": 95,
+    "max_batch_final_step": 84,
+    "checkpoint": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/max-batch-time-bada9/equal-time_bada9_p95_a5_lr0.001/final.gguf",
+    "scope": "frozen final checkpoint; epochs0; parallel4; identical108 validation windows"
+  },
+  {
+    "mode": "bada",
+    "returncode": 0,
+    "validation_step": 0,
+    "validation_nll": 2.25708742,
+    "validation_accuracy_percent": 40.0,
+    "max_batch_parallel": 95,
+    "max_batch_final_step": 85,
+    "checkpoint": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/max-batch-time-bada/equal-time_bada_p95_a5_lr0.001/final.gguf",
+    "scope": "frozen final checkpoint; epochs0; parallel4; identical108 validation windows"
+  }
+]

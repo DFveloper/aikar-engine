@@ -2446,7 +2446,7 @@ static void test_qlion_mixed_gradient_state(enum qat_weight_format format, ggml_
     }
     if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_GPU) {
         check(trace.q8_microgradient_host == grad_cpu,
-            "Q8_0 microgradient placement did not follow --qat-grad-accumulator");
+            "Q8_0 microgradient placement did not follow --grad-accumulator");
     }
     ggml_tensor * momentum = ggml_opt_qat_state_momentum(opt, 0);
     std::vector<uint8_t> row_zero(ggml_row_size(GGML_TYPE_Q8_0, 64));

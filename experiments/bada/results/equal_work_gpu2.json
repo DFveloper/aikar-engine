@@ -1,0 +1,990 @@
+[
+  {
+    "configuration": {
+      "binary": "/mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/llama-finetune-qlion",
+      "output": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2",
+      "comparison": "equal-work",
+      "modes": [
+        "int8",
+        "bada9"
+      ],
+      "profile": false,
+      "profile_events": false,
+      "gpu": 1,
+      "parallel": 92,
+      "accum": 5,
+      "steps": 20,
+      "seconds": 600,
+      "lr": 0.001,
+      "memory_limit_mib": 16000
+    },
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.06189371,
+        "accuracy_percent": 0.0326
+      },
+      {
+        "step": 10,
+        "nll": 5.09991579,
+        "accuracy_percent": 12.3307
+      },
+      {
+        "step": 20,
+        "nll": 3.28224259,
+        "accuracy_percent": 21.6514
+      },
+      {
+        "step": 20,
+        "nll": 3.28224259,
+        "accuracy_percent": 21.6514
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 235520,
+        "supervised_tokens": 235466,
+        "elapsed_s": 8.561986,
+        "input_tokens_s": 27507.637,
+        "supervised_tokens_s": 27501.33,
+        "step_us": 8561986
+      },
+      {
+        "step": 2,
+        "input_tokens": 471040,
+        "supervised_tokens": 470942,
+        "elapsed_s": 16.874735,
+        "input_tokens_s": 27913.92,
+        "supervised_tokens_s": 27908.112,
+        "step_us": 8312749
+      },
+      {
+        "step": 3,
+        "input_tokens": 706560,
+        "supervised_tokens": 706400,
+        "elapsed_s": 23.59217,
+        "input_tokens_s": 29948.919,
+        "supervised_tokens_s": 29942.138,
+        "step_us": 6717435
+      },
+      {
+        "step": 4,
+        "input_tokens": 942080,
+        "supervised_tokens": 941878,
+        "elapsed_s": 30.365495,
+        "input_tokens_s": 31024.688,
+        "supervised_tokens_s": 31018.035,
+        "step_us": 6773325
+      },
+      {
+        "step": 5,
+        "input_tokens": 1177600,
+        "supervised_tokens": 1177342,
+        "elapsed_s": 37.15599,
+        "input_tokens_s": 31693.409,
+        "supervised_tokens_s": 31686.466,
+        "step_us": 6790495
+      },
+      {
+        "step": 6,
+        "input_tokens": 1413120,
+        "supervised_tokens": 1412810,
+        "elapsed_s": 43.871937,
+        "input_tokens_s": 32210.112,
+        "supervised_tokens_s": 32203.046,
+        "step_us": 6715947
+      },
+      {
+        "step": 7,
+        "input_tokens": 1648640,
+        "supervised_tokens": 1648282,
+        "elapsed_s": 50.70693,
+        "input_tokens_s": 32513.11,
+        "supervised_tokens_s": 32506.05,
+        "step_us": 6834993
+      },
+      {
+        "step": 8,
+        "input_tokens": 1884160,
+        "supervised_tokens": 1883754,
+        "elapsed_s": 57.478293,
+        "input_tokens_s": 32780.375,
+        "supervised_tokens_s": 32773.311,
+        "step_us": 6771363
+      },
+      {
+        "step": 9,
+        "input_tokens": 2119680,
+        "supervised_tokens": 2119216,
+        "elapsed_s": 64.32183,
+        "input_tokens_s": 32954.286,
+        "supervised_tokens_s": 32947.073,
+        "step_us": 6843537
+      },
+      {
+        "step": 10,
+        "input_tokens": 2355200,
+        "supervised_tokens": 2354668,
+        "elapsed_s": 71.979727,
+        "input_tokens_s": 32720.324,
+        "supervised_tokens_s": 32712.933,
+        "step_us": 7657897
+      },
+      {
+        "step": 11,
+        "input_tokens": 2590720,
+        "supervised_tokens": 2590144,
+        "elapsed_s": 78.792664,
+        "input_tokens_s": 32880.218,
+        "supervised_tokens_s": 32872.908,
+        "step_us": 6812937
+      },
+      {
+        "step": 12,
+        "input_tokens": 2826240,
+        "supervised_tokens": 2825616,
+        "elapsed_s": 85.57168,
+        "input_tokens_s": 33027.749,
+        "supervised_tokens_s": 33020.457,
+        "step_us": 6779016
+      },
+      {
+        "step": 13,
+        "input_tokens": 3061760,
+        "supervised_tokens": 3061086,
+        "elapsed_s": 92.345306,
+        "input_tokens_s": 33155.556,
+        "supervised_tokens_s": 33148.258,
+        "step_us": 6773626
+      },
+      {
+        "step": 14,
+        "input_tokens": 3297280,
+        "supervised_tokens": 3296562,
+        "elapsed_s": 100.917272,
+        "input_tokens_s": 32673.099,
+        "supervised_tokens_s": 32665.984,
+        "step_us": 8571966
+      },
+      {
+        "step": 15,
+        "input_tokens": 3532800,
+        "supervised_tokens": 3532034,
+        "elapsed_s": 107.658051,
+        "input_tokens_s": 32815.01,
+        "supervised_tokens_s": 32807.895,
+        "step_us": 6740779
+      },
+      {
+        "step": 16,
+        "input_tokens": 3768320,
+        "supervised_tokens": 3767498,
+        "elapsed_s": 114.405276,
+        "input_tokens_s": 32938.341,
+        "supervised_tokens_s": 32931.156,
+        "step_us": 6747225
+      },
+      {
+        "step": 17,
+        "input_tokens": 4003840,
+        "supervised_tokens": 4002971,
+        "elapsed_s": 121.183674,
+        "input_tokens_s": 33039.434,
+        "supervised_tokens_s": 33032.263,
+        "step_us": 6778398
+      },
+      {
+        "step": 18,
+        "input_tokens": 4239360,
+        "supervised_tokens": 4238440,
+        "elapsed_s": 128.007835,
+        "input_tokens_s": 33117.973,
+        "supervised_tokens_s": 33110.786,
+        "step_us": 6824161
+      },
+      {
+        "step": 19,
+        "input_tokens": 4474880,
+        "supervised_tokens": 4473908,
+        "elapsed_s": 134.731316,
+        "input_tokens_s": 33213.362,
+        "supervised_tokens_s": 33206.148,
+        "step_us": 6723481
+      },
+      {
+        "step": 20,
+        "input_tokens": 4710400,
+        "supervised_tokens": 4709374,
+        "elapsed_s": 142.168359,
+        "input_tokens_s": 33132.548,
+        "supervised_tokens_s": 33125.331,
+        "step_us": 7437043
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.07.991.514 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672",
+      "2.32.415.865 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672"
+    ],
+    "mode": "bada9",
+    "comparison": "equal-work",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15474,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 154.14173394298996,
+    "memory_lines": [
+      "0.07.991.519 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=289406976 compute_workspace=2124399616 persistent_qat=38830216 device_used=2213675008",
+      "2.32.415.871 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=7249368 sparse_gradient_q8_0=0 nonquantized_model=128 context=289406976 compute_workspace=15946211328 persistent_qat=46079584 device_used=16224747520"
+    ],
+    "final_lines": [
+      "2.17.472.258 I loss: epoch=0 window=8280 step=18 loss=3.49365705 acc=18.215211% lr=0.00100000005 objective=update",
+      "2.17.472.265 I throughput: step=18 input_tokens=4239360 supervised_tokens=4238440 elapsed_s=128.007835 input_tok_s=33117.973 supervised_tok_s=33110.786 step_us=6824161",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258e] data=0008372/0009200 loss=3.44069481 acc=17.478449% t=00:02:09 ETA=00:00:12 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258e] data=0008464/0009200 loss=3.40122670 acc=19.428402% t=00:02:10 ETA=00:00:11 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258d] data=0008556/0009200 loss=3.33680958 acc=18.147456% t=00:02:11 ETA=00:00:09 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258c] data=0008648/0009200 loss=3.35920870 acc=18.515608% t=00:02:13 ETA=00:00:08 ",
+      "2.22.917.522 I epoch 0 lr=0.001",
+      "step: step=19 supervised_tokens=235468 duration_us=6610150",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258c] data=0008740/0009200 loss=3.33171517 acc=18.718678% t=00:02:14 ETA=00:00:07 ",
+      "2.24.195.739 I loss: epoch=0 window=8740 step=19 loss=3.37393099 acc=18.718678% lr=0.00100000005 objective=update",
+      "2.24.195.747 I throughput: step=19 input_tokens=4474880 supervised_tokens=4473908 elapsed_s=134.731316 input_tok_s=33213.362 supervised_tok_s=33206.148 step_us=6723481",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258b] data=0008832/0009200 loss=3.26731533 acc=20.597104% t=00:02:16 ETA=00:00:05 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258a] data=0008924/0009200 loss=3.40592384 acc=20.942331% t=00:02:17 ETA=00:00:04 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258a] data=0009016/0009200 loss=3.29814970 acc=20.716531% t=00:02:18 ETA=00:00:02 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0009108/0009200 loss=3.34105700 acc=20.958974% t=00:02:19 ETA=00:00:01 ",
+      "2.29.634.750 I epoch 0 lr=0.001",
+      "step: step=20 supervised_tokens=235466 duration_us=6600431",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0009200/0009200 loss=3.30508709 acc=21.511381% t=00:02:21 ETA=00:00:00 ",
+      "2.31.632.776 I validation: step=20 epoch=1 loss=3.28224259 acc=21.6514%",
+      "2.31.632.786 I loss: epoch=0 window=9200 step=20 loss=3.32350659 acc=21.511381% lr=0.00100000005 objective=update",
+      "2.31.632.789 I throughput: step=20 input_tokens=4710400 supervised_tokens=4709374 elapsed_s=142.168359 input_tok_s=33132.548 supervised_tok_s=33125.331 step_us=7437043",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258a ] data=0000092/0000108 loss=3.26895922 acc=21.840960% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000108/0000108 loss=3.35862160 acc=20.561661% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "2.32.414.080 I epoch: epoch=1/1 loss=5.60268992 uncertainty=0.18456961 optimizer_step=20",
+      "2.32.415.865 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672",
+      "2.32.415.871 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=7249368 sparse_gradient_q8_0=0 nonquantized_model=128 context=289406976 compute_workspace=15946211328 persistent_qat=46079584 device_used=16224747520",
+      "2.33.215.481 I validation: step=20 epoch=1 loss=3.28224259 acc=21.6514%",
+      "2.33.236.401 I preserved source metadata (37 keys)",
+      "2.33.236.486 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2/equal-work_bada9_p92_a5_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 235466,
+        "duration_us": 8453005
+      },
+      {
+        "step": 2,
+        "supervised_tokens": 235476,
+        "duration_us": 8206709
+      },
+      {
+        "step": 3,
+        "supervised_tokens": 235458,
+        "duration_us": 6616453
+      },
+      {
+        "step": 4,
+        "supervised_tokens": 235478,
+        "duration_us": 6672953
+      },
+      {
+        "step": 5,
+        "supervised_tokens": 235464,
+        "duration_us": 6663173
+      },
+      {
+        "step": 6,
+        "supervised_tokens": 235468,
+        "duration_us": 6604615
+      },
+      {
+        "step": 7,
+        "supervised_tokens": 235472,
+        "duration_us": 6707299
+      },
+      {
+        "step": 8,
+        "supervised_tokens": 235472,
+        "duration_us": 6666225
+      },
+      {
+        "step": 9,
+        "supervised_tokens": 235462,
+        "duration_us": 6718152
+      },
+      {
+        "step": 10,
+        "supervised_tokens": 235452,
+        "duration_us": 6714966
+      },
+      {
+        "step": 11,
+        "supervised_tokens": 235476,
+        "duration_us": 6685949
+      },
+      {
+        "step": 12,
+        "supervised_tokens": 235472,
+        "duration_us": 6652656
+      },
+      {
+        "step": 13,
+        "supervised_tokens": 235470,
+        "duration_us": 6669552
+      },
+      {
+        "step": 14,
+        "supervised_tokens": 235476,
+        "duration_us": 7285424
+      },
+      {
+        "step": 15,
+        "supervised_tokens": 235472,
+        "duration_us": 6635662
+      },
+      {
+        "step": 16,
+        "supervised_tokens": 235464,
+        "duration_us": 6633562
+      },
+      {
+        "step": 17,
+        "supervised_tokens": 235473,
+        "duration_us": 6675402
+      },
+      {
+        "step": 18,
+        "supervised_tokens": 235469,
+        "duration_us": 6718772
+      },
+      {
+        "step": 19,
+        "supervised_tokens": 235468,
+        "duration_us": 6610150
+      },
+      {
+        "step": 20,
+        "supervised_tokens": 235466,
+        "duration_us": 6600431
+      }
+    ],
+    "step_latency_median_us": 6671252.5,
+    "step_latency_p95_us": 8453005,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 7675992,
+      "actual_bpw": 9.00024535,
+      "state_and_master_buffer_bytes": 34969664,
+      "device_state_and_master_buffer_bytes": 0,
+      "alignment_bytes": 2000,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2/equal-work_bada9_p92_a5_lr0.001",
+    "actual_training_seconds": 142.168359,
+    "total_input_tokens": 4710400,
+    "total_supervised_tokens": 4709374,
+    "completed_within_600s": {
+      "step": 20,
+      "input_tokens": 4710400,
+      "supervised_tokens": 4709374,
+      "elapsed_s": 142.168359,
+      "input_tokens_s": 33132.548,
+      "supervised_tokens_s": 33125.331,
+      "step_us": 7437043
+    },
+    "training_loss": [
+      {
+        "step": 1,
+        "loss": 9.05930221
+      },
+      {
+        "step": 2,
+        "loss": 8.96709645
+      },
+      {
+        "step": 3,
+        "loss": 8.15099287
+      },
+      {
+        "step": 4,
+        "loss": 7.56604183
+      },
+      {
+        "step": 5,
+        "loss": 7.14139664
+      },
+      {
+        "step": 6,
+        "loss": 6.86508965
+      },
+      {
+        "step": 7,
+        "loss": 6.56408095
+      },
+      {
+        "step": 8,
+        "loss": 6.21712959
+      },
+      {
+        "step": 9,
+        "loss": 5.85822737
+      },
+      {
+        "step": 10,
+        "loss": 5.46080649
+      },
+      {
+        "step": 11,
+        "loss": 5.11824834
+      },
+      {
+        "step": 12,
+        "loss": 4.800744
+      },
+      {
+        "step": 13,
+        "loss": 4.43995893
+      },
+      {
+        "step": 14,
+        "loss": 4.24457753
+      },
+      {
+        "step": 15,
+        "loss": 3.95816857
+      },
+      {
+        "step": 16,
+        "loss": 3.79462254
+      },
+      {
+        "step": 17,
+        "loss": 3.6562202
+      },
+      {
+        "step": 18,
+        "loss": 3.49365705
+      },
+      {
+        "step": 19,
+        "loss": 3.37393099
+      },
+      {
+        "step": 20,
+        "loss": 3.32350659
+      }
+    ],
+    "training_loss_all_finite": true,
+    "final_validation": {
+      "step": 20,
+      "nll": 3.28224259,
+      "accuracy_percent": 21.6514
+    },
+    "initial_validation": {
+      "step": 0,
+      "nll": 9.06189371,
+      "accuracy_percent": 0.0326
+    },
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "configuration": {
+      "binary": "/mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/llama-finetune-qlion",
+      "output": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2",
+      "comparison": "equal-work",
+      "modes": [
+        "int8",
+        "bada9"
+      ],
+      "profile": false,
+      "profile_events": false,
+      "gpu": 1,
+      "parallel": 92,
+      "accum": 5,
+      "steps": 20,
+      "seconds": 600,
+      "lr": 0.001,
+      "memory_limit_mib": 16000
+    },
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.06189371,
+        "accuracy_percent": 0.0326
+      },
+      {
+        "step": 10,
+        "nll": 8.7136738,
+        "accuracy_percent": 1.0147
+      },
+      {
+        "step": 20,
+        "nll": 7.02337611,
+        "accuracy_percent": 12.3288
+      },
+      {
+        "step": 20,
+        "nll": 7.02337611,
+        "accuracy_percent": 12.3288
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 235520,
+        "supervised_tokens": 235466,
+        "elapsed_s": 8.143306,
+        "input_tokens_s": 28921.915,
+        "supervised_tokens_s": 28915.283,
+        "step_us": 8143306
+      },
+      {
+        "step": 2,
+        "input_tokens": 471040,
+        "supervised_tokens": 470942,
+        "elapsed_s": 16.150359,
+        "input_tokens_s": 29165.915,
+        "supervised_tokens_s": 29159.847,
+        "step_us": 8007053
+      },
+      {
+        "step": 3,
+        "input_tokens": 706560,
+        "supervised_tokens": 706400,
+        "elapsed_s": 22.636007,
+        "input_tokens_s": 31213.986,
+        "supervised_tokens_s": 31206.917,
+        "step_us": 6485648
+      },
+      {
+        "step": 4,
+        "input_tokens": 942080,
+        "supervised_tokens": 941878,
+        "elapsed_s": 29.139705,
+        "input_tokens_s": 32329.771,
+        "supervised_tokens_s": 32322.839,
+        "step_us": 6503698
+      },
+      {
+        "step": 5,
+        "input_tokens": 1177600,
+        "supervised_tokens": 1177342,
+        "elapsed_s": 36.310834,
+        "input_tokens_s": 32431.092,
+        "supervised_tokens_s": 32423.987,
+        "step_us": 7171129
+      },
+      {
+        "step": 6,
+        "input_tokens": 1413120,
+        "supervised_tokens": 1412810,
+        "elapsed_s": 42.731459,
+        "input_tokens_s": 33069.781,
+        "supervised_tokens_s": 33062.527,
+        "step_us": 6420625
+      },
+      {
+        "step": 7,
+        "input_tokens": 1648640,
+        "supervised_tokens": 1648282,
+        "elapsed_s": 49.274752,
+        "input_tokens_s": 33458.109,
+        "supervised_tokens_s": 33450.843,
+        "step_us": 6543293
+      },
+      {
+        "step": 8,
+        "input_tokens": 1884160,
+        "supervised_tokens": 1883754,
+        "elapsed_s": 55.754391,
+        "input_tokens_s": 33793.93,
+        "supervised_tokens_s": 33786.648,
+        "step_us": 6479639
+      },
+      {
+        "step": 9,
+        "input_tokens": 2119680,
+        "supervised_tokens": 2119216,
+        "elapsed_s": 62.311796,
+        "input_tokens_s": 34017.315,
+        "supervised_tokens_s": 34009.869,
+        "step_us": 6557405
+      },
+      {
+        "step": 10,
+        "input_tokens": 2355200,
+        "supervised_tokens": 2354668,
+        "elapsed_s": 69.588747,
+        "input_tokens_s": 33844.552,
+        "supervised_tokens_s": 33836.908,
+        "step_us": 7276951
+      },
+      {
+        "step": 11,
+        "input_tokens": 2590720,
+        "supervised_tokens": 2590144,
+        "elapsed_s": 76.087661,
+        "input_tokens_s": 34049.148,
+        "supervised_tokens_s": 34041.577,
+        "step_us": 6498914
+      },
+      {
+        "step": 12,
+        "input_tokens": 2826240,
+        "supervised_tokens": 2825616,
+        "elapsed_s": 82.676157,
+        "input_tokens_s": 34184.463,
+        "supervised_tokens_s": 34176.915,
+        "step_us": 6588496
+      },
+      {
+        "step": 13,
+        "input_tokens": 3061760,
+        "supervised_tokens": 3061086,
+        "elapsed_s": 89.142551,
+        "input_tokens_s": 34346.785,
+        "supervised_tokens_s": 34339.224,
+        "step_us": 6466394
+      },
+      {
+        "step": 14,
+        "input_tokens": 3297280,
+        "supervised_tokens": 3296562,
+        "elapsed_s": 97.153947,
+        "input_tokens_s": 33938.714,
+        "supervised_tokens_s": 33931.323,
+        "step_us": 8011396
+      },
+      {
+        "step": 15,
+        "input_tokens": 3532800,
+        "supervised_tokens": 3532034,
+        "elapsed_s": 103.700932,
+        "input_tokens_s": 34067.196,
+        "supervised_tokens_s": 34059.81,
+        "step_us": 6546985
+      },
+      {
+        "step": 16,
+        "input_tokens": 3768320,
+        "supervised_tokens": 3767498,
+        "elapsed_s": 110.198092,
+        "input_tokens_s": 34195.873,
+        "supervised_tokens_s": 34188.414,
+        "step_us": 6497160
+      },
+      {
+        "step": 17,
+        "input_tokens": 4003840,
+        "supervised_tokens": 4002971,
+        "elapsed_s": 116.653634,
+        "input_tokens_s": 34322.463,
+        "supervised_tokens_s": 34315.013,
+        "step_us": 6455542
+      },
+      {
+        "step": 18,
+        "input_tokens": 4239360,
+        "supervised_tokens": 4238440,
+        "elapsed_s": 123.177583,
+        "input_tokens_s": 34416.652,
+        "supervised_tokens_s": 34409.183,
+        "step_us": 6523949
+      },
+      {
+        "step": 19,
+        "input_tokens": 4474880,
+        "supervised_tokens": 4473908,
+        "elapsed_s": 129.665617,
+        "input_tokens_s": 34510.922,
+        "supervised_tokens_s": 34503.426,
+        "step_us": 6488034
+      },
+      {
+        "step": 20,
+        "input_tokens": 4710400,
+        "supervised_tokens": 4709374,
+        "elapsed_s": 136.851149,
+        "input_tokens_s": 34419.879,
+        "supervised_tokens_s": 34412.382,
+        "step_us": 7185532
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.08.720.417 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672",
+      "2.27.804.796 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672"
+    ],
+    "mode": "int8",
+    "comparison": "equal-work",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15508,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 149.67811461299425,
+    "memory_lines": [
+      "0.08.720.421 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=289406976 compute_workspace=2124399616 persistent_qat=45653320 device_used=2268200960",
+      "2.27.804.803 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=7249368 sparse_gradient_q8_0=0 nonquantized_model=128 context=289406976 compute_workspace=15946211328 persistent_qat=52902688 device_used=16260399104"
+    ],
+    "final_lines": [
+      "2.13.312.266 I loss: epoch=0 window=8280 step=18 loss=7.52198875 acc=12.314748% lr=0.00100000005 objective=update",
+      "2.13.312.273 I throughput: step=18 input_tokens=4239360 supervised_tokens=4238440 elapsed_s=123.177583 input_tok_s=34416.652 supervised_tok_s=34409.183 step_us=6523949",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258e] data=0008372/0009200 loss=7.37741590 acc=11.771200% t=00:02:04 ETA=00:00:12 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258e] data=0008464/0009200 loss=7.33288229 acc=13.761254% t=00:02:05 ETA=00:00:10 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258d] data=0008556/0009200 loss=7.33647048 acc=10.819247% t=00:02:07 ETA=00:00:09 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258c] data=0008648/0009200 loss=7.34881639 acc=11.231684% t=00:02:08 ETA=00:00:08 ",
+      "2.18.794.744 I epoch 0 lr=0.001",
+      "step: step=19 supervised_tokens=235468 duration_us=6362853",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258c] data=0008740/0009200 loss=7.31380284 acc=11.694131% t=00:02:09 ETA=00:00:06 ",
+      "2.19.800.301 I loss: epoch=0 window=8740 step=19 loss=7.34187758 acc=11.694131% lr=0.00100000005 objective=update",
+      "2.19.800.308 I throughput: step=19 input_tokens=4474880 supervised_tokens=4473908 elapsed_s=129.665617 input_tok_s=34510.922 supervised_tok_s=34503.426 step_us=6488034",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258b] data=0008832/0009200 loss=7.14799225 acc=11.736102% t=00:02:10 ETA=00:00:05 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258a] data=0008924/0009200 loss=7.21035898 acc=13.727280% t=00:02:12 ETA=00:00:04 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258a] data=0009016/0009200 loss=7.18478560 acc=11.274635% t=00:02:13 ETA=00:00:02 ",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0009108/0009200 loss=7.20094621 acc=11.445681% t=00:02:14 ETA=00:00:01 ",
+      "2.25.245.803 I epoch 0 lr=0.001",
+      "step: step=20 supervised_tokens=235466 duration_us=6332779",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0009200/0009200 loss=7.17300177 acc=11.147444% t=00:02:16 ETA=00:00:00 ",
+      "2.26.985.826 I validation: step=20 epoch=1 loss=7.02337611 acc=12.3288%",
+      "2.26.985.836 I loss: epoch=0 window=9200 step=20 loss=7.18341696 acc=11.147444% lr=0.00100000005 objective=update",
+      "2.26.985.839 I throughput: step=20 input_tokens=4710400 supervised_tokens=4709374 elapsed_s=136.851149 input_tok_s=34419.879 supervised_tok_s=34412.382 step_us=7185532",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258a ] data=0000092/0000108 loss=7.02155113 acc=12.098949% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000108/0000108 loss=7.03386962 acc=13.650794% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "2.27.800.806 I epoch: epoch=1/1 loss=8.48302382 uncertainty=0.06123949 optimizer_step=20",
+      "2.27.804.796 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672",
+      "2.27.804.803 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=7249368 sparse_gradient_q8_0=0 nonquantized_model=128 context=289406976 compute_workspace=15946211328 persistent_qat=52902688 device_used=16260399104",
+      "2.28.601.803 I validation: step=20 epoch=1 loss=7.02337611 acc=12.3288%",
+      "2.28.621.175 I preserved source metadata (37 keys)",
+      "2.28.621.257 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2/equal-work_int8_p92_a5_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 235466,
+        "duration_us": 8041927
+      },
+      {
+        "step": 2,
+        "supervised_tokens": 235476,
+        "duration_us": 7880860
+      },
+      {
+        "step": 3,
+        "supervised_tokens": 235458,
+        "duration_us": 6361438
+      },
+      {
+        "step": 4,
+        "supervised_tokens": 235478,
+        "duration_us": 6380458
+      },
+      {
+        "step": 5,
+        "supervised_tokens": 235464,
+        "duration_us": 7046871
+      },
+      {
+        "step": 6,
+        "supervised_tokens": 235468,
+        "duration_us": 6318441
+      },
+      {
+        "step": 7,
+        "supervised_tokens": 235472,
+        "duration_us": 6418278
+      },
+      {
+        "step": 8,
+        "supervised_tokens": 235472,
+        "duration_us": 6354984
+      },
+      {
+        "step": 9,
+        "supervised_tokens": 235462,
+        "duration_us": 6431908
+      },
+      {
+        "step": 10,
+        "supervised_tokens": 235452,
+        "duration_us": 6342199
+      },
+      {
+        "step": 11,
+        "supervised_tokens": 235476,
+        "duration_us": 6374977
+      },
+      {
+        "step": 12,
+        "supervised_tokens": 235472,
+        "duration_us": 6462838
+      },
+      {
+        "step": 13,
+        "supervised_tokens": 235470,
+        "duration_us": 6342604
+      },
+      {
+        "step": 14,
+        "supervised_tokens": 235476,
+        "duration_us": 7069950
+      },
+      {
+        "step": 15,
+        "supervised_tokens": 235472,
+        "duration_us": 6423140
+      },
+      {
+        "step": 16,
+        "supervised_tokens": 235464,
+        "duration_us": 6371128
+      },
+      {
+        "step": 17,
+        "supervised_tokens": 235473,
+        "duration_us": 6352752
+      },
+      {
+        "step": 18,
+        "supervised_tokens": 235469,
+        "duration_us": 6416322
+      },
+      {
+        "step": 19,
+        "supervised_tokens": 235468,
+        "duration_us": 6362853
+      },
+      {
+        "step": 20,
+        "supervised_tokens": 235466,
+        "duration_us": 6332779
+      }
+    ],
+    "step_latency_median_us": 6377717.5,
+    "step_latency_p95_us": 8041927,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 14499096,
+      "actual_bpw": 17.000463438,
+      "state_and_master_buffer_bytes": 41830912,
+      "device_state_and_master_buffer_bytes": 41830912,
+      "alignment_bytes": 40144,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2/equal-work_int8_p92_a5_lr0.001",
+    "actual_training_seconds": 136.851149,
+    "total_input_tokens": 4710400,
+    "total_supervised_tokens": 4709374,
+    "completed_within_600s": {
+      "step": 20,
+      "input_tokens": 4710400,
+      "supervised_tokens": 4709374,
+      "elapsed_s": 136.851149,
+      "input_tokens_s": 34419.879,
+      "supervised_tokens_s": 34412.382,
+      "step_us": 7185532
+    },
+    "training_loss": [
+      {
+        "step": 1,
+        "loss": 9.05930221
+      },
+      {
+        "step": 2,
+        "loss": 9.05912852
+      },
+      {
+        "step": 3,
+        "loss": 9.0542984
+      },
+      {
+        "step": 4,
+        "loss": 9.03883266
+      },
+      {
+        "step": 5,
+        "loss": 9.0023582
+      },
+      {
+        "step": 6,
+        "loss": 8.97222638
+      },
+      {
+        "step": 7,
+        "loss": 8.9361068
+      },
+      {
+        "step": 8,
+        "loss": 8.89782715
+      },
+      {
+        "step": 9,
+        "loss": 8.85421109
+      },
+      {
+        "step": 10,
+        "loss": 8.79160988
+      },
+      {
+        "step": 11,
+        "loss": 8.71543109
+      },
+      {
+        "step": 12,
+        "loss": 8.62879133
+      },
+      {
+        "step": 13,
+        "loss": 8.47118759
+      },
+      {
+        "step": 14,
+        "loss": 8.34177923
+      },
+      {
+        "step": 15,
+        "loss": 8.11841297
+      },
+      {
+        "step": 16,
+        "loss": 7.93334413
+      },
+      {
+        "step": 17,
+        "loss": 7.73834765
+      },
+      {
+        "step": 18,
+        "loss": 7.52198875
+      },
+      {
+        "step": 19,
+        "loss": 7.34187758
+      },
+      {
+        "step": 20,
+        "loss": 7.18341696
+      }
+    ],
+    "training_loss_all_finite": true,
+    "final_validation": {
+      "step": 20,
+      "nll": 7.02337611,
+      "accuracy_percent": 12.3288
+    },
+    "initial_validation": {
+      "step": 0,
+      "nll": 9.06189371,
+      "accuracy_percent": 0.0326
+    },
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  }
+]

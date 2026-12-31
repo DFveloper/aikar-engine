@@ -1,0 +1,2950 @@
+[
+  {
+    "configuration": {
+      "binary": "/mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/llama-finetune-qlion",
+      "output": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/profile-steady-gpu2",
+      "comparison": "equal-work",
+      "modes": [
+        "int8",
+        "bada9"
+      ],
+      "profile": false,
+      "profile_events": true,
+      "gpu": 1,
+      "parallel": 4,
+      "accum": 1,
+      "steps": 3,
+      "seconds": 600,
+      "lr": 0.001,
+      "memory_limit_mib": 16000
+    },
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.06189406,
+        "accuracy_percent": 0.0326
+      },
+      {
+        "step": 3,
+        "nll": 8.02931431,
+        "accuracy_percent": 11.1477
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 2048,
+        "supervised_tokens": 2048,
+        "elapsed_s": 0.688711,
+        "input_tokens_s": 2973.671,
+        "supervised_tokens_s": 2973.671,
+        "step_us": 688711
+      },
+      {
+        "step": 2,
+        "input_tokens": 4096,
+        "supervised_tokens": 4096,
+        "elapsed_s": 1.317525,
+        "input_tokens_s": 3108.859,
+        "supervised_tokens_s": 3108.859,
+        "step_us": 628814
+      },
+      {
+        "step": 3,
+        "input_tokens": 6144,
+        "supervised_tokens": 6143,
+        "elapsed_s": 1.968246,
+        "input_tokens_s": 3121.561,
+        "supervised_tokens_s": 3121.053,
+        "step_us": 650721
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.05.908.128 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672",
+      "0.09.034.493 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672"
+    ],
+    "mode": "bada9",
+    "comparison": "equal-work",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 1020,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 10.14855207898654,
+    "memory_lines": [
+      "0.05.908.129 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=38830216 device_used=414318592",
+      "0.09.034.497 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=751960064 persistent_qat=38830216 device_used=1068630016"
+    ],
+    "final_lines": [
+      "val:   [\u2588\u258d      ] data=0000020/0000108 loss=7.95187521 acc=15.332031% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u258a      ] data=0000024/0000108 loss=7.98968410 acc=10.503175% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588      ] data=0000028/0000108 loss=7.98496819 acc=12.548828% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u258e     ] data=0000032/0000108 loss=8.02950668 acc=10.356619% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u258b     ] data=0000036/0000108 loss=7.97855091 acc=14.599609% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2589     ] data=0000040/0000108 loss=8.04331112 acc=10.449219% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u258e    ] data=0000044/0000108 loss=8.04048443 acc=13.873962% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u258c    ] data=0000048/0000108 loss=8.05156994 acc=10.595703% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u258a    ] data=0000052/0000108 loss=8.10983372 acc=7.820137% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u258f   ] data=0000056/0000108 loss=8.03811646 acc=6.595017% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u258d   ] data=0000060/0000108 loss=8.09253407 acc=12.011719% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u258b   ] data=0000064/0000108 loss=8.03414536 acc=12.017587% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588   ] data=0000068/0000108 loss=8.01849174 acc=7.910156% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u258e  ] data=0000072/0000108 loss=8.02645779 acc=12.060547% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u258b  ] data=0000076/0000108 loss=7.99973202 acc=10.742188% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2589  ] data=0000080/0000108 loss=8.02900887 acc=12.652662% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258f ] data=0000084/0000108 loss=8.04615593 acc=8.984375% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258c ] data=0000088/0000108 loss=8.00794697 acc=11.962891% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258a ] data=0000092/0000108 loss=8.02067757 acc=8.451392% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588 ] data=0000096/0000108 loss=8.03361797 acc=11.290323% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258d] data=0000100/0000108 loss=8.04740620 acc=12.597656% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258b] data=0000104/0000108 loss=8.06695843 acc=13.623047% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000108/0000108 loss=8.00797844 acc=10.937500% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "0.09.034.234 I epoch: epoch=1/1 loss=8.95330524 uncertainty=0.09740428 optimizer_step=3",
+      "0.09.034.493 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672",
+      "0.09.034.497 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=751960064 persistent_qat=38830216 device_used=1068630016",
+      "0.09.571.119 I validation: step=3 epoch=1 loss=8.02931431 acc=11.1477%",
+      "0.09.591.589 I preserved source metadata (37 keys)",
+      "0.09.591.676 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/profile-steady-gpu2/equal-work_bada9_p4_a1_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 683552
+      },
+      {
+        "step": 2,
+        "supervised_tokens": 2048,
+        "duration_us": 623327
+      },
+      {
+        "step": 3,
+        "supervised_tokens": 2047,
+        "duration_us": 645099
+      }
+    ],
+    "step_latency_median_us": 645099,
+    "step_latency_p95_us": 683552,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 7675992,
+      "actual_bpw": 9.00024535,
+      "state_and_master_buffer_bytes": 34969664,
+      "device_state_and_master_buffer_bytes": 0,
+      "alignment_bytes": 2000,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/profile-steady-gpu2/equal-work_bada9_p4_a1_lr0.001",
+    "optimizer_profiles": [
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 41.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 6936.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 22.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1912.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5786.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5669.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5973.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1916.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5696.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5846.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3762.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5621.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1893.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5683.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5812.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3630.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 8.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5713.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 26.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 8.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1885.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5708.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5597.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3714.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 11.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5519.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 26.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1902.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5551.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5575.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3723.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5452.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 26.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1903.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5452.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5529.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3620.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3624.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 2097152,
+        "us": 76063.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 23.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5809.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1919.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5771.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5784.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5820.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 24.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1913.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5670.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5762.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3780.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5640.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1902.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5667.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5697.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3804.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5744.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1908.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5781.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5720.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3774.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5632.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1918.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5779.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5666.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3772.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5806.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 22.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1908.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5748.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5728.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3846.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3819.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 2097152,
+        "us": 63550.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 23.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5725.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 31.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1904.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5702.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5773.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5849.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 22.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1910.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5683.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5714.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3881.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5698.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1903.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5656.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5798.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3815.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 4.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5775.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 26.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1899.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5774.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5726.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3808.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5655.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1900.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5723.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5735.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3739.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 5.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 10.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 1,
+        "us": 2.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5710.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 21.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 9.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 65536,
+        "us": 1901.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5769.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 196608,
+        "us": 5725.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3748.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 6.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 64,
+        "us": 3.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 256,
+        "us": 11.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 131072,
+        "us": 3712.0
+      },
+      {
+        "device": "cpu",
+        "mode": "bada9",
+        "elements": 2097152,
+        "us": 70061.0
+      }
+    ],
+    "optimizer_kernel_latency_us": 0.0,
+    "optimizer_cpu_latency_us": 207426.66666666666,
+    "optimizer_kernel_latency_scope": "separate synchronized event profiling; kernel durations summed per optimizer update; CPU baseline uses host timing"
+  },
+  {
+    "configuration": {
+      "binary": "/mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/llama-finetune-qlion",
+      "output": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/profile-steady-gpu2",
+      "comparison": "equal-work",
+      "modes": [
+        "int8",
+        "bada9"
+      ],
+      "profile": false,
+      "profile_events": true,
+      "gpu": 1,
+      "parallel": 4,
+      "accum": 1,
+      "steps": 3,
+      "seconds": 600,
+      "lr": 0.001,
+      "memory_limit_mib": 16000
+    },
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.06189406,
+        "accuracy_percent": 0.0326
+      },
+      {
+        "step": 3,
+        "nll": 9.05890571,
+        "accuracy_percent": 0.0434
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 2048,
+        "supervised_tokens": 2048,
+        "elapsed_s": 0.060976,
+        "input_tokens_s": 33586.985,
+        "supervised_tokens_s": 33586.985,
+        "step_us": 60976
+      },
+      {
+        "step": 2,
+        "input_tokens": 4096,
+        "supervised_tokens": 4096,
+        "elapsed_s": 0.105586,
+        "input_tokens_s": 38793.022,
+        "supervised_tokens_s": 38793.022,
+        "step_us": 44610
+      },
+      {
+        "step": 3,
+        "input_tokens": 6144,
+        "supervised_tokens": 6143,
+        "elapsed_s": 0.158627,
+        "input_tokens_s": 38732.372,
+        "supervised_tokens_s": 38726.068,
+        "step_us": 53041
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.06.052.088 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672",
+      "0.07.344.563 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672"
+    ],
+    "mode": "int8",
+    "comparison": "equal-work",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 1070,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 8.480098061001627,
+    "memory_lines": [
+      "0.06.052.089 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=45653320 device_used=468844544",
+      "0.07.344.569 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=45653320 device_used=1121058816"
+    ],
+    "final_lines": [
+      "val:   [\u2588\u258d      ] data=0000020/0000108 loss=9.05276871 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u258a      ] data=0000024/0000108 loss=9.06867313 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588      ] data=0000028/0000108 loss=9.05300999 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u258e     ] data=0000032/0000108 loss=9.05067539 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u258b     ] data=0000036/0000108 loss=9.04156685 acc=0.097656% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2589     ] data=0000040/0000108 loss=9.06437111 acc=0.048828% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u258e    ] data=0000044/0000108 loss=9.05109119 acc=0.048852% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u258c    ] data=0000048/0000108 loss=9.06090927 acc=0.048828% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u258a    ] data=0000052/0000108 loss=9.05687332 acc=0.048876% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u258f   ] data=0000056/0000108 loss=9.05964375 acc=0.048852% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u258d   ] data=0000060/0000108 loss=9.04923344 acc=0.048828% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u258b   ] data=0000064/0000108 loss=9.06619263 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588   ] data=0000068/0000108 loss=9.06407738 acc=0.146484% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u258e  ] data=0000072/0000108 loss=9.05992031 acc=0.048828% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u258b  ] data=0000076/0000108 loss=9.07300186 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2589  ] data=0000080/0000108 loss=9.05890083 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258f ] data=0000084/0000108 loss=9.05007458 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258c ] data=0000088/0000108 loss=9.06756783 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u258a ] data=0000092/0000108 loss=9.06386089 acc=0.048852% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588 ] data=0000096/0000108 loss=9.04948425 acc=0.048876% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258d] data=0000100/0000108 loss=9.06337738 acc=0.048828% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u258b] data=0000104/0000108 loss=9.05134773 acc=0.097656% t=00:00:00 ETA=00:00:00 ",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000108/0000108 loss=9.07632542 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "0.07.344.296 I epoch: epoch=1/1 loss=9.05422020 uncertainty=0.00740467 optimizer_step=3",
+      "0.07.344.563 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672",
+      "0.07.344.569 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=45653320 device_used=1121058816",
+      "0.07.884.396 I validation: step=3 epoch=1 loss=9.05890571 acc=0.0434%",
+      "0.07.904.857 I preserved source metadata (37 keys)",
+      "0.07.904.926 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/profile-steady-gpu2/equal-work_int8_p4_a1_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 55703
+      },
+      {
+        "step": 2,
+        "supervised_tokens": 2048,
+        "duration_us": 39212
+      },
+      {
+        "step": 3,
+        "supervised_tokens": 2047,
+        "duration_us": 47732
+      }
+    ],
+    "step_latency_median_us": 47732,
+    "step_latency_p95_us": 55703,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 14499096,
+      "actual_bpw": 17.000463438,
+      "state_and_master_buffer_bytes": 41830912,
+      "device_state_and_master_buffer_bytes": 41830912,
+      "alignment_bytes": 40144,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/profile-steady-gpu2/equal-work_int8_p4_a1_lr0.001",
+    "optimizer_profiles": [
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 59.392001
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.447999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 10.24
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 14.336
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 12.288
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 2097152,
+        "us": 149.504006
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 9.216
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 12.288
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.392
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.136
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.447999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 12.288
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 16.384
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 2097152,
+        "us": 149.504006
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 19.455999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.176
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 1,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.447999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 65536,
+        "us": 11.264
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 196608,
+        "us": 20.479999
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.36
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 64,
+        "us": 7.168
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 256,
+        "us": 6.144
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 131072,
+        "us": 15.392
+      },
+      {
+        "device": "cuda",
+        "mode": "adamw_q8_0",
+        "elements": 2097152,
+        "us": 149.504006
+      }
+    ],
+    "optimizer_kernel_latency_us": 991.2213216666668,
+    "optimizer_cpu_latency_us": 0.0,
+    "optimizer_kernel_latency_scope": "separate synchronized event profiling; kernel durations summed per optimizer update; CPU baseline uses host timing"
+  }
+]

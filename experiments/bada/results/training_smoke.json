@@ -1,0 +1,563 @@
+[
+  {
+    "returncode": 0,
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 74002
+      }
+    ],
+    "step_latency_median_us": 74002,
+    "step_latency_p95_us": 74002,
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/original-binary-preflight",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.05352497,
+        "accuracy_percent": 0.0
+      }
+    ],
+    "throughput": [],
+    "optimizer_state_lines": [
+      "0.06.109.927 I optimizer_state: parameters=6822918 packed_bytes=54583344 actual_bpw=64.000000000 state_and_master_buffer_bytes=81877248 device_state_and_master_buffer_bytes=81877248 alignment_bytes=2232 master_bytes=27291672"
+    ],
+    "mode": "adamw",
+    "comparison": "smoke",
+    "returncode": -6,
+    "failure": null,
+    "peak_gpu_used_mib": 548,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 16.71678182602045,
+    "memory_lines": [
+      "0.06.109.931 I memory: base_quantized=3862552 master_f32=27291672 momentum=27291672 residual=27291672 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=85737568 device_used=533856256"
+    ],
+    "final_lines": [
+      "[New LWP 3362415]",
+      "[New LWP 3362414]",
+      "[New LWP 3362402]",
+      "",
+      "This GDB supports auto-downloading debuginfo from the following URLs:",
+      "  <https://debuginfod.ubuntu.com>",
+      "Enable debuginfod for this session? (y or [n]) [answered N; input not from terminal]",
+      "Debuginfod has been disabled.",
+      "To make this setting permanent, add 'set debuginfod enabled off' to .gdbinit.",
+      "[Thread debugging using libthread_db enabled]",
+      "Using host libthread_db library \"/usr/lib/x86_64-linux-gnu/libthread_db.so.1\".",
+      "__syscall_cancel_arch () at ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56",
+      "\u26a0\ufe0f warning: 56\t../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S: No such file or directory",
+      "#0  __syscall_cancel_arch () at ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56",
+      "56\tin ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S",
+      "#1  0x00007f28000a04bc in __internal_syscall_cancel (a1=<optimized out>, a2=<optimized out>, a3=<optimized out>, a4=<optimized out>, a5=0, a6=0, nr=61) at ./nptl/cancellation.c:49",
+      "\u26a0\ufe0f warning: 49\t./nptl/cancellation.c: No such file or directory",
+      "#2  __syscall_cancel (a1=<optimized out>, a2=<optimized out>, a3=<optimized out>, a4=<optimized out>, a5=a5@entry=0, a6=a6@entry=0, nr=61) at ./nptl/cancellation.c:75",
+      "75\tin ./nptl/cancellation.c",
+      "#3  0x00007f280011cc4f in __GI___wait4 (pid=<optimized out>, stat_loc=<optimized out>, options=<optimized out>, usage=<optimized out>) at ../sysdeps/unix/sysv/linux/wait4.c:30",
+      "\u26a0\ufe0f warning: 30\t../sysdeps/unix/sysv/linux/wait4.c: No such file or directory",
+      "#4  0x00007f2800eee5a3 in ggml_print_backtrace () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#5  0x00007f2800eee756 in ggml_abort () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#6  0x00007f2800f09940 in ggml_build_backward_expand_with_callback () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#7  0x00007f2800f530c3 in ggml_opt_build_backward(ggml_opt_context*) () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#8  0x00007f2800f5b6e6 in ggml_opt_alloc () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#9  0x00007f2800b47cb7 in llama_context::opt_epoch_iter(ggml_opt_dataset*, ggml_opt_result*, std::vector<int, std::allocator<int> > const&, std::vector<int, std::allocator<int> > const&, std::vector<llama_opt_critical_token_metadata, std::allocator<llama_opt_critical_token_metadata> > const*, llama_batch_ext&, float, void (*)(bool, ggml_opt_context*, ggml_opt_dataset*, ggml_opt_result*, long, long, long), bool, bool, long, long, long, llama_context const*, ggml_tensor const*, unsigned long, int, bool, int, std::vector<float, std::allocator<float> > const*, unsigned int) () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libllama.so.1",
+      "#10 0x00007f2800b4ba35 in llama_context::opt_epoch(ggml_opt_dataset*, ggml_opt_result*, ggml_opt_result*, long, long, void (*)(bool, ggml_opt_context*, ggml_opt_dataset*, ggml_opt_result*, long, long, long), void (*)(bool, ggml_opt_context*, ggml_opt_dataset*, ggml_opt_result*, long, long, long), bool) () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libllama.so.1",
+      "#11 0x00005aa2df06aa74 in main ()",
+      "[Inferior 1 (process 3362396) detached]"
+    ],
+    "step_records": [],
+    "step_latency_median_us": null,
+    "step_latency_p95_us": null,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 54583344,
+      "actual_bpw": 64.0,
+      "state_and_master_buffer_bytes": 81877248,
+      "device_state_and_master_buffer_bytes": 81877248,
+      "alignment_bytes": 2232,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-gpu1/smoke_adamw_p4_a1_lr0.001",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.05352497,
+        "accuracy_percent": 0.0
+      }
+    ],
+    "throughput": [],
+    "optimizer_state_lines": [
+      "0.06.088.336 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672"
+    ],
+    "mode": "int8",
+    "comparison": "smoke",
+    "returncode": -6,
+    "failure": null,
+    "peak_gpu_used_mib": 486,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 16.415088835987262,
+    "memory_lines": [
+      "0.06.088.337 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=45653320 device_used=468844544"
+    ],
+    "final_lines": [
+      "[New LWP 3362412]",
+      "[New LWP 3362411]",
+      "[New LWP 3362403]",
+      "",
+      "This GDB supports auto-downloading debuginfo from the following URLs:",
+      "  <https://debuginfod.ubuntu.com>",
+      "Enable debuginfod for this session? (y or [n]) [answered N; input not from terminal]",
+      "Debuginfod has been disabled.",
+      "To make this setting permanent, add 'set debuginfod enabled off' to .gdbinit.",
+      "[Thread debugging using libthread_db enabled]",
+      "Using host libthread_db library \"/usr/lib/x86_64-linux-gnu/libthread_db.so.1\".",
+      "__syscall_cancel_arch () at ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56",
+      "\u26a0\ufe0f warning: 56\t../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S: No such file or directory",
+      "#0  __syscall_cancel_arch () at ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56",
+      "56\tin ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S",
+      "#1  0x000072a28caa04bc in __internal_syscall_cancel (a1=<optimized out>, a2=<optimized out>, a3=<optimized out>, a4=<optimized out>, a5=0, a6=0, nr=61) at ./nptl/cancellation.c:49",
+      "\u26a0\ufe0f warning: 49\t./nptl/cancellation.c: No such file or directory",
+      "#2  __syscall_cancel (a1=<optimized out>, a2=<optimized out>, a3=<optimized out>, a4=<optimized out>, a5=a5@entry=0, a6=a6@entry=0, nr=61) at ./nptl/cancellation.c:75",
+      "75\tin ./nptl/cancellation.c",
+      "#3  0x000072a28cb1cc4f in __GI___wait4 (pid=<optimized out>, stat_loc=<optimized out>, options=<optimized out>, usage=<optimized out>) at ../sysdeps/unix/sysv/linux/wait4.c:30",
+      "\u26a0\ufe0f warning: 30\t../sysdeps/unix/sysv/linux/wait4.c: No such file or directory",
+      "#4  0x000072a28d8ee5a3 in ggml_print_backtrace () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#5  0x000072a28d8ee756 in ggml_abort () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#6  0x000072a28d909940 in ggml_build_backward_expand_with_callback () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#7  0x000072a28d9530c3 in ggml_opt_build_backward(ggml_opt_context*) () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#8  0x000072a28d95b6e6 in ggml_opt_alloc () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libggml-base.so.1",
+      "#9  0x000072a28d547cb7 in llama_context::opt_epoch_iter(ggml_opt_dataset*, ggml_opt_result*, std::vector<int, std::allocator<int> > const&, std::vector<int, std::allocator<int> > const&, std::vector<llama_opt_critical_token_metadata, std::allocator<llama_opt_critical_token_metadata> > const*, llama_batch_ext&, float, void (*)(bool, ggml_opt_context*, ggml_opt_dataset*, ggml_opt_result*, long, long, long), bool, bool, long, long, long, llama_context const*, ggml_tensor const*, unsigned long, int, bool, int, std::vector<float, std::allocator<float> > const*, unsigned int) () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libllama.so.1",
+      "#10 0x000072a28d54ba35 in llama_context::opt_epoch(ggml_opt_dataset*, ggml_opt_result*, ggml_opt_result*, long, long, void (*)(bool, ggml_opt_context*, ggml_opt_dataset*, ggml_opt_result*, long, long, long), void (*)(bool, ggml_opt_context*, ggml_opt_dataset*, ggml_opt_result*, long, long, long), bool) () from /mnt/openwebui/AIKAR/From-scratch/build-bada-cuda/bin/libllama.so.1",
+      "#11 0x0000615afd42aa74 in main ()",
+      "[Inferior 1 (process 3362395) detached]"
+    ],
+    "step_records": [],
+    "step_latency_median_us": null,
+    "step_latency_p95_us": null,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 14499096,
+      "actual_bpw": 17.000463438,
+      "state_and_master_buffer_bytes": 41830912,
+      "device_state_and_master_buffer_bytes": 41830912,
+      "alignment_bytes": 40144,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-gpu2/smoke_int8_p4_a1_lr0.001",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.05352497,
+        "accuracy_percent": 0.0
+      },
+      {
+        "step": 1,
+        "nll": 9.0405674,
+        "accuracy_percent": 0.0977
+      },
+      {
+        "step": 1,
+        "nll": 9.0405674,
+        "accuracy_percent": 0.0977
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 2048,
+        "supervised_tokens": 2048,
+        "elapsed_s": 0.074304,
+        "input_tokens_s": 27562.446,
+        "supervised_tokens_s": 27562.446,
+        "step_us": 74304
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.05.334.757 I optimizer_state: parameters=6822918 packed_bytes=54583344 actual_bpw=64.000000000 state_and_master_buffer_bytes=81877248 device_state_and_master_buffer_bytes=81877248 alignment_bytes=2232 master_bytes=27291672",
+      "0.05.534.269 I optimizer_state: parameters=6822918 packed_bytes=54583344 actual_bpw=64.000000000 state_and_master_buffer_bytes=81877248 device_state_and_master_buffer_bytes=81877248 alignment_bytes=2232 master_bytes=27291672"
+    ],
+    "mode": "adamw",
+    "comparison": "smoke",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 1048,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 6.0226398929953575,
+    "memory_lines": [
+      "0.05.334.760 I memory: base_quantized=3862552 master_f32=27291672 momentum=27291672 residual=27291672 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=85737568 device_used=533856256",
+      "0.05.534.274 I memory: base_quantized=3862552 master_f32=27291672 momentum=27291672 residual=27291672 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=85737568 device_used=1186070528"
+    ],
+    "final_lines": [
+      "alias[0]: tensor=0x63724b0e57e0 data=0x7940dba00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "alias[1]: tensor=0x63724b0ed760 data=0x7940dba00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "==========================",
+      "",
+      "=== TIED GRAD DUMP ===",
+      "param=token_embd.weight pending=2 aliases=2",
+      "pending[0]: op=OUT_PROD type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=result_norm",
+      "  src[1]: op=SCALE type=f32 ne=[8192,2048,1,1] name=grad for node_390",
+      "pending[1]: op=GET_ROWS_BACK type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=grad for node_1",
+      "  src[1]: op=NONE type=i32 ne=[2048,1,1,1] name=inp_tokens",
+      "======================",
+      "qlora placement: inspecting first training graph",
+      "qlora placement: graph splits=1 CPU nodes=0 CPU node bytes=0.00 MiB",
+      "qlora placement: CUDA0 scheduler buffer=639.11 MiB",
+      "0.05.463.883 I epoch 0 lr=0.001",
+      "step: step=1 supervised_tokens=2048 duration_us=49380",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.05874729 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "0.05.514.190 I validation: step=1 epoch=1 loss=9.04056740 acc=0.0977%",
+      "0.05.514.198 I loss: epoch=0 window=4 step=1 loss=9.05874729 acc=0.000000% lr=0.00100000005 objective=update",
+      "0.05.514.201 I throughput: step=1 input_tokens=2048 supervised_tokens=2048 elapsed_s=0.074304 input_tok_s=27562.446 supervised_tok_s=27562.446 step_us=74304",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.04056740 acc=0.097656% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "0.05.534.032 I epoch: epoch=1/1 loss=9.05874729 uncertainty=nan optimizer_step=1",
+      "0.05.534.269 I optimizer_state: parameters=6822918 packed_bytes=54583344 actual_bpw=64.000000000 state_and_master_buffer_bytes=81877248 device_state_and_master_buffer_bytes=81877248 alignment_bytes=2232 master_bytes=27291672",
+      "0.05.534.274 I memory: base_quantized=3862552 master_f32=27291672 momentum=27291672 residual=27291672 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=85737568 device_used=1186070528",
+      "0.05.553.515 I validation: step=1 epoch=1 loss=9.04056740 acc=0.0977%",
+      "0.05.573.405 I preserved source metadata (37 keys)",
+      "0.05.573.465 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu1/smoke_adamw_p4_a1_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 49380
+      }
+    ],
+    "step_latency_median_us": 49380,
+    "step_latency_p95_us": 49380,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 54583344,
+      "actual_bpw": 64.0,
+      "state_and_master_buffer_bytes": 81877248,
+      "device_state_and_master_buffer_bytes": 81877248,
+      "alignment_bytes": 2232,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu1/smoke_adamw_p4_a1_lr0.001",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.05352497,
+        "accuracy_percent": 0.0
+      },
+      {
+        "step": 1,
+        "nll": 9.03962517,
+        "accuracy_percent": 0.0977
+      },
+      {
+        "step": 1,
+        "nll": 9.03962517,
+        "accuracy_percent": 0.0977
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 2048,
+        "supervised_tokens": 2048,
+        "elapsed_s": 0.075748,
+        "input_tokens_s": 27037.017,
+        "supervised_tokens_s": 27037.017,
+        "step_us": 75748
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.05.871.895 I optimizer_state: parameters=6822918 packed_bytes=5543736 actual_bpw=6.500134986 state_and_master_buffer_bytes=32852224 device_state_and_master_buffer_bytes=32852224 alignment_bytes=16816 master_bytes=27291672",
+      "0.06.074.906 I optimizer_state: parameters=6822918 packed_bytes=5543736 actual_bpw=6.500134986 state_and_master_buffer_bytes=32852224 device_state_and_master_buffer_bytes=32852224 alignment_bytes=16816 master_bytes=27291672"
+    ],
+    "mode": "bada",
+    "comparison": "smoke",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 464,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 6.617575959011447,
+    "memory_lines": [
+      "0.05.871.896 I memory: base_quantized=3862552 master_f32=27291672 momentum=3837996 residual=1705740 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=36697960 device_used=449970176",
+      "0.06.074.912 I memory: base_quantized=3862552 master_f32=27291672 momentum=3837996 residual=1705740 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=36697960 device_used=1102184448"
+    ],
+    "final_lines": [
+      "alias[0]: tensor=0x5acd8eec14e0 data=0x7d7d15a00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "alias[1]: tensor=0x5acd8eec9460 data=0x7d7d15a00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "==========================",
+      "",
+      "=== TIED GRAD DUMP ===",
+      "param=token_embd.weight pending=2 aliases=2",
+      "pending[0]: op=OUT_PROD type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=result_norm",
+      "  src[1]: op=SCALE type=f32 ne=[8192,2048,1,1] name=grad for node_390",
+      "pending[1]: op=GET_ROWS_BACK type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=grad for node_1",
+      "  src[1]: op=NONE type=i32 ne=[2048,1,1,1] name=inp_tokens",
+      "======================",
+      "qlora placement: inspecting first training graph",
+      "qlora placement: graph splits=1 CPU nodes=0 CPU node bytes=0.00 MiB",
+      "qlora placement: CUDA0 scheduler buffer=639.11 MiB",
+      "0.06.002.497 I epoch 0 lr=0.001",
+      "step: step=1 supervised_tokens=2048 duration_us=49663",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.05874729 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "0.06.053.974 I validation: step=1 epoch=1 loss=9.03962517 acc=0.0977%",
+      "0.06.053.982 I loss: epoch=0 window=4 step=1 loss=9.05874729 acc=0.000000% lr=0.00100000005 objective=update",
+      "0.06.053.985 I throughput: step=1 input_tokens=2048 supervised_tokens=2048 elapsed_s=0.075748 input_tok_s=27037.017 supervised_tok_s=27037.017 step_us=75748",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.03962517 acc=0.097656% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "0.06.074.659 I epoch: epoch=1/1 loss=9.05874729 uncertainty=nan optimizer_step=1",
+      "0.06.074.906 I optimizer_state: parameters=6822918 packed_bytes=5543736 actual_bpw=6.500134986 state_and_master_buffer_bytes=32852224 device_state_and_master_buffer_bytes=32852224 alignment_bytes=16816 master_bytes=27291672",
+      "0.06.074.912 I memory: base_quantized=3862552 master_f32=27291672 momentum=3837996 residual=1705740 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=36697960 device_used=1102184448",
+      "0.06.095.414 I validation: step=1 epoch=1 loss=9.03962517 acc=0.0977%",
+      "0.06.116.131 I preserved source metadata (37 keys)",
+      "0.06.116.209 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu1/smoke_bada_p4_a1_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 49663
+      }
+    ],
+    "step_latency_median_us": 49663,
+    "step_latency_p95_us": 49663,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 5543736,
+      "actual_bpw": 6.500134986,
+      "state_and_master_buffer_bytes": 32852224,
+      "device_state_and_master_buffer_bytes": 32852224,
+      "alignment_bytes": 16816,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu1/smoke_bada_p4_a1_lr0.001",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.05352497,
+        "accuracy_percent": 0.0
+      },
+      {
+        "step": 1,
+        "nll": 9.02068996,
+        "accuracy_percent": 0.1465
+      },
+      {
+        "step": 1,
+        "nll": 9.02068996,
+        "accuracy_percent": 0.1465
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 2048,
+        "supervised_tokens": 2048,
+        "elapsed_s": 0.693634,
+        "input_tokens_s": 2952.566,
+        "supervised_tokens_s": 2952.566,
+        "step_us": 693634
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.05.445.746 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672",
+      "0.06.247.132 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672"
+    ],
+    "mode": "bada9",
+    "comparison": "smoke",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 1020,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 6.8766589050064795,
+    "memory_lines": [
+      "0.05.445.747 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=38830216 device_used=414318592",
+      "0.06.247.135 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=751960064 persistent_qat=38830216 device_used=1068630016"
+    ],
+    "final_lines": [
+      "alias[0]: tensor=0x5f06b38f3460 data=0x7458cda00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "alias[1]: tensor=0x5f06b38fb3e0 data=0x7458cda00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "==========================",
+      "",
+      "=== TIED GRAD DUMP ===",
+      "param=token_embd.weight pending=2 aliases=2",
+      "pending[0]: op=OUT_PROD type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=result_norm",
+      "  src[1]: op=SCALE type=f32 ne=[8192,2048,1,1] name=grad for node_390",
+      "pending[1]: op=GET_ROWS_BACK type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=grad for node_1",
+      "  src[1]: op=NONE type=i32 ne=[2048,1,1,1] name=inp_tokens",
+      "======================",
+      "qlora placement: inspecting first training graph",
+      "qlora placement: graph splits=149 CPU nodes=0 CPU node bytes=0.00 MiB",
+      "qlora placement: CUDA0 scheduler buffer=639.11 MiB",
+      "0.05.587.074 I epoch 0 lr=0.001",
+      "step: step=1 supervised_tokens=2048 duration_us=670428",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.05874729 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "0.06.229.485 I validation: step=1 epoch=1 loss=9.02068996 acc=0.1465%",
+      "0.06.229.492 I loss: epoch=0 window=4 step=1 loss=9.05874729 acc=0.000000% lr=0.00100000005 objective=update",
+      "0.06.229.495 I throughput: step=1 input_tokens=2048 supervised_tokens=2048 elapsed_s=0.693634 input_tok_s=2952.566 supervised_tok_s=2952.566 step_us=693634",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.02068996 acc=0.146484% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "0.06.246.927 I epoch: epoch=1/1 loss=9.05874729 uncertainty=nan optimizer_step=1",
+      "0.06.247.132 I optimizer_state: parameters=6822918 packed_bytes=7675992 actual_bpw=9.000245350 state_and_master_buffer_bytes=34969664 device_state_and_master_buffer_bytes=0 alignment_bytes=2000 master_bytes=27291672",
+      "0.06.247.135 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=426444 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=751960064 persistent_qat=38830216 device_used=1068630016",
+      "0.06.264.096 I validation: step=1 epoch=1 loss=9.02068996 acc=0.1465%",
+      "0.06.281.426 I preserved source metadata (37 keys)",
+      "0.06.281.489 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu2/smoke_bada9_p4_a1_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 670428
+      }
+    ],
+    "step_latency_median_us": 670428,
+    "step_latency_p95_us": 670428,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 7675992,
+      "actual_bpw": 9.00024535,
+      "state_and_master_buffer_bytes": 34969664,
+      "device_state_and_master_buffer_bytes": 0,
+      "alignment_bytes": 2000,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu2/smoke_bada9_p4_a1_lr0.001",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  },
+  {
+    "validation": [
+      {
+        "step": 0,
+        "nll": 9.05352497,
+        "accuracy_percent": 0.0
+      },
+      {
+        "step": 1,
+        "nll": 9.05433941,
+        "accuracy_percent": 0.0977
+      },
+      {
+        "step": 1,
+        "nll": 9.05433941,
+        "accuracy_percent": 0.0977
+      }
+    ],
+    "throughput": [
+      {
+        "step": 1,
+        "input_tokens": 2048,
+        "supervised_tokens": 2048,
+        "elapsed_s": 0.074939,
+        "input_tokens_s": 27328.894,
+        "supervised_tokens_s": 27328.894,
+        "step_us": 74939
+      }
+    ],
+    "optimizer_state_lines": [
+      "0.05.807.661 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672",
+      "0.06.008.445 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672"
+    ],
+    "mode": "int8",
+    "comparison": "smoke",
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 1040,
+    "peak_sampling_interval_seconds": 0.25,
+    "wall_seconds": 6.5950440040032845,
+    "memory_lines": [
+      "0.05.807.663 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=92374016 persistent_qat=45653320 device_used=468844544",
+      "0.06.008.450 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=45653320 device_used=1121058816"
+    ],
+    "final_lines": [
+      "alias[0]: tensor=0x5c3712ceda60 data=0x7ac5cda00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "alias[1]: tensor=0x5c3712cf59e0 data=0x7ac5cda00000 buffer=CUDA0 buft=CUDA0 device=CUDA0 dev_type=1",
+      "==========================",
+      "",
+      "=== TIED GRAD DUMP ===",
+      "param=token_embd.weight pending=2 aliases=2",
+      "pending[0]: op=OUT_PROD type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=result_norm",
+      "  src[1]: op=SCALE type=f32 ne=[8192,2048,1,1] name=grad for node_390",
+      "pending[1]: op=GET_ROWS_BACK type=f32 ne=[256,8192,1,1]",
+      "  src[0]: op=MUL type=f32 ne=[256,2048,1,1] name=grad for node_1",
+      "  src[1]: op=NONE type=i32 ne=[2048,1,1,1] name=inp_tokens",
+      "======================",
+      "qlora placement: inspecting first training graph",
+      "qlora placement: graph splits=1 CPU nodes=0 CPU node bytes=0.00 MiB",
+      "qlora placement: CUDA0 scheduler buffer=639.11 MiB",
+      "0.05.938.405 I epoch 0 lr=0.001",
+      "step: step=1 supervised_tokens=2048 duration_us=49500",
+      "train: [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.05874729 acc=0.000000% t=00:00:00 ETA=00:00:00 ",
+      "0.05.988.952 I validation: step=1 epoch=1 loss=9.05433941 acc=0.0977%",
+      "0.05.988.959 I loss: epoch=0 window=4 step=1 loss=9.05874729 acc=0.000000% lr=0.00100000005 objective=update",
+      "0.05.988.961 I throughput: step=1 input_tokens=2048 supervised_tokens=2048 elapsed_s=0.074939 input_tok_s=27328.894 supervised_tok_s=27328.894 step_us=74939",
+      "val:   [\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2589] data=0000004/0000004 loss=9.05433941 acc=0.097656% t=00:00:00 ETA=00:00:00 ",
+      "",
+      "0.06.008.202 I epoch: epoch=1/1 loss=9.05874729 uncertainty=nan optimizer_step=1",
+      "0.06.008.445 I optimizer_state: parameters=6822918 packed_bytes=14499096 actual_bpw=17.000463438 state_and_master_buffer_bytes=41830912 device_state_and_master_buffer_bytes=41830912 alignment_bytes=40144 master_bytes=27291672",
+      "0.06.008.450 I memory: base_quantized=3862552 master_f32=27291672 momentum=7249548 residual=7249548 lr_scale=0 dense_gradient_q8_0=0 sparse_gradient_q8_0=0 nonquantized_model=128 context=12582912 compute_workspace=693313664 persistent_qat=45653320 device_used=1121058816",
+      "0.06.027.418 I validation: step=1 epoch=1 loss=9.05433941 acc=0.0977%",
+      "0.06.047.377 I preserved source metadata (37 keys)",
+      "0.06.047.442 I model saved to /mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu2/smoke_int8_p4_a1_lr0.001/final.gguf"
+    ],
+    "step_records": [
+      {
+        "step": 1,
+        "supervised_tokens": 2048,
+        "duration_us": 49500
+      }
+    ],
+    "step_latency_median_us": 49500,
+    "step_latency_p95_us": 49500,
+    "state": {
+      "parameters": 6822918,
+      "packed_bytes": 14499096,
+      "actual_bpw": 17.000463438,
+      "state_and_master_buffer_bytes": 41830912,
+      "device_state_and_master_buffer_bytes": 41830912,
+      "alignment_bytes": 40144,
+      "master_bytes": 27291672
+    },
+    "path": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/smoke-v2-gpu2/smoke_int8_p4_a1_lr0.001",
+    "optimizer_profiles": [],
+    "optimizer_kernel_latency_us": null,
+    "optimizer_cpu_latency_us": null,
+    "optimizer_kernel_latency_scope": "not measured in uninstrumented throughput run"
+  }
+]

@@ -593,6 +593,17 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
             ggml_cpy_scalar_cuda<float, half>
                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);
         }
+    } else if (src0->type == GGML_TYPE_F32 && (src1->type == GGML_TYPE_Q2_0 || src1->type == GGML_TYPE_MXFP4)) {
+        const int qk = ggml_blck_size(src1->type);
+        const int64_t num_blocks = (ne / qk + CUDA_CPY_BLOCK_SIZE - 1) / CUDA_CPY_BLOCK_SIZE;
+        GGML_ASSERT(ne % qk == 0 && num_blocks <= INT_MAX);
+        if (src1->type == GGML_TYPE_Q2_0) {
+            cpy_f32_q<cpy_blck_f32_q2_0, QK2_0><<<num_blocks, CUDA_CPY_BLOCK_SIZE, 0, main_stream>>>(
+                src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13);
+        } else {
+            cpy_f32_q<cpy_blck_f32_mxfp4, QK_MXFP4><<<num_blocks, CUDA_CPY_BLOCK_SIZE, 0, main_stream>>>(
+                src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13);
+        }
     } else if (src0->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_Q8_0) {
         ggml_cpy_f32_q8_0_cuda
                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);

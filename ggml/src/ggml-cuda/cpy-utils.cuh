@@ -14,6 +14,23 @@ static __device__ __forceinline__ int best_index_int8(int n, const int8_t * val,
     return x - val[mu-1] < val[mu] - x ? mu-1 : mu;
 }
 
+static __device__ void quantize_f32_q2_0_block(const float * __restrict__ x, block_q2_0 * __restrict__ y) {
+    float amax = 0;
+    for (int j = 0; j < QK2_0; ++j) {
+        amax = fmaxf(amax, fabsf(x[j]));
+    }
+    const float inv = amax > 0 ? 1.0f / amax : 0;
+    y->d = amax;
+    for (int j = 0; j < QK2_0 / 4; ++j) {
+        uint8_t packed = 0;
+        for (int k = 0; k < 4; ++k) {
+            const int q = max(0, min(3, int(roundf(x[j * 4 + k] * inv)) + 1));
+            packed |= q << (k * 2);
+        }
+        y->qs[j] = packed;
+    }
+}
+
 static __device__ void quantize_f32_q4_0_block(const float * __restrict__ x, block_q4_0 * __restrict__ y) {
     float amax = 0.0f;
     float vmax = 0.0f;
@@ -221,6 +238,14 @@ static __device__ void quantize_f32_mxfp4_block(const float * __restrict__ x, bl
     }
 }
 
+static __device__ void cpy_blck_f32_q2_0(const char * src, char * dst) {
+    quantize_f32_q2_0_block((const float *) src, (block_q2_0 *) dst);
+}
+
+static __device__ void cpy_blck_f32_mxfp4(const char * src, char * dst) {
+    quantize_f32_mxfp4_block((const float *) src, (block_mxfp4 *) dst);
+}
+
 // Wrapper functions for cpy.cu compatibility
 static __device__ void cpy_blck_f32_q4_0(const char * cxi, char * cdsti) {
     quantize_f32_q4_0_block((const float *)cxi, (block_q4_0 *)cdsti);
@@ -249,4 +274,39 @@ static __device__ void cpy_blck_f32_iq4_nl(const char * cxi, char * cdsti) {
 template<typename src_t, typename dst_t>
 static __device__ void cpy_1_scalar(const char * cxi, char * cdsti) {
     *(dst_t *) cdsti = ggml_cuda_cast<dst_t>(*(const src_t *) cxi);
+}
+
+static __device__ uint8_t nvfp4_scale_code(float value) {
+    if (!(value > 0.0f)) {
+        return 0;
+    }
+    const uint32_t bits = __float_as_uint(fminf(value, 448.0f));
+    int exponent = int((bits >> 23) & 255) - 127 + 7;
+    if (exponent <= 0) {
+        return (uint8_t) min(7, int(value*512.0f + 0.5f));
+    }
+    if (exponent >= 15) {
+        return 0x7e;
+    }
+    int mantissa = ((bits >> 20) & 7) + ((bits >> 19) & 1);
+    if (mantissa > 7) {
+        mantissa = 0;
+        if (++exponent >= 15) {
+            return 0x7e;
+        }
+    }
+    return (uint8_t) ((exponent << 3) | mantissa);
+}
+
+static __device__ int nvfp4_nearest(float value, float scale) {
+    int best = 0;
+    float error = fabsf(value);
+    for (int i = 1; i < 16; ++i) {
+        const float candidate = fabsf(__fsub_rn(__fmul_rn(scale, kvalues_mxfp4[i]), value));
+        if (candidate < error) {
+            best = i;
+            error = candidate;
+        }
+    }
+    return best;
 }

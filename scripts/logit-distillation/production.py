@@ -130,7 +130,7 @@ def main():
     publisher = Publisher() if not args.dry_run and env.get('HF_UPLOAD', '1') == '1' else None
     for path in (student, teacher, data):
         require(path.is_file(), f'Missing input: {path}')
-    for name in ('llama-extract-logits', 'llama-finetune-qlion'):
+    for name in ('llama-extract-logits', 'llama-kl-distill'):
         require((binary_dir / name).is_file(), f'Build {name} first.')
     inputs = {'student': identity(student), 'teacher': identity(teacher), 'data': identity(data), 'data_sha256': digest(data),
               'context': context, 'top_k': int(env['TOP_K']), 'temperature': float(env['TEMPERATURE']),
@@ -139,12 +139,12 @@ def main():
     require(inputs['max_windows'] >= 0, 'PROD_MAX_WINDOWS must be nonnegative.')
     require(0 < inputs['val_split'] < 1 and inputs['validation_windows'] > 0, 'Production requires held-out validation.')
     cache = root / f'teacher-top{inputs["top_k"]}-c{context}.dat'
-    common = ['--train-file', str(data), '--distill-cache', str(cache), '--distill-max-windows', str(inputs['max_windows']),
-              '--distill-validation-windows', str(inputs['validation_windows']), '--val-split', str(inputs['val_split']),
+    common = ['--train-file', str(data), '--teacher-cache', str(cache), '--max-windows', str(inputs['max_windows']),
+              '--validation-windows', str(inputs['validation_windows']), '--val-split', str(inputs['val_split']),
               '-c', str(context), '-b', str(context), '-np', '1', '-ngl', str(gpu_layers),
               '-t', str(threads), '-tb', str(threads), '-dthr', str(threads)]
-    extract = [str(binary_dir / 'llama-extract-logits'), '-m', str(teacher), '--distill-student', str(student),
-               '--distill-top-k', str(inputs['top_k']), '--distill-temperature', str(inputs['temperature']),
+    extract = [str(binary_dir / 'llama-extract-logits'), '-m', str(teacher), '--student-model', str(student),
+               '--top-k', str(inputs['top_k']), '--temp', str(inputs['temperature']),
                '-ub', str(extract_batch), *common]
     if args.dry_run:
         plan_log = subprocess.DEVNULL
@@ -152,7 +152,7 @@ def main():
         root.mkdir(parents=True, exist_ok=True)
         plan_log = (root / 'plan.log').open('ab')
     try:
-        result = subprocess.run([*extract, '--distill-plan'], stdout=subprocess.PIPE, stderr=plan_log, check=True)
+        result = subprocess.run([*extract, '--plan'], stdout=subprocess.PIPE, stderr=plan_log, check=True)
         plan = json.loads(result.stdout)
     finally:
         if plan_log != subprocess.DEVNULL:
@@ -160,7 +160,7 @@ def main():
     print(json.dumps({'stage': args.stage, 'plan': plan, 'cache': str(cache)}, indent=2), flush=True)
     require(plan['train_windows'] > 0 and plan['validation_windows'] > 0, 'No train or validation windows.')
     if args.stage == 'extract':
-        command = [*extract, '--distill-resume-extraction']
+        command = [*extract, '--resume-extraction']
         if args.dry_run:
             space_check(root, plan['cache_bytes'] + 2**30, True)
             print(shlex.join(command))
@@ -216,16 +216,16 @@ def main():
     require(0 <= warmup < steps and save_every >= 0 and eval_every >= 0, 'Invalid scheduler or checkpoint interval.')
     settings = {key: env[key] for key in ('TRAIN_UBATCH', 'EPOCHS', 'LR', 'LR_MIN', 'WARMUP_STEPS', 'SAVE_EVERY',
                                          'EVAL_EVERY', 'GRAD_ACCUM', 'TARGETS')}
-    settings.update({'inputs': inputs, 'cache_sha256': cache_manifest['sha256'], 'binary': identity(binary_dir / 'llama-finetune-qlion')})
+    settings.update({'inputs': inputs, 'cache_sha256': cache_manifest['sha256'], 'binary': identity(binary_dir / 'llama-kl-distill')})
     settings.update({'gpu_layers': gpu_layers, 'static_graph': static_graph})
-    command = [str(binary_dir / 'llama-finetune-qlion'), '-m', str(student), *common,
+    command = [str(binary_dir / 'llama-kl-distill'), '-m', str(student), *common,
                '-ub', str(train_batch), '--optimizer', 'qlion2', '--quant-type', 'q4_0,q8_0',
-               '--qat-targets', env['TARGETS'], '--freeze-layers', '0', '--qat-static-graph', static_graph,
+               '--targets', env['TARGETS'], '--freeze-layers', '0', '--static-graph', static_graph,
                '--grad-accum', str(accumulation), '--epochs', str(epochs), '-lr', env['LR'],
                '-lr-min', env['LR_MIN'], '--lr-scheduler', 'cosine', '--warmup-steps', str(warmup),
                '--save-every', str(save_every), '--eval-every', str(eval_every), '--eval-initial',
-               '--shuffle-dataset', '--verbose-loss', '--qat-out', str(run / 'final.gguf'),
-               '--qat-adapter-out', str(run / 'final.adapter.gguf')]
+               '--shuffle-dataset', '--verbose-loss', '--output', str(run / 'final.gguf'),
+               '--adapter-out', str(run / 'final.adapter.gguf')]
     resume = env.get('RESUME')
     if resume:
         checkpoint = Path(resume).resolve()
@@ -233,7 +233,7 @@ def main():
         require((run / 'run.json').is_file(), 'Resume requires the original RUN_ID and run manifest.')
         previous = json.loads((run / 'run.json').read_text())
         require({k: v for k, v in previous.items() if k != 'binary'} == {k: v for k, v in settings.items() if k != 'binary'}, 'Resume settings differ.')
-        command += ['--qat-resume', str(checkpoint)]
+        command += ['--resume-ckpt', str(checkpoint)]
     else:
         require(not run.exists(), 'Run already exists. Set a new RUN_ID or explicit RESUME.')
     sys.path.insert(0, str(repo / 'gguf-py'))

@@ -126,6 +126,8 @@ enum llama_example {
     LLAMA_EXAMPLE_FINETUNE,
     LLAMA_EXAMPLE_FINETUNE_QLORA,
     LLAMA_EXAMPLE_FINETUNE_QAT,
+    LLAMA_EXAMPLE_KL_DISTILL,
+    LLAMA_EXAMPLE_EXTRACT_LOGITS,
     LLAMA_EXAMPLE_FIT_PARAMS,
     LLAMA_EXAMPLE_RESULTS,
     LLAMA_EXAMPLE_EXPORT_GRAPH_OPS,
@@ -782,9 +784,9 @@ struct common_params {
     std::vector<const char *> qlion_adapter_paths;
     bool qlion_allow_compatible_base = false;
     std::string qat_quant_type = "mxfp4";
+    std::string train_targets;
     bool qat_grad_accumulator_cpu = false;
     bool qat_static_graph = false;
-    std::string qat_moe_gradient = "auto";
     int32_t grad_accum_steps = 1;
     std::string qat_momentum = "q8_0";
     std::string qat_residual = "q4_0";
@@ -1524,8 +1526,8 @@ inline void llm_add_n_cpu_ffn_overrides(int n, const char * ffn_regex, std::vect
 
 ggml_opt_dataset_t common_opt_dataset_init(struct llama_context * ctx, const std::vector<llama_token> & tokens, int64_t stride);
 
-// "adamw", "adamw_f16", "adamw_q8_0", "adamw_q6_k", "adamw_iq4_nl", "sgd", "qlion",
-// "qlion2", or "adamw_ste_qat" (case insensitive)
+// "adamw", "adamw_f16", "adamw_8bit", "adamw_q6_k", "adamw_iq4_nl", "sgd", "qlion",
+// "qlion2", "bada" (case insensitive)
 enum ggml_opt_optimizer_type common_opt_get_optimizer(const char *);
 
 //

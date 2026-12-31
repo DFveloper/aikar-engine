@@ -7,15 +7,15 @@ int main(int argc, char ** argv) {
         common_params params;
         params.escape = false;
         params.warmup = false;
-        if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_FINETUNE_QAT)) return 1;
+        if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_EXTRACT_LOGITS)) return 1;
         logit_distillation::require(!params.distill_cache.empty() && !params.distill_student.empty() && !params.train_file.empty(),
-                "--distill-cache, --distill-student and --train-file are required");
+                "--teacher-cache, --student-model and --train-file are required");
         logit_distillation::require(params.n_ctx > 0 && params.n_batch == params.n_ctx && params.n_ubatch > 0 &&
                 params.n_parallel == 1 && params.critical_token_mode == "none" && params.mtp_mode == "off",
                 "extraction requires -c N -b N, -np 1, no critical weighting or MTP");
         logit_distillation::require(params.distill_plan || !std::filesystem::exists(params.distill_cache), "output cache already exists");
         const bool resume = std::filesystem::exists(params.distill_cache + ".partial");
-        logit_distillation::require(params.distill_plan || !resume || params.distill_resume_extraction, "partial cache exists; use --distill-resume-extraction");
+        logit_distillation::require(params.distill_plan || !resume || params.distill_resume_extraction, "partial cache exists; use --resume-extraction");
         common_init();
         llama_backend_init();
         llama_numa_init(params.numa);

@@ -83,6 +83,8 @@ static std::vector<enum ggml_type> qat_weight_types(const std::string & selected
     for (const auto & name : string_split(selected, ",")) {
         enum ggml_type type = GGML_TYPE_COUNT;
         if (name == "mxfp4") type = GGML_TYPE_MXFP4;
+        if (name == "nvfp4") type = GGML_TYPE_NVFP4;
+        if (name == "bf16") type = GGML_TYPE_BF16;
         if (name == "q2_0") type = GGML_TYPE_Q2_0;
         if (name == "q4_0") type = GGML_TYPE_Q4_0;
         if (name == "q8_0") type = GGML_TYPE_Q8_0;
@@ -101,6 +103,7 @@ struct qat_param_filter_context {
     bool loop_only = false;
     int32_t freeze_layers = 0;
     bool tied_embedding = false;
+    std::vector<std::string> targets;
 };
 
 static bool qat_name_filter(const ggml_tensor * tensor, const qat_param_filter_context & filter) {
@@ -112,8 +115,9 @@ static bool qat_name_filter(const ggml_tensor * tensor, const qat_param_filter_c
         const long layer = std::strtol(tensor->name + 4, &end, 10);
         if (end != tensor->name + 4 && *end == '.' && layer >= 0 && layer < filter.freeze_layers) return false;
     }
-    if (filter.loop_only) return strncmp(tensor->name, "recurrent_adapter.", 18) == 0;
-    return true;
+    if (filter.loop_only && strncmp(tensor->name, "recurrent_adapter.", 18) != 0) return false;
+    return filter.targets.empty() || std::any_of(filter.targets.begin(), filter.targets.end(),
+        [tensor](const std::string & target) { return std::strstr(tensor->name, target.c_str()) != nullptr; });
 }
 
 static bool qat_param_filter(const ggml_tensor * tensor, void * userdata) {
@@ -263,6 +267,18 @@ static std::string qat_state_path(const std::string & model_path) {
     return model_path + ".qat-state.gguf";
 }
 
+static const char * qat_optimizer_name(const common_params & config) {
+    if (config.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) {
+        if (config.qat_momentum == "q4_0") {
+            return "bada";
+        }
+        if (config.qat_momentum == "q8_0" && !config.qat_adamw_group) {
+            return "adamw_8bit";
+        }
+    }
+    return ggml_opt_optimizer_name(config.optimizer);
+}
+
 static bool qat_save_state(
         struct llama_context * lctx,
         const std::string & model_path,
@@ -282,8 +298,11 @@ static bool qat_save_state(
     gguf_set_val_str(gctx, "general.type", "optimizer");
     const bool adamw_qat = config.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
     gguf_set_val_u32(gctx, "training.qat.version", 1);
+    if (config.qat_momentum == "q4_0" && config.qat_adamw_group == 8) {
+        gguf_set_val_str(gctx, "training.bada.genome", "4dfccdc7776d9c644eac");
+    }
     gguf_set_val_str(gctx, "training.qat.quant_type", quant_type.c_str());
-    gguf_set_val_str(gctx, "training.qat.optimizer", ggml_opt_optimizer_name(config.optimizer));
+    gguf_set_val_str(gctx, "training.qat.optimizer", qat_optimizer_name(config));
     gguf_set_val_u32(gctx, "training.qat.context_length", config.n_ctx);
     gguf_set_val_u32(gctx, "training.qat.parallel", config.n_parallel);
     gguf_set_val_u32(gctx, "training.qat.grad_accum_steps", config.grad_accum_steps);
@@ -334,7 +353,7 @@ static bool qat_save_state(
     }
     gguf_set_val_u32(gctx, "training.dataset.window_stride", std::max(1, loop_only ? config.n_ctx : config.n_ctx / 2));
     gguf_set_val_str(gctx, "training.qat.momentum_type", adamw_qat ? ggml_type_name(llama_opt_qat_state_momentum(lctx, 0)->type) : all_float ? "f32" : all_quantized ? momentum_type_name : "per_tensor");
-    gguf_set_val_str(gctx, "training.qat.residual_type", adamw_qat ? "f32" : all_float ? "none" : all_quantized ? residual_type_name : "per_tensor");
+    gguf_set_val_str(gctx, "training.qat.residual_type", adamw_qat ? ggml_type_name(llama_opt_qat_state_residual(lctx, 0)->type) : all_float ? "none" : all_quantized ? residual_type_name : "per_tensor");
     gguf_set_val_i64(gctx, "training.qat.state_count", count);
     gguf_set_val_i64(gctx, "training.optimizer.step", llama_opt_step(lctx));
     gguf_set_val_i64(gctx, "training.scheduler.step", schedule_step);
@@ -432,6 +451,16 @@ static bool qat_load_state(
         LOG_ERR("cannot open %s\n", path.c_str());
         return false;
     }
+    if (config.qat_momentum == "q4_0" && config.qat_adamw_group == 8) {
+        const int genome_key = gguf_find_key(gctx, "training.bada.genome");
+        if (genome_key < 0 || gguf_get_kv_type(gctx, genome_key) != GGUF_TYPE_STRING ||
+            std::strcmp(gguf_get_val_str(gctx, genome_key), "4dfccdc7776d9c644eac") != 0) {
+            LOG_ERR("checkpoint BADA genome does not match\n");
+            gguf_free(gctx);
+            ggml_free(data_ctx);
+            return false;
+        }
+    }
     const int group_key = gguf_find_key(gctx, "training.qat.adamw.group");
     const int rebuild_key = gguf_find_key(gctx, "training.qat.adamw.reconstruct");
     const int adamw_beta1 = gguf_find_key(gctx, "training.qat.adamw.beta1");
@@ -512,12 +541,17 @@ static bool qat_load_state(
         gguf_get_kv_type(gctx, lr_tau) == GGUF_TYPE_FLOAT32 &&
         gguf_get_kv_type(gctx, lr_warmup) == GGUF_TYPE_UINT32;
     const int optimizer_key = gguf_find_key(gctx, "training.qat.optimizer");
-    if (optimizer_key >= 0 && (gguf_get_kv_type(gctx, optimizer_key) != GGUF_TYPE_STRING ||
-        std::strcmp(gguf_get_val_str(gctx, optimizer_key), ggml_opt_optimizer_name(config.optimizer)) != 0)) {
-        LOG_ERR("checkpoint optimizer does not match --optimizer\n");
-        gguf_free(gctx);
-        ggml_free(data_ctx);
-        return false;
+    if (optimizer_key >= 0) {
+        const bool string_value = gguf_get_kv_type(gctx, optimizer_key) == GGUF_TYPE_STRING;
+        std::string name = string_value ? gguf_get_val_str(gctx, optimizer_key) : "";
+        if (name == "adamw_ste_qat") name = "adamw";
+        if (name == "adamw_q8_0") name = "adamw_8bit";
+        if (!string_value || name != qat_optimizer_name(config)) {
+            LOG_ERR("checkpoint optimizer does not match --optimizer\n");
+            gguf_free(gctx);
+            ggml_free(data_ctx);
+            return false;
+        }
     }
     const int beta1_key = gguf_find_key(gctx, "training.qat.beta1");
     const int beta2_key = gguf_find_key(gctx, "training.qat.beta2");
@@ -525,7 +559,7 @@ static bool qat_load_state(
             gguf_get_val_f32(gctx, beta1_key) != config.qat_beta1)) ||
         (beta2_key >= 0 && (gguf_get_kv_type(gctx, beta2_key) != GGUF_TYPE_FLOAT32 ||
             gguf_get_val_f32(gctx, beta2_key) != config.qat_beta2))) {
-        LOG_ERR("checkpoint QLion beta settings differ from --qat-beta1/--qat-beta2\n");
+        LOG_ERR("checkpoint QLion beta settings differ from --beta1/--beta2\n");
         gguf_free(gctx);
         ggml_free(data_ctx);
         return false;
@@ -670,6 +704,30 @@ static bool qat_load_state(
                     gguf_free(gctx);
                     ggml_free(data_ctx);
                     return false;
+                }
+                if (config.qat_momentum == "q4_0") {
+                    bool valid = true;
+                    if (state == 0) {
+                        for (size_t j = 0; j + sizeof(float) <= chunk; j += sizeof(float)) {
+                            float value;
+                            memcpy(&value, data.data() + j, sizeof(value));
+                            valid = valid && std::isfinite(value);
+                        }
+                    } else {
+                        const size_t stride = state == 2 ? 2 : config.qat_adamw_group == 8 ? 18 : 34;
+                        for (size_t j = (stride - offset % stride) % stride; j + 2 <= chunk; j += stride) {
+                            ggml_fp16_t value;
+                            memcpy(&value, data.data() + j, sizeof(value));
+                            const float decoded = ggml_fp16_to_fp32(value);
+                            valid = valid && std::isfinite(decoded) && (state != 2 || decoded >= 0);
+                        }
+                    }
+                    if (!valid) {
+                        LOG_ERR("nonfinite BADA checkpoint state for %s\n", param->name);
+                        gguf_free(gctx);
+                        ggml_free(data_ctx);
+                        return false;
+                    }
                 }
                 if (!adamw_qat && adaptive_lr_state && state == 2) {
                     float lr[2];
@@ -888,6 +946,9 @@ struct qat_callback_context {
     int64_t search_used = 0;
     int64_t search_window = 0;
     int64_t last_completed_window = 0;
+    int64_t throughput_window = 0;
+    int64_t throughput_supervised = 0;
+    int64_t throughput_previous_us = 0;
 };
 
 struct qat_stop_requested {};
@@ -1153,6 +1214,12 @@ static void qat_epoch_callback(
         return;
     }
     g_qat_callback->last_observed_step = step;
+    const int64_t complete = g_qat_callback->window_start + ibatch / g_qat_callback->ubatches_per_window;
+    const auto * labels = static_cast<const int32_t *>(ggml_opt_dataset_labels(dataset)->data);
+    const int64_t context = ggml_opt_dataset_labels(dataset)->ne[0];
+    g_qat_callback->throughput_supervised += std::count_if(labels + g_qat_callback->throughput_window * context,
+        labels + complete * context, [](int32_t token) { return token >= 0; });
+    g_qat_callback->throughput_window = complete;
     if (g_qat_callback->search_budget > 0) {
         if (ibatch % g_qat_callback->ubatches_per_window != 0) {
             throw std::runtime_error("parabolic search must finish a complete training window");
@@ -1173,6 +1240,14 @@ static void qat_epoch_callback(
             g_qat_callback->update_loss, 100.0 * accuracy, (double) g_qat_callback->schedule->current_lr);
         g_qat_callback->update_loss = 0.0;
     }
+    const int64_t measured_us = ggml_time_us();
+    const double elapsed = (measured_us - t_start_us) * 1e-6;
+    const int64_t input_tokens = ibatch * g_qat_callback->params->n_ubatch;
+    const int64_t step_us = measured_us - (g_qat_callback->throughput_previous_us ? g_qat_callback->throughput_previous_us : t_start_us);
+    g_qat_callback->throughput_previous_us = measured_us;
+    LOG_INF("throughput: step=%ld input_tokens=%ld supervised_tokens=%ld elapsed_s=%.6f input_tok_s=%.3f supervised_tok_s=%.3f step_us=%ld\n",
+        (long) step, (long) input_tokens, (long) g_qat_callback->throughput_supervised, elapsed,
+        elapsed > 0 ? input_tokens / elapsed : 0, elapsed > 0 ? g_qat_callback->throughput_supervised / elapsed : 0, (long) step_us);
     const bool window_complete = ibatch > 0 && ibatch % g_qat_callback->ubatches_per_window == 0;
     if (window_complete) {
         g_qat_callback->last_completed_window = g_qat_callback->window_start + ibatch / g_qat_callback->ubatches_per_window;
@@ -1248,13 +1323,28 @@ static void qat_epoch_callback(
 
 static void qat_print_memory(struct llama_context * lctx, const struct qat_model_info & model_info) {
     uint64_t master_bytes = 0;
+    uint64_t parameters = 0;
+    uint64_t state_buffer_bytes = 0;
+    uint64_t state_device_buffer_bytes = 0;
+    std::vector<ggml_backend_buffer_t> state_buffers;
     uint64_t momentum_bytes = 0;
     uint64_t residual_bytes = 0;
     uint64_t dense_gradient_bytes = 0;
     uint64_t lr_scale_bytes = 0;
     uint64_t sparse_gradient_bytes = 0;
     for (int64_t i = 0; i < llama_opt_qat_state_count(lctx); ++i) {
-        if (auto * master = llama_opt_qat_state_master(lctx, i)) master_bytes += ggml_nbytes(master);
+        parameters += ggml_nelements(llama_opt_qat_state_param(lctx, i));
+        auto * state_buffer = llama_opt_qat_state_momentum(lctx, i)->buffer;
+        if (std::find(state_buffers.begin(), state_buffers.end(), state_buffer) == state_buffers.end()) {
+            state_buffers.push_back(state_buffer);
+            state_buffer_bytes += ggml_backend_buffer_get_size(state_buffer);
+            if (!ggml_backend_buffer_is_host(state_buffer)) {
+                state_device_buffer_bytes += ggml_backend_buffer_get_size(state_buffer);
+            }
+        }
+        if (auto * master = llama_opt_qat_state_master(lctx, i)) {
+            if (master->data != llama_opt_qat_state_param(lctx, i)->data) master_bytes += ggml_nbytes(master);
+        }
         momentum_bytes += ggml_nbytes(llama_opt_qat_state_momentum(lctx, i));
         if (auto * residual = llama_opt_qat_state_residual(lctx, i)) residual_bytes += ggml_nbytes(residual);
         const auto * lr_scale = llama_opt_qat_state_lr_scale(lctx, i);
@@ -1287,6 +1377,12 @@ static void qat_print_memory(struct llama_context * lctx, const struct qat_model
             device_used_bytes = total_bytes - free_bytes;
         }
     }
+    const uint64_t state_bytes = momentum_bytes + residual_bytes;
+    const uint64_t payload_bytes = master_bytes + state_bytes + lr_scale_bytes;
+    LOG_INF("optimizer_state: parameters=%llu packed_bytes=%llu actual_bpw=%.9f state_and_master_buffer_bytes=%llu device_state_and_master_buffer_bytes=%llu alignment_bytes=%llu master_bytes=%llu\n",
+        (unsigned long long) parameters, (unsigned long long) state_bytes, parameters ? 8.0 * state_bytes / parameters : 0,
+        (unsigned long long) state_buffer_bytes, (unsigned long long) state_device_buffer_bytes,
+        (unsigned long long) (state_buffer_bytes >= payload_bytes ? state_buffer_bytes - payload_bytes : 0), (unsigned long long) master_bytes);
     LOG_INF("memory: base_quantized=%llu master_f32=%llu momentum=%llu residual=%llu lr_scale=%llu dense_gradient_q8_0=%llu sparse_gradient_q8_0=%llu nonquantized_model=%llu context=%llu compute_workspace=%llu persistent_qat=%llu device_used=%zu\n",
         (unsigned long long) model_info.quantized_bytes, (unsigned long long) master_bytes, (unsigned long long) momentum_bytes,
         (unsigned long long) residual_bytes, (unsigned long long) lr_scale_bytes, (unsigned long long) dense_gradient_bytes,
@@ -1302,7 +1398,7 @@ static void distillation_limit_dataset(ggml_opt_dataset_t & dataset, int64_t & s
     if ((!limit && !validation_limit) || !dataset) return;
     const int64_t total = ggml_opt_dataset_ndata(dataset);
     const int64_t train = limit ? std::min<int64_t>(limit, split) : split;
-    const int64_t available_val = limit ? std::min<int64_t>(limit, total - split) : total - split;
+    const int64_t available_val = validation_limit ? total - split : limit ? std::min<int64_t>(limit, total - split) : total - split;
     const int64_t val = validation_limit ? std::min<int64_t>(validation_limit, available_val) : available_val;
     const int64_t context = ggml_opt_dataset_data(dataset)->ne[0];
     ggml_opt_dataset_t subset = ggml_opt_dataset_init(GGML_TYPE_I32, GGML_TYPE_I32, context, context, train + val, 1);
@@ -1328,14 +1424,25 @@ int main(int argc, char ** argv) {
     params.escape = false;
     params.optimizer = GGML_OPT_OPTIMIZER_TYPE_QLION_QAT;
     for (int i = 1; i + 1 < argc; ++i) {
-        if (strcmp(argv[i], "--qat-resume") == 0) {
+        if (strcmp(argv[i], "--resume-ckpt") == 0) {
             params.model.path = argv[i + 1];
             break;
         }
     }
-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_FINETUNE_QAT)) {
+#ifdef LLAMA_KL_DISTILL
+    constexpr llama_example example = LLAMA_EXAMPLE_KL_DISTILL;
+#else
+    constexpr llama_example example = LLAMA_EXAMPLE_FINETUNE_QAT;
+#endif
+    if (!common_params_parse(argc, argv, params, example)) {
         return 1;
     }
+#ifdef LLAMA_KL_DISTILL
+    if (params.distill_cache.empty()) {
+        LOG_ERR("--teacher-cache is required for KL distillation\n");
+        return 1;
+    }
+#endif
     uint64_t stop_at_unix = 0;
     if (const char * stop_env = std::getenv("QAT_STOP_AT_UNIX")) {
         errno = 0;
@@ -1369,15 +1476,30 @@ int main(int argc, char ** argv) {
         return 1;
     }
     if (params.qat_out.empty() && params.qat_adapter_out.empty()) {
-        LOG_ERR("adapter-only saving requires --qat-adapter-out\n");
+        LOG_ERR("adapter-only saving requires --adapter-out\n");
         return 1;
     }
     if (params.grpo_mode || !params.lora_adapters.empty()) {
         LOG_ERR("training does not accept GRPO or LoRA adapters\n");
         return 1;
     }
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT && !params.qat_adamw_group) {
+        params.qat_momentum = "f32";
+    }
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0) {
+        params.optimizer = GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
+        params.qat_momentum = "q8_0";
+        params.qat_adamw_group = 0;
+    }
+    if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_BADA) {
+        params.optimizer = GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
+        params.qat_momentum = "q4_0";
+        params.qat_adamw_group = 8;
+        params.qat_adamw_reconstruct = false;
+        LOG_INF("BADA mode: Gen57 6.5 bpw\n");
+    }
     if (!ggml_opt_optimizer_is_qat(params.optimizer)) {
-        LOG_ERR("training only supports --optimizer qlion, qlion2, or adamw_ste_qat\n");
+        LOG_ERR("training only supports --optimizer qlion, qlion2, adamw, adamw_8bit, or bada\n");
         return 1;
     }
     if (params.qat_adamw_reconstruct && !params.qat_adamw_group) {
@@ -1415,7 +1537,7 @@ int main(int argc, char ** argv) {
         return 1;
     }
     LOG_INF("optimizer=%s beta1=%.9g beta2=%.9g lr_scale_unit=%d tau=%.9g lr_scale_warmup=%d\n",
-            ggml_opt_optimizer_name(params.optimizer), params.qat_beta1, params.qat_beta2,
+            qat_optimizer_name(params), adamw_ste ? params.qat_adamw_beta1 : params.qat_beta1, adamw_ste ? params.qat_adamw_beta2 : params.qat_beta2,
             params.qat_lr_scale_unit, params.qat_lr_scale_tau, params.qat_lr_scale_warmup);
     if (params.n_ctx <= 0 || params.n_batch != params.n_ctx || params.n_ubatch <= 0) {
         LOG_ERR("training requires explicit -c N -b N with positive -ub M\n");
@@ -1451,7 +1573,13 @@ int main(int argc, char ** argv) {
         LOG_ERR("invalid --quant-type list\n");
         return 1;
     }
-    qat_param_filter_context qat_filter { &weight_types, false, params.lora_freeze_layers, false };
+    if (!adamw_ste && (std::find(weight_types.begin(), weight_types.end(), GGML_TYPE_BF16) != weight_types.end() ||
+            std::find(weight_types.begin(), weight_types.end(), GGML_TYPE_NVFP4) != weight_types.end())) {
+        LOG_ERR("BF16 and NVFP4 weights require AdamW STE or BADA\n");
+        return 1;
+    }
+    qat_param_filter_context qat_filter { &weight_types, false, params.lora_freeze_layers, false, {} };
+    if (!params.train_targets.empty()) qat_filter.targets = string_split(params.train_targets, ",");
     struct qat_model_info model_info;
     if (!qat_inspect_model(params.model.path, weight_types, model_info, qat_filter)) {
         return 1;
@@ -1659,7 +1787,7 @@ int main(int argc, char ** argv) {
         &params.lr, params.lr_scheduler, params.warmup_steps, params.warmup_init_ratio,
         params.lr_decay_steps, 0, 0
     };
-    const enum ggml_type qat_momentum_type = params.qat_momentum == "iq4_nl" ? GGML_TYPE_IQ4_NL :
+    const enum ggml_type qat_momentum_type = params.qat_momentum == "q4_0" ? GGML_TYPE_Q4_0 : params.qat_momentum == "iq4_nl" ? GGML_TYPE_IQ4_NL :
         params.qat_momentum == "bf16" ? GGML_TYPE_BF16 : params.qat_momentum == "f32" ? GGML_TYPE_F32 : GGML_TYPE_Q8_0;
     const enum ggml_type qat_residual_type = params.qat_residual == "iq4_nl" ? GGML_TYPE_IQ4_NL :
         params.qat_residual == "q8_0" ? GGML_TYPE_Q8_0 : GGML_TYPE_Q4_0;
@@ -1687,8 +1815,6 @@ int main(int argc, char ** argv) {
     if (qat_filter.loop_only) llama_opt_set_weight_streaming(lctx, true);
     llama_opt_init(lctx, model, opt_params);
     llama_opt_set_graph_reuse(lctx, params.qat_static_graph);
-    if (params.qat_moe_gradient != "auto") llama_opt_set_moe_fused(lctx, params.qat_moe_gradient != "dense");
-    llama_opt_set_moe_compact(lctx, params.qat_moe_gradient == "compact");
     if (params.qat_static_graph) {
         LOG_INF("graph: reuse requested; compatible CPU full-sequence single-stream steps are eligible; shape changes rebuild the graph\n");
     }
@@ -1757,7 +1883,7 @@ int main(int argc, char ** argv) {
     }
     const int64_t windows_per_update = (int64_t) params.n_parallel * params.grad_accum_steps;
     schedule.total_steps = ((idata_split - 1) / windows_per_update + 1) * params.lr.epochs;
-    if (schedule.total_steps <= 0 || params.warmup_steps > schedule.total_steps) {
+    if ((params.lr.epochs > 0 && schedule.total_steps <= 0) || params.warmup_steps > schedule.total_steps) {
         LOG_ERR("invalid schedule: warmup_steps=%d total_steps=%ld\n", params.warmup_steps, (long) schedule.total_steps);
         return 1;
     }
@@ -1829,6 +1955,9 @@ int main(int argc, char ** argv) {
         callback_ctx.window_start = start;
         callback_ctx.search_window = start;
         callback_ctx.last_completed_window = start;
+        callback_ctx.throughput_window = start;
+        callback_ctx.throughput_supervised = 0;
+        callback_ctx.throughput_previous_us = 0;
         bool stopped_early = false;
         try {
             llama_opt_epoch_range(lctx, dataset, result_train, result_eval, start, idata_split,

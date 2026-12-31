@@ -1,0 +1,195 @@
+{
+  "log": "resume-thermal-telemetry.csv",
+  "sample_interval_s": 5,
+  "gpu_index_note": "nvidia-smi indices1 and2 correspond to benchmark GPU0 and GPU1",
+  "samples": {
+    "1": 647,
+    "2": 647
+  },
+  "sw_thermal_slowdown_active_samples": {
+    "1": 80,
+    "2": 83
+  },
+  "max_temp_c": {
+    "1": 82,
+    "2": 83
+  },
+  "per_run": [
+    {
+      "group": "max-batch-equal-time",
+      "mode": "adamw",
+      "parallel": 94,
+      "lr": 0.001,
+      "final_step": 89,
+      "max_temp_c": 74,
+      "median_active_clock_mhz": 997,
+      "active_below_900_percent": 1.4,
+      "peak_mib": 15904
+    },
+    {
+      "group": "max-batch-equal-time",
+      "mode": "bada",
+      "parallel": 95,
+      "lr": 0.001,
+      "final_step": 85,
+      "max_temp_c": 81,
+      "median_active_clock_mhz": 997,
+      "active_below_900_percent": 19.2,
+      "peak_mib": 15988
+    },
+    {
+      "group": "max-batch-equal-time",
+      "mode": "bada9",
+      "parallel": 95,
+      "lr": 0.001,
+      "final_step": 84,
+      "max_temp_c": 77,
+      "median_active_clock_mhz": 997,
+      "active_below_900_percent": 3.3,
+      "peak_mib": 15966
+    },
+    {
+      "group": "max-batch-equal-time",
+      "mode": "int8",
+      "parallel": 94,
+      "lr": 0.001,
+      "final_step": 80,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 915.0,
+      "active_below_900_percent": 45.6,
+      "peak_mib": 15840
+    },
+    {
+      "group": "shared-lr-equal-work-repeat",
+      "mode": "adamw",
+      "parallel": 92,
+      "lr": 0.001,
+      "final_step": 20,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 795,
+      "active_below_900_percent": 71.1,
+      "peak_mib": 15572
+    },
+    {
+      "group": "shared-lr-equal-work-repeat",
+      "mode": "bada",
+      "parallel": 92,
+      "lr": 0.001,
+      "final_step": 20,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 802.0,
+      "active_below_900_percent": 73.6,
+      "peak_mib": 15494
+    },
+    {
+      "group": "shared-lr-equal-work-repeat",
+      "mode": "bada9",
+      "parallel": 92,
+      "lr": 0.001,
+      "final_step": 20,
+      "max_temp_c": 81,
+      "median_active_clock_mhz": 997,
+      "active_below_900_percent": 15.9,
+      "peak_mib": 15474
+    },
+    {
+      "group": "shared-lr-equal-work-repeat",
+      "mode": "int8",
+      "parallel": 92,
+      "lr": 0.001,
+      "final_step": 20,
+      "max_temp_c": 80,
+      "median_active_clock_mhz": 997.0,
+      "active_below_900_percent": 13.0,
+      "peak_mib": 15508
+    },
+    {
+      "group": "lr-grid",
+      "mode": "adamw",
+      "parallel": 92,
+      "lr": 0.0003,
+      "final_step": 20,
+      "max_temp_c": 82,
+      "median_active_clock_mhz": 885,
+      "active_below_900_percent": 54.6,
+      "peak_mib": 15572
+    },
+    {
+      "group": "lr-grid",
+      "mode": "bada",
+      "parallel": 92,
+      "lr": 0.0003,
+      "final_step": 20,
+      "max_temp_c": 82,
+      "median_active_clock_mhz": 847,
+      "active_below_900_percent": 63.6,
+      "peak_mib": 15494
+    },
+    {
+      "group": "lr-grid",
+      "mode": "adamw",
+      "parallel": 92,
+      "lr": 0.003,
+      "final_step": 20,
+      "max_temp_c": 82,
+      "median_active_clock_mhz": 847.0,
+      "active_below_900_percent": 58.6,
+      "peak_mib": 15572
+    },
+    {
+      "group": "lr-grid",
+      "mode": "bada",
+      "parallel": 92,
+      "lr": 0.003,
+      "final_step": 20,
+      "max_temp_c": 82,
+      "median_active_clock_mhz": 832,
+      "active_below_900_percent": 67.5,
+      "peak_mib": 15494
+    },
+    {
+      "group": "lr-grid",
+      "mode": "bada9",
+      "parallel": 92,
+      "lr": 0.0003,
+      "final_step": 20,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 840,
+      "active_below_900_percent": 63.2,
+      "peak_mib": 15474
+    },
+    {
+      "group": "lr-grid",
+      "mode": "int8",
+      "parallel": 92,
+      "lr": 0.0003,
+      "final_step": 20,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 802.0,
+      "active_below_900_percent": 70.7,
+      "peak_mib": 15508
+    },
+    {
+      "group": "lr-grid",
+      "mode": "bada9",
+      "parallel": 92,
+      "lr": 0.003,
+      "final_step": 20,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 885,
+      "active_below_900_percent": 52.2,
+      "peak_mib": 15474
+    },
+    {
+      "group": "lr-grid",
+      "mode": "int8",
+      "parallel": 92,
+      "lr": 0.003,
+      "final_step": 20,
+      "max_temp_c": 83,
+      "median_active_clock_mhz": 810.0,
+      "active_below_900_percent": 68.8,
+      "peak_mib": 15508
+    }
+  ]
+}

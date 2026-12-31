@@ -18901,3 +18901,6 @@
 "CUDA0","MUL_MAT_ID_WEIGHTED_SUM","type_a=q4_0,type_b=f32,n_mats=16,n_used=8,m=257,n=64,k=704","support","1","yes","CUDA"
 "CUDA0","MUL_MAT_ID_WEIGHTED_SUM","type_a=q4_0,type_b=f32,n_mats=16,n_used=2,m=257,n=256,k=704","support","1","yes","CUDA"
 "CUDA0","MUL_MAT_ID_WEIGHTED_SUM","type_a=q4_0,type_b=f32,n_mats=16,n_used=8,m=257,n=256,k=704","support","1","yes","CUDA"
+"CUDA0","SIGMOID_BACK","type=f32,ne=[64,5,4,3],strided=0","support","1","yes","CUDA"
+"CUDA0","SIGMOID_BACK","type=f32,ne=[64,5,4,3],strided=1","support","1","yes","CUDA"
+"CUDA0","SIGMOID_BACK","type=f16,ne=[64,5,4,3],strided=1","support","0","no","CUDA"

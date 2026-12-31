@@ -1399,6 +1399,31 @@ bool common_params_parse(int argc, char ** argv, common_params & params, llama_e
             common_params_print_completion(ctx_arg);
             exit(0);
         }
+        if (ex == LLAMA_EXAMPLE_FINETUNE_QLORA || ex == LLAMA_EXAMPLE_FINETUNE_QAT || ex == LLAMA_EXAMPLE_KL_DISTILL) {
+            params.kv_cache_training = params.cache_type_k_set || params.cache_type_v_set ||
+                params.kv_turboquant_bits != 0 || params.kv_turboquant_bits_swa != 0 ||
+                params.cache_type_k_local != GGML_TYPE_COUNT || params.cache_type_v_local != GGML_TYPE_COUNT ||
+                params.cache_type_k_global != GGML_TYPE_COUNT || params.cache_type_v_global != GGML_TYPE_COUNT ||
+                params.cache_hadamard_k || params.cache_hadamard_v || params.cache_hadamard_k_local ||
+                params.cache_hadamard_v_local || params.cache_hadamard_k_global || params.cache_hadamard_v_global;
+            if (!params.kv_cache_training) {
+                params.cache_type_k = GGML_TYPE_F32;
+                params.cache_type_v = GGML_TYPE_F32;
+            }
+        }
+        if ((ex == LLAMA_EXAMPLE_FINETUNE_QAT || ex == LLAMA_EXAMPLE_KL_DISTILL) && params.optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW) {
+            params.optimizer = GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
+        }
+        if (ex == LLAMA_EXAMPLE_KL_DISTILL || ex == LLAMA_EXAMPLE_EXTRACT_LOGITS) {
+            params.distill_temperature = params.sampling.temp;
+            params.distill_top_k = params.sampling.top_k;
+            if (!std::isfinite(params.distill_temperature) || params.distill_temperature < 0.01f || params.distill_temperature > 100) {
+                throw std::invalid_argument("--temp must be in [0.01, 100]");
+            }
+            if (params.distill_top_k <= 0 || params.distill_top_k > 65536) {
+                throw std::invalid_argument("--top-k must be in [1, 65536]");
+            }
+        }
         params.lr.init();
     } catch (const std::invalid_argument & ex) {
         fprintf(stderr, "%s\n", ex.what());
@@ -1491,6 +1516,13 @@ __attribute__((optnone))
 __attribute__((optimize("O0")))
 #endif
 common_params_context common_params_parser_init(common_params & params, llama_example ex, void(*print_usage)(int, char **)) {
+    const bool native_training = ex == LLAMA_EXAMPLE_FINETUNE_QAT || ex == LLAMA_EXAMPLE_KL_DISTILL;
+    const bool distillation = ex == LLAMA_EXAMPLE_KL_DISTILL || ex == LLAMA_EXAMPLE_EXTRACT_LOGITS;
+    if (distillation) {
+        params.sampling.temp = params.distill_temperature;
+        params.sampling.top_k = params.distill_top_k;
+    }
+
     // per-example default params
     // we define here to make sure it's included in llama-gen-docs
     if (ex == LLAMA_EXAMPLE_COMPLETION) {
@@ -2214,7 +2246,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling());
     add_opt(common_arg(
         {"--temp", "--temperature"}, "N",
-        string_format("temperature (default: %.2f)", (double)params.sampling.temp),
+        string_format(distillation ? "teacher temperature (default: %.2f; KL training uses cache metadata)" : "temperature (default: %.2f)", (double)params.sampling.temp),
         [](common_params & params, const std::string & value) {
             params.sampling.temp = std::stof(value);
             params.sampling.temp = std::max(params.sampling.temp, 0.0f);
@@ -2223,7 +2255,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_sampling().set_env("LLAMA_ARG_TEMPERATURE"));
     add_opt(common_arg(
         {"--top-k"}, "N",
-        string_format("top-k sampling (default: %d, 0 = disabled)", params.sampling.top_k),
+        string_format(distillation ? "teacher classes to cache (default: %d; KL training uses cache metadata)" : "top-k sampling (default: %d, 0 = disabled)", params.sampling.top_k),
         [](common_params & params, int value) {
             params.sampling.top_k = value;
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_K;
@@ -3366,7 +3398,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
         // we define this arg on both COMMON and EXPORT_LORA, so when showing help message of export-lora, it will be categorized as "example-specific" arg
-    ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA}).set_excludes({LLAMA_EXAMPLE_FINETUNE_QAT}));
+    ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA}).set_excludes({LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL}));
     add_opt(common_arg(
         {"--lora-scaled"}, "FNAME:SCALE,...",
         "path to LoRA adapter with user defined scaling (format: FNAME:SCALE,...)\n"
@@ -3381,7 +3413,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
         // we define this arg on both COMMON and EXPORT_LORA, so when showing help message of export-lora, it will be categorized as "example-specific" arg
-    ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA}).set_excludes({LLAMA_EXAMPLE_FINETUNE_QAT}));
+    ).set_examples({LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_EXPORT_LORA}).set_excludes({LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL}));
     add_opt(common_arg(
         {"--control-vector"}, "FNAME",
         "add a control vector\nnote: use comma-separated values to add multiple control vectors",
@@ -4188,7 +4220,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_MTMD,
                     LLAMA_EXAMPLE_FINETUNE_QLORA,
-                    LLAMA_EXAMPLE_FINETUNE_QAT}).set_env("LLAMA_ARG_JINJA"));
+                    LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS}).set_env("LLAMA_ARG_JINJA"));
     add_opt(common_arg(
         {"--prompt-hints"}, "[on|off]",
         string_format("add tool-choice hints to chat prompts ('on' or 'off', default: '%s')", params.prompt_hints ? "on" : "off"),
@@ -4286,7 +4318,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_MTMD,
                     LLAMA_EXAMPLE_FINETUNE_QLORA,
-                    LLAMA_EXAMPLE_FINETUNE_QAT}).set_env("LLAMA_ARG_CHAT_TEMPLATE"));
+                    LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS}).set_env("LLAMA_ARG_CHAT_TEMPLATE"));
     add_opt(common_arg(
         {"--chat-template-file"}, "JINJA_TEMPLATE_FILE",
         string_format(
@@ -4300,7 +4332,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_examples({LLAMA_EXAMPLE_COMPLETION, LLAMA_EXAMPLE_CLI, LLAMA_EXAMPLE_SERVER,
                     LLAMA_EXAMPLE_FINETUNE_QLORA,
-                    LLAMA_EXAMPLE_FINETUNE_QAT}).set_env("LLAMA_ARG_CHAT_TEMPLATE_FILE"));
+                    LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS}).set_env("LLAMA_ARG_CHAT_TEMPLATE_FILE"));
     add_opt(common_arg(
         {"--skip-chat-parsing"},
         {"--no-skip-chat-parsing"},
@@ -5179,27 +5211,27 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         { "-lr", "--learning-rate" }, "ALPHA",
         string_format("adamw or sgd optimizer alpha (default: %.2g); note: sgd alpha recommended ~10x (no momentum)", (double) params.lr.lr0),
         [](common_params & params, const std::string & value) { params.lr.lr0 = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg({ "-lr-min", "--learning-rate-min" }, "ALPHA",
         string_format("(if >0) final learning rate after decay (if -decay-epochs is set, default=%.2g)",
             (double) params.lr.lr_min),
         [](common_params & params, const std::string & value) { params.lr.lr_min = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"-decay-epochs", "--learning-rate-decay-epochs"}, "ALPHA",
         string_format("(if >0) decay learning rate to -lr-min after this many epochs (exponential decay, default=%.2g)", (double) params.lr.decay_epochs),
         [](common_params & params, const std::string & value) { params.lr.decay_epochs = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"-wd", "--weight-decay"}, "WD",
         string_format("adamw or sgd optimizer weight decay (0 is off; recommend very small e.g. 1e-9) (default: %.2g).", (double) params.lr.wd),
         [](common_params & params, const std::string & value) { params.lr.wd = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"-val-split", "--val-split"}, "FRACTION",
         string_format("fraction of data to use as validation set for training (default: %.2g).", (double) params.val_split),
         [](common_params & params, const std::string & value) { params.val_split = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     // qlora flags
     add_opt(common_arg(
         {"--lora-rank"}, "N",
@@ -5212,12 +5244,19 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) { params.lora_alpha = std::stof(value); }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA }));
     add_opt(common_arg(
-        {"--lora-targets"}, "SUBSTRINGS",
-        string_format("comma-separated substrings of tensor names to add LoRA to (default: %s)", params.lora_targets.c_str()),
-        [](common_params & params, const std::string & value) { params.lora_targets = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA }));
+        {"--targets"}, "SUBSTRINGS",
+        "comma-separated trainable tensor name substrings (default: automatic native targets, standard LoRA projections)",
+        [](common_params & params, const std::string & value) {
+            const auto targets = string_split(value, ",");
+            if (targets.empty() || std::any_of(targets.begin(), targets.end(), [](const std::string & target) { return target.empty(); })) {
+                throw std::invalid_argument("--targets requires nonempty tensor name substrings");
+            }
+            params.lora_targets = value;
+            params.train_targets = value;
+        }
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--lora-out"}, "FNAME",
+        {"-o", "--output"}, "FNAME",
         string_format("output LoRA adapter GGUF path (default: %s)", params.lora_out.c_str()),
         [](common_params & params, const std::string & value) { params.lora_out = value; }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA }));
@@ -5230,27 +5269,27 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.mtp_mode = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-model"}, "FNAME",
         "Gemma MTP assistant GGUF used with the target --model",
         [](common_params & params, const std::string & value) { params.mtp_model = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-lora-out"}, "FNAME",
         string_format("MTP LoRA adapter GGUF path (default: %s)", params.mtp_lora_out.c_str()),
         [](common_params & params, const std::string & value) { params.mtp_lora_out = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-lora-resume"}, "FNAME",
         "resume MTP LoRA weights from an adapter checkpoint (optimizer state starts fresh)",
         [](common_params & params, const std::string & value) { params.mtp_lora_resume = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-lora-targets"}, "SUBSTRINGS",
         string_format("comma-separated MTP LoRA targets (default: %s)", params.mtp_lora_targets.c_str()),
         [](common_params & params, const std::string & value) { params.mtp_lora_targets = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-lora-rank"}, "N",
         string_format("MTP LoRA rank (default: %d)", params.mtp_lora_rank),
@@ -5258,12 +5297,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value <= 0) throw std::invalid_argument("--mtp-lora-rank must be positive");
             params.mtp_lora_rank = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-lora-alpha"}, "F",
         "MTP LoRA alpha (default: rank)",
         [](common_params & params, const std::string & value) { params.mtp_lora_alpha = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-ubatch"}, "N",
         string_format("MTP microbatch size (default: %d)", params.mtp_ubatch),
@@ -5271,14 +5310,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value <= 0) throw std::invalid_argument("--mtp-ubatch must be positive");
             params.mtp_ubatch = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--mtp-learning-rate"}, "ALPHA",
         "MTP AdamW learning rate (0 uses --learning-rate)",
         [](common_params & params, const std::string & value) { params.mtp_learning_rate = std::stof(value); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--resume"}, "FNAME",
+        {"--resume-ckpt"}, "FNAME",
         "resume QLoRA training from a checkpoint GGUF created by --save-every",
         [](common_params & params, const std::string & value) { params.lora_resume = value; }
     ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA }));
@@ -5286,7 +5325,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--train-file"}, "FNAME",
         "JSONL training dataset (fields: messages|prompt+response|text)",
         [](common_params & params, const std::string & value) { params.train_file = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
         {"-dthr", "--dataset-threads"}, "N",
         "JSONL loading worker threads (default: physical CPU core count)",
@@ -5296,14 +5335,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.dataset_threads = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
         {"--save-every"}, "N",
-        ex == LLAMA_EXAMPLE_FINETUNE_QAT
+        native_training
             ? "save model checkpoint every N optimizer steps (default: 0 = only at end)"
             : "save adapter checkpoint every N dataset windows during training (default: 0 = only at end)",
         [](common_params & params, int value) { params.save_every = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--eval-every"}, "N",
         "evaluate the validation split every N optimizer windows (default: 0 = epoch end only)",
@@ -5311,12 +5350,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) throw std::invalid_argument("--eval-every must be non-negative");
             params.eval_every = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--eval-initial"},
         "evaluate the validation split before training starts",
         [](common_params & params) { params.eval_initial = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--save-first-at"}, "N",
         "save the first native QAT checkpoint after N optimizer steps (default: 0 = disabled)",
@@ -5324,7 +5363,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) throw std::invalid_argument("--save-first-at must be non-negative");
             params.save_first_at = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--freeze-layers"}, "N",
         "freeze first N transformer layers for LoRA or native QAT (default: 0)",
@@ -5332,17 +5371,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < 0) throw std::invalid_argument("--freeze-layers must be non-negative");
             params.lora_freeze_layers = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--grad-checkpoint"}, "N",
-        "deprecated alias for --activation-recompute on when N is greater than zero",
-        [](common_params & params, int value) {
-            if (value < 0) throw std::invalid_argument("--grad-checkpoint must be non-negative");
-            params.grad_checkpoint_interval = value;
-            params.activation_recompute = value > 0;
-            LOG_WRN("--grad-checkpoint is deprecated; use --activation-recompute on|off\n");
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--activation-recompute"}, "on|off",
         "recompute supported activation regions during backward to reduce VRAM (default: off)",
@@ -5355,12 +5384,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid --activation-recompute: expected on or off");
             }
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--kv-cache-training"},
-        "train with the selected KV cache types and Hadamard policy instead of forcing F32 KV; use -ctk/-ctv or local/global cache options",
-        [](common_params & params) { params.kv_cache_training = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--lora-qat"}, "TYPE",
         "LoRA fake quantization: none, q3_k, q4_k, q4_0, mxfp4, q6_k, q8_0 (default: none)",
@@ -5393,7 +5417,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.lr_scheduler = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--warmup-steps"}, "N",
         "learning-rate warmup steps (cosine for cosine-warmup scheduler, otherwise linear; default: 0)",
@@ -5403,7 +5427,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.warmup_steps = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--lr-decay-steps"}, "N",
         "logical step where cosine decay reaches learning-rate-min (default: 0 = total training steps)",
@@ -5413,7 +5437,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.lr_decay_steps = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--warmup-init-ratio"}, "RATIO",
         "initial warmup learning rate as a fraction of peak LR (default: 0.1)",
@@ -5424,22 +5448,22 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.warmup_init_ratio = ratio;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--verbose-loss"},
         "print one structured SFT loss line per dataset window",
         [](common_params & params) { params.verbose_loss = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--train-on-prompt"},
         "compute loss on prompt tokens too, not just the response (default: response-only loss)",
         [](common_params & params) { params.train_on_prompt = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
         {"--shuffle-dataset"},
         "shuffle dataset windows at the start of each epoch (default: sequential order)",
         [](common_params & params) { params.shuffle_dataset = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-token-mode"}, "MODE",
         "Critical-Token SFT mode: none, spans, confidence, or hybrid (default: none)",
@@ -5449,7 +5473,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_token_mode = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-token-weight"}, "F",
         "weight W for selected tokens; weighted loss is sum(w*nll)/sum(w) (default: 3.0)",
@@ -5460,7 +5484,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_token_weight = weight;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-confidence-threshold"}, "F",
         "select supervised targets with correct-token probability below F (default: 0.25)",
@@ -5471,7 +5495,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_confidence_threshold = threshold;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-weight-shape"}, "SHAPE",
         "confidence weighting: constant or linear from 1 at threshold to W at zero (default: constant)",
@@ -5481,7 +5505,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_weight_shape = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-warmup-steps"}, "N",
         "optimizer steps over which extra critical weight increases linearly (default: 0)",
@@ -5491,7 +5515,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_warmup_steps = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-max-fraction"}, "F",
         "maximum automatically selected fraction of supervised tokens per microbatch (default: 1.0)",
@@ -5502,7 +5526,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_max_fraction = fraction;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--critical-stats-every"}, "N",
         "print Critical-Token SFT diagnostics every N optimizer steps (default: 10)",
@@ -5512,100 +5536,69 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.critical_stats_every = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--distill-cache"}, "FNAME",
+        {"--teacher-cache"}, "FNAME",
         "top-k plus tail teacher cache; pure KL training without hard-label CE",
         [](common_params & params, const std::string & value) { params.distill_cache = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--distill-student"}, "FNAME",
+        {"--student-model"}, "FNAME",
         "student GGUF used for tokenizer and chat template during teacher extraction",
         [](common_params & params, const std::string & value) { params.distill_student = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--distill-top-k"}, "N",
-        "number of teacher classes to cache (default: 512)",
-        [](common_params & params, int value) {
-            if (value <= 0 || value > 65536) throw std::invalid_argument("distill top-k must be in [1, 65536]");
-            params.distill_top_k = value;
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--distill-max-windows"}, "N",
-        "limit each packed train/validation partition for distillation experiments (0 = all)",
+        {"--max-windows"}, "N",
+        "limit each packed train/validation partition (0 = all)",
         [](common_params & params, int value) {
             if (value < 0) throw std::invalid_argument("distill max windows must be non-negative");
             params.distill_max_windows = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--distill-validation-windows"}, "N",
+        {"--validation-windows"}, "N",
         "cap validation windows with deterministic sampling (0 = all)",
         [](common_params & params, int value) {
             if (value < 0) throw std::invalid_argument("distill validation windows must be non-negative");
             params.distill_validation_windows = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--distill-plan"},
+        {"--plan"},
         "print packed window counts and exact teacher-cache size without loading teacher weights",
         [](common_params & params) { params.distill_plan = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--distill-resume-extraction"},
+        {"--resume-extraction"},
         "resume a matching partial teacher cache at the last complete window",
         [](common_params & params) { params.distill_resume_extraction = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--distill-temperature"}, "T",
-        "teacher extraction temperature; training uses the temperature recorded in the cache",
-        [](common_params & params, const std::string & value) {
-            params.distill_temperature = std::stof(value);
-            if (!std::isfinite(params.distill_temperature) || params.distill_temperature < 0.01f || params.distill_temperature > 100) {
-                throw std::invalid_argument("distill temperature must be in [0.01, 100]");
-            }
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-out"}, "FNAME",
+        {"-o", "--output"}, "FNAME",
         "native QAT output model GGUF path (default: qat-model.gguf)",
         [](common_params & params, const std::string & value) { params.qat_out = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-moe-gradient"}, "auto|dense|fused|compact",
-        "MoE Q8 gradients: auto/dense/fused, or compact with an extra routing pass and actual expert storage on CPU/CUDA",
-        [](common_params & params, const std::string & value) {
-            if (value != "auto" && value != "dense" && value != "fused" && value != "compact") throw std::invalid_argument("invalid MoE gradient mode");
-            params.qat_moe_gradient = value;
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-static-graph"}, "on|off",
+        {"--static-graph"}, "on|off",
         "reuse compatible CPU/CUDA QLion training graphs within microbatch KV capacity buckets; shape changes rebuild (default: off)",
         [](common_params & params, const std::string & value) {
             if (value != "on" && value != "off") throw std::invalid_argument("invalid static graph mode");
             params.qat_static_graph = value == "on";
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-adapter-only"},
-        "save QAT adapters and optimizer state without full models (shorthand for --qat-out ''); requires --qat-adapter-out",
-        [](common_params & params) { params.qat_out.clear(); }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-adapter-out"}, "FNAME",
-        "save changed native QAT tensors as a QLion adapter (use --qat-adapter-only to omit the full model)",
+        {"--adapter-out"}, "FNAME",
+        "save changed native QAT tensors as a QLion adapter (use --output '' to omit the full model)",
         [](common_params & params, const std::string & value) { params.qat_adapter_out = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-adapter-units"}, "full|rows|experts",
+        {"--adapter-units"}, "full|rows|experts",
         "QLion adapter replacement units (default: full, v1; rows/experts use v2)",
         [](common_params & params, const std::string & value) {
             if (value != "full" && value != "rows" && value != "experts") throw std::invalid_argument("invalid adapter units");
             params.qat_adapter_units = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--qlion-adapter"}, "FNAME",
         "apply a QLion tensor replacement adapter; repeat for disjoint adapters (requires --load-mode none --lazy-mode off)",
@@ -5617,28 +5610,28 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) { params.qlion_allow_compatible_base = true; }
     ));
     add_opt(common_arg(
-        {"--qat-resume"}, "FNAME",
+        {"--resume-ckpt"}, "FNAME",
         "resume native QAT from a model checkpoint; state is read from FNAME.qat-state.gguf",
         [](common_params & params, const std::string & value) { params.qat_resume = value; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--quant-type"}, "comma-separated mxfp4|q2_0|q4_0|q8_0|f16|f32",
+        {"--quant-type"}, "comma-separated mxfp4|nvfp4|q2_0|q4_0|q8_0|f16|bf16|f32",
         "required native model-weight formats",
         [](common_params & params, const std::string & value) {
             const auto names = string_split(value, ",");
             std::set<std::string> unique;
-            if (names.empty() || names.size() > 6) {
-                throw std::invalid_argument("--quant-type must contain one to six formats");
+            if (names.empty() || names.size() > 8) {
+                throw std::invalid_argument("--quant-type must contain one to eight formats");
             }
             for (const auto & name : names) {
-                if ((name != "mxfp4" && name != "q2_0" && name != "q4_0" && name != "q8_0" && name != "f16" && name != "f32") ||
+                if ((name != "mxfp4" && name != "nvfp4" && name != "bf16" && name != "q2_0" && name != "q4_0" && name != "q8_0" && name != "f16" && name != "f32") ||
                     !unique.insert(name).second) {
                     throw std::invalid_argument("unsupported --quant-type format or duplicate");
                 }
             }
             params.qat_quant_type = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--grad-accum"}, "N",
         "native QAT parallel batches to accumulate per optimizer update (default: 1)",
@@ -5648,130 +5641,106 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.grad_accum_steps = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-grad-accumulator"}, "device|cpu",
+        {"--grad-accumulator"}, "device|cpu",
         "native QAT gradient accumulator location",
         [](common_params & params, const std::string & value) {
             if (value != "device" && value != "cpu") {
-                throw std::invalid_argument("unsupported --qat-grad-accumulator");
+                throw std::invalid_argument("unsupported --grad-accumulator");
             }
             params.qat_grad_accumulator_cpu = value == "cpu";
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-adamw-group"}, "8|16|32|64",
+        {"--adamw-group"}, "8|16|32|64",
         "grouped second moment for AdamW STE",
         [](common_params & params, int value) {
             if (value != 8 && value != 16 && value != 32 && value != 64) {
-                throw std::invalid_argument("--qat-adamw-group must be 8, 16, 32 or 64");
+                throw std::invalid_argument("--adamw-group must be 8, 16, 32 or 64");
             }
             params.qat_adamw_group = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-adamw-reconstruct"},
+        {"--adamw-reconstruct"},
         "reconstruct per-element AdamW variance from grouped state (group size defaults to 32)",
         [](common_params & params) { params.qat_adamw_reconstruct = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-adamw-beta1"}, "F", "AdamW STE first moment decay",
-        [](common_params & params, const std::string & value) {
-            const float beta = std::stof(value);
-            if (!(beta >= 0 && beta < 1)) throw std::invalid_argument("AdamW beta1 must be in [0, 1)");
-            params.qat_adamw_beta1 = beta;
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-adamw-beta2"}, "F", "AdamW STE second moment decay",
-        [](common_params & params, const std::string & value) {
-            const float beta = std::stof(value);
-            if (!(beta >= 0 && beta < 1)) throw std::invalid_argument("AdamW beta2 must be in [0, 1)");
-            params.qat_adamw_beta2 = beta;
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-parabolic"},
+        {"--parabolic"},
         "use cyclic parabolic line search for QLion2; -lr sets the minimum radius",
         [](common_params & params) { params.qat_parabolic = true; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-parabolic-cycles"}, "N",
+        {"--parabolic-cycles"}, "N",
         "number of raised-cosine search cycles (default: 5)",
         [](common_params & params, int value) {
-            if (value <= 0) throw std::invalid_argument("--qat-parabolic-cycles must be positive");
+            if (value <= 0) throw std::invalid_argument("--parabolic-cycles must be positive");
             params.qat_parabolic_cycles = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-parabolic-ratio"}, "F",
+        {"--parabolic-ratio"}, "F",
         "ratio of maximum to minimum search radius (default: 100)",
         [](common_params & params, const std::string & value) {
             const float ratio = std::stof(value);
-            if (!std::isfinite(ratio) || ratio < 1) throw std::invalid_argument("--qat-parabolic-ratio must be finite and at least one");
+            if (!std::isfinite(ratio) || ratio < 1) throw std::invalid_argument("--parabolic-ratio must be finite and at least one");
             params.qat_parabolic_ratio = ratio;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-parabolic-budget"}, "N",
+        {"--parabolic-budget"}, "N",
         "search compute budget in forward equivalents (0 = seven per planned update)",
         [](common_params & params, int value) {
-            if (value != 0 && value < 7) throw std::invalid_argument("--qat-parabolic-budget must be zero or at least seven");
+            if (value != 0 && value < 7) throw std::invalid_argument("--parabolic-budget must be zero or at least seven");
             params.qat_parabolic_budget = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-momentum"}, "q8_0|iq4_nl|bf16|f32",
+        {"--momentum-type"}, "q8_0|iq4_nl|bf16|f32",
         "native QAT momentum format (default: q8_0; iq4_nl halves momentum state memory)",
         [](common_params & params, const std::string & value) {
             if (value != "q8_0" && value != "iq4_nl" && value != "bf16" && value != "f32") {
-                throw std::invalid_argument("unsupported --qat-momentum");
+                throw std::invalid_argument("unsupported --momentum-type");
             }
             params.qat_momentum = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-residual"}, "q4_0|iq4_nl|q8_0",
+        {"--residual-type"}, "q4_0|iq4_nl|q8_0",
         "native QAT error-feedback format (default: q4_0)",
         [](common_params & params, const std::string & value) {
             if (value != "q4_0" && value != "iq4_nl" && value != "q8_0") {
-                throw std::invalid_argument("--qat-residual only supports q4_0, iq4_nl or q8_0");
+                throw std::invalid_argument("--residual-type only supports q4_0, iq4_nl or q8_0");
             }
             params.qat_residual = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-beta1"}, "F",
-        "Lion update interpolation beta1 for the QLion update direction (default: 0.9)",
+        {"--beta1"}, "F",
+        "optimizer first decay / Lion update interpolation (default: 0.9)",
         [](common_params & params, const std::string & value) {
             const float beta = std::stof(value);
             if (!std::isfinite(beta) || beta < 0 || beta >= 1) {
-                throw std::invalid_argument("--qat-beta1 must be finite and in [0, 1)");
+                throw std::invalid_argument("--beta1 must be finite and in [0, 1)");
             }
             params.qat_beta1 = beta;
+            params.qat_adamw_beta1 = beta;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-beta2"}, "F",
-        "Lion momentum EMA beta2 for QLion state tracking (default: 0.99)",
+        {"--beta2"}, "F",
+        "optimizer second decay / Lion momentum (default: Lion 0.99, AdamW 0.999)",
         [](common_params & params, const std::string & value) {
             const float beta = std::stof(value);
             if (!std::isfinite(beta) || beta < 0 || beta >= 1) {
-                throw std::invalid_argument("--qat-beta2 must be finite and in [0, 1)");
+                throw std::invalid_argument("--beta2 must be finite and in [0, 1)");
             }
             params.qat_beta2 = beta;
+            params.qat_adamw_beta2 = beta;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
-    add_opt(common_arg(
-        {"--qat-update-granularity"}, "tensor",
-        "native QAT update granularity; only tensor is supported",
-        [](common_params & params, const std::string & value) {
-            if (value != "tensor") {
-                throw std::invalid_argument("--qat-update-granularity only supports tensor");
-            }
-            params.qat_update_granularity = value;
-        }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--preserve-thinking"},
         {"--no-preserve-thinking"},
@@ -5779,45 +5748,45 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.preserve_thinking = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }));
     add_opt(common_arg(
-        {"--qat-lr-scale"}, "off|layer|256|32|element|element-current",
+        {"--lr-scale"}, "off|layer|256|32|element|element-current",
         "gradient-adaptive QLion LR scaling unit (default: off; element-current scales by the beta1 interpolation magnitude)",
         [](common_params & params, const std::string & value) {
             if (value != "off" && value != "layer" && value != "256" && value != "32" && value != "element" && value != "element-current") {
-                throw std::invalid_argument("unsupported --qat-lr-scale");
+                throw std::invalid_argument("unsupported --lr-scale");
             }
             params.qat_lr_scale_unit = value == "off" ? 0 : value == "layer" ? 1 : value == "element" ? 2 : value == "element-current" ? 3 : std::stoi(value);
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-lr-tau"}, "F",
+        {"--lr-scale-tau"}, "F",
         "fixed QLion momentum RMS threshold (default: 0.001; ignored during warmup estimation)",
         [](common_params & params, const std::string & value) {
             const float tau = std::stof(value);
             if (!std::isfinite(tau) || tau < 0) {
-                throw std::invalid_argument("--qat-lr-tau must be finite and nonnegative");
+                throw std::invalid_argument("--lr-scale-tau must be finite and nonnegative");
             }
             params.qat_lr_scale_tau = tau;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-lr-warmup"}, "N",
+        {"--lr-scale-warmup"}, "N",
         "estimate and freeze a per-tensor threshold from N optimizer steps (default: 0, fixed tau)",
         [](common_params & params, int value) {
             if (value < 0 || value > 16777216) {
-                throw std::invalid_argument("--qat-lr-warmup must be between 0 and 16777216");
+                throw std::invalid_argument("--lr-scale-warmup must be between 0 and 16777216");
             }
             params.qat_lr_scale_warmup = value;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"--qat-fast-state-scale"},
+        {"--fast-state-scale"},
         "reuse Q4_0/Q8_0 QAT state scales while values remain representable; faster but not bit-identical",
         [](common_params & params) {
             params.qat_fast_state_scale = true;
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--grpo-mode"},
         "enable GRPO IPC training loop (prompts and rewards supplied via stdin/stdout)",
@@ -5852,20 +5821,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"-epochs", "--epochs"}, "N",
         string_format("optimizer max # of epochs (default: %d)", params.lr.epochs),
         [](common_params & params, int epochs) { params.lr.epochs = epochs; }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
-        {"-opt", "--optimizer"}, ex == LLAMA_EXAMPLE_FINETUNE_QAT
-            ? "qlion|qlion2|adamw_ste_qat" : "sgd|adamw|adamw_f16|adamw_q8_0|adamw_q6_k|adamw_iq4_nl",
-        ex == LLAMA_EXAMPLE_FINETUNE_QAT
-            ? "native quantized QAT optimizer"
-            : "optimizer (adamw_q8_0 uses device state when LoRA tensors are on CUDA or ROCm; q6_k/iq4_nl use CPU state)",
+        {"-opt", "--optimizer"}, native_training
+            ? "qlion|qlion2|adamw|adamw_8bit|bada" : "sgd|adamw|adamw_8bit|adamw_f16|adamw_q6_k|adamw_iq4_nl|bada",
+        native_training
+            ? "native quantized optimizer (bada uses 6.5 bpw state)"
+            : "optimizer (adamw_8bit uses device state when LoRA tensors are on CUDA or ROCm; q6_k/iq4_nl use CPU state; bada uses the frozen Gen57 6.5 bpw state)",
         [](common_params & params, const std::string & name) {
             params.optimizer = common_opt_get_optimizer(name.c_str());
             if (params.optimizer == GGML_OPT_OPTIMIZER_TYPE_COUNT) {
                 throw std::invalid_argument("invalid --optimizer");
             }
         }
-    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT }));
+    ).set_examples({ LLAMA_EXAMPLE_FINETUNE, LLAMA_EXAMPLE_FINETUNE_QLORA, LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL }));
     add_opt(common_arg(
         {"--check"},
         string_format("check rather than generate results (default: %s)", params.check ? "true" : "false"),

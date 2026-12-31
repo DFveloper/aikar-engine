@@ -56,6 +56,7 @@
 #include "ggml-cuda/mmq-few.cuh"
 #include "ggml-cuda/norm.cuh"
 #include "ggml-cuda/opt-step-adamw.cuh"
+#include "ggml-cuda/bada.cuh"
 #include "ggml-cuda/opt-step-qlion-qat.cuh"
 #include "ggml-cuda/opt-step-sgd.cuh"
 #include "ggml-cuda/out-prod.cuh"
@@ -2440,6 +2441,12 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
         case GGML_OP_LEAKY_RELU:
             ggml_cuda_op_leaky_relu(ctx, dst);
             break;
+        case GGML_OP_GELU_BACK:
+            ggml_cuda_op_gelu_back(ctx, dst);
+            break;
+        case GGML_OP_SIGMOID_BACK:
+            ggml_cuda_op_sigmoid_back(ctx, dst);
+            break;
         case GGML_OP_SILU_BACK:
             ggml_cuda_op_silu_back(ctx, dst);
             break;
@@ -4458,6 +4465,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 ) {
                     return true;
                 }
+                if (src0_type == GGML_TYPE_F32 && (src1_type == GGML_TYPE_Q2_0 || src1_type == GGML_TYPE_MXFP4)) {
+                    return op->src[0]->ne[0] == op->ne[0] && op->ne[0] % ggml_blck_size(src1_type) == 0;
+                }
                 if (src0_type == GGML_TYPE_F32 && src1_type == GGML_TYPE_Q8_0) {
                     return true;
                 }
@@ -4574,6 +4584,13 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     ggml_is_contiguous(op->src[0]) &&
                     ggml_is_contiguous(op);
             }
+        case GGML_OP_GELU_BACK:
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 &&
+                (op->src[1]->type == GGML_TYPE_F32 || op->src[1]->type == GGML_TYPE_F16 || op->src[1]->type == GGML_TYPE_BF16) &&
+                ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]);
+        case GGML_OP_SIGMOID_BACK:
+            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
+                ggml_are_same_shape(op->src[0], op->src[1]) && ggml_is_contiguous(op);
         case GGML_OP_SILU_BACK:
             return ggml_is_contiguous(op->src[0]) && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32;
         case GGML_OP_NORM:
@@ -4745,15 +4762,23 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             if (!a || !g || !m || !v || !p) {
                 return false;
             }
-            if (a->type != GGML_TYPE_F32 || g->type != GGML_TYPE_F32 || p->type != GGML_TYPE_F32) {
+            if (a->type != GGML_TYPE_F32 || p->type != GGML_TYPE_F32 ||
+                    (g->type != GGML_TYPE_F32 && !(g->type == GGML_TYPE_Q8_0 && m->type == GGML_TYPE_Q4_0 && v->type == GGML_TYPE_I8))) {
                 return false;
             }
             if (!ggml_is_contiguous(a) || !ggml_is_contiguous(g) || !ggml_is_contiguous(m) ||
                     !ggml_is_contiguous(v) || !ggml_is_contiguous(p)) {
                 return false;
             }
-            if (!ggml_are_same_shape(a, g) || ggml_nelements(p) != 8) {
+            if (!ggml_are_same_shape(a, g) || ggml_nelements(p) != (m->type == GGML_TYPE_Q4_0 ? 10 : 8)) {
                 return false;
+            }
+            if (m->type == GGML_TYPE_Q4_0 && v->type == GGML_TYPE_I8) {
+#ifndef GGML_CUDA_BADA
+                return false;
+#else
+                return ggml_nelements(m) == (ggml_nelements(a) + 31) / 32 * 32 && ggml_nelements(v) == (ggml_nelements(a) + 7) / 8 * 2;
+#endif
             }
             if (m->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32) {
                 return ggml_are_same_shape(a, m) && ggml_are_same_shape(a, v);
@@ -5048,8 +5073,37 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
+#ifdef GGML_CUDA_BADA
+bool ggml_backend_cuda_bada_step(ggml_backend_t backend, ggml_tensor * w, const ggml_tensor * g, ggml_tensor * m, ggml_tensor * v, int64_t step, const ggml_opt_optimizer_params * params) {
+    auto * ctx = static_cast<ggml_backend_cuda_context *>(backend->context);
+    if (!ggml_is_contiguous(w) || !ggml_is_contiguous(g) || w->type != GGML_TYPE_F32 || g->type != GGML_TYPE_F32 || ggml_nelements(w) != ggml_nelements(g)) {
+        return false;
+    }
+    const ggml_tensor * tensors[] = {w, g, m, v};
+    for (const ggml_tensor * tensor : tensors) {
+        auto * buffer = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
+        if (!buffer || !ggml_backend_buffer_is_cuda(buffer)) {
+            return false;
+        }
+        auto * buffer_ctx = static_cast<ggml_backend_cuda_buffer_context *>(buffer->context);
+        if (buffer_ctx->device != ctx->device) {
+            return false;
+        }
+    }
+    ggml_cuda_set_device(ctx->device);
+    const auto & p = params->adamw;
+    return ggml_cuda_bada_step(static_cast<float *>(w->data), static_cast<const float *>(g->data), static_cast<uint8_t *>(m->data), static_cast<uint8_t *>(v->data), ggml_nelements(w), step, p.alpha, p.wd, p.beta1, p.beta2, p.eps, p.gclip, 0, ctx->stream()) == 0;
+}
+
+#endif
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     GGML_UNUSED(reg);
+#ifdef GGML_CUDA_BADA
+    if (strcmp(name, "ggml_backend_cuda_bada_step") == 0) {
+        return (void *) ggml_backend_cuda_bada_step;
+    }
+#endif
     if (strcmp(name, "ggml_backend_cuda_out_prod_host") == 0) {
         return (void *) ggml_cuda_out_prod_host;
     }

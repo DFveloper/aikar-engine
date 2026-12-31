@@ -2766,7 +2766,7 @@ enum ggml_opt_optimizer_type common_opt_get_optimizer(const char * n) {
     if (eq_case_insensitive("adamw_f16", n)) {
         return GGML_OPT_OPTIMIZER_TYPE_ADAMW_F16;
     }
-    if (eq_case_insensitive("adamw_q8_0", n)) {
+    if (eq_case_insensitive("adamw_8bit", n)) {
         return GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0;
     }
     if (eq_case_insensitive("adamw_q6_k", n)) {
@@ -2774,6 +2774,9 @@ enum ggml_opt_optimizer_type common_opt_get_optimizer(const char * n) {
     }
     if (eq_case_insensitive("adamw_iq4_nl", n)) {
         return GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL;
+    }
+    if (eq_case_insensitive("bada", n)) {
+        return GGML_OPT_OPTIMIZER_TYPE_BADA;
     }
     if (eq_case_insensitive("sgd", n)) {
         return GGML_OPT_OPTIMIZER_TYPE_SGD;
@@ -2783,9 +2786,6 @@ enum ggml_opt_optimizer_type common_opt_get_optimizer(const char * n) {
     }
     if (eq_case_insensitive("qlion", n) || eq_case_insensitive("qlion_qat", n)) {
         return GGML_OPT_OPTIMIZER_TYPE_QLION_QAT;
-    }
-    if (eq_case_insensitive("adamw_ste_qat", n) || eq_case_insensitive("adamw_qat", n)) {
-        return GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT;
     }
     return GGML_OPT_OPTIMIZER_TYPE_COUNT;
 }

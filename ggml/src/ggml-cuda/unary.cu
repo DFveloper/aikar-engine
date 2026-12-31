@@ -685,6 +685,57 @@ void ggml_cuda_op_xielu(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
 
 
+static __device__ __forceinline__ float op_gelu_back(float x, ggml_unary_op op) {
+    if (isinf(x)) {
+        return x > 0 ? 1.0f : 0.0f;
+    }
+    if (op == GGML_UNARY_OP_GELU_ERF) {
+        return 0.5f*erfcf(-x*0.7071067811865475f) + x*expf(-0.5f*x*x)*0.3989422804014327f;
+    }
+    if (op == GGML_UNARY_OP_GELU_QUICK) {
+        const float s = 1.0f/(1.0f + expf(-1.702f*x));
+        return s == 0.0f || s == 1.0f ? s : s + x*(1.702f*s*(1.0f - s));
+    }
+    const float x2 = x*x;
+    const float t = tanhf(0.7978845608028654f*x*(1.0f + 0.044715f*x2));
+    return fabsf(t) == 1.0f ? 0.5f*(1.0f + t) :
+        0.5f*(1.0f + t) + 0.5f*x*0.7978845608028654f*(1.0f - t*t)*(1.0f + 3.0f*0.044715f*x2);
+}
+
+template <typename T>
+static __global__ void gelu_back_kernel(const float * grad, const T * x, float * dst, int64_t ne, ggml_unary_op op) {
+    const int64_t i = int64_t(blockDim.x)*blockIdx.x + threadIdx.x;
+    if (i < ne) {
+        dst[i] = grad[i]*op_gelu_back((float) x[i], op);
+    }
+}
+
+void ggml_cuda_op_gelu_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const ggml_tensor * grad = dst->src[0];
+    const ggml_tensor * x = dst->src[1];
+    GGML_ASSERT(grad->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(grad) && ggml_is_contiguous(x));
+    const int64_t ne = ggml_nelements(dst);
+    const int64_t blocks = (ne + CUDA_GELU_BACK_BLOCK_SIZE - 1)/CUDA_GELU_BACK_BLOCK_SIZE;
+    const auto op = (ggml_unary_op) ggml_get_op_params_i32(dst, 0);
+    const float * dy = (const float *) grad->data;
+    float * out = (float *) dst->data;
+    switch (x->type) {
+        case GGML_TYPE_F32:
+            gelu_back_kernel<<<blocks, CUDA_GELU_BACK_BLOCK_SIZE, 0, ctx.stream()>>>(dy, (const float *) x->data, out, ne, op);
+            break;
+        case GGML_TYPE_F16:
+            gelu_back_kernel<<<blocks, CUDA_GELU_BACK_BLOCK_SIZE, 0, ctx.stream()>>>(dy, (const half *) x->data, out, ne, op);
+            break;
+        case GGML_TYPE_BF16:
+            gelu_back_kernel<<<blocks, CUDA_GELU_BACK_BLOCK_SIZE, 0, ctx.stream()>>>(dy, (const nv_bfloat16 *) x->data, out, ne, op);
+            break;
+        default:
+            GGML_ABORT("unsupported GELU backward input type");
+    }
+    CUDA_CHECK(cudaGetLastError());
+}
+
 /* silu_back */
 
 static __device__ __forceinline__ float op_silu_back(float grad, float x) {

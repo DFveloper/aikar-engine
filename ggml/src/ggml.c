@@ -1186,9 +1186,10 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "SLEEP",
 
     "SIGMOID_BACK",
+    "GELU_BACK",
 };
 
-static_assert(GGML_OP_COUNT == 124, "GGML_OP_COUNT != 124");
+static_assert(GGML_OP_COUNT == 125, "GGML_OP_COUNT != 125");
 
 static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "none",
@@ -1325,9 +1326,10 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
     "sleep(x)",
 
     "sigmoid_back(x)",
+    "gelu_back(dy,x)",
 };
 
-static_assert(GGML_OP_COUNT == 124, "GGML_OP_COUNT != 124");
+static_assert(GGML_OP_COUNT == 125, "GGML_OP_COUNT != 125");
 
 static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
 
@@ -3022,6 +3024,24 @@ struct ggml_tensor * ggml_silu_back(
     result->src[0] = a;
     result->src[1] = b;
 
+    return result;
+}
+
+struct ggml_tensor * ggml_gelu_back(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a,
+        struct ggml_tensor  * b,
+        enum ggml_unary_op    op) {
+    GGML_ASSERT(a->type == GGML_TYPE_F32);
+    GGML_ASSERT(b->type == GGML_TYPE_F32 || b->type == GGML_TYPE_F16 || b->type == GGML_TYPE_BF16);
+    GGML_ASSERT(ggml_are_same_shape(a, b));
+    GGML_ASSERT(ggml_is_contiguous_rows(a) && ggml_is_contiguous_rows(b));
+    GGML_ASSERT(op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_GELU_ERF || op == GGML_UNARY_OP_GELU_QUICK);
+    struct ggml_tensor * result = ggml_dup_tensor(ctx, a);
+    result->op     = GGML_OP_GELU_BACK;
+    result->src[0] = a;
+    result->src[1] = b;
+    ggml_set_op_params_i32(result, 0, op);
     return result;
 }
 
@@ -7045,11 +7065,14 @@ struct ggml_tensor * ggml_opt_step_adamw(
     GGML_ASSERT(a->flags & GGML_TENSOR_FLAG_PARAM);
     GGML_ASSERT(ggml_are_same_shape(a, grad));
     GGML_ASSERT((ggml_are_same_shape(a, m) && ggml_are_same_shape(a, v)) ||
+        (m->type == GGML_TYPE_Q4_0 && v->type == GGML_TYPE_I8 &&
+         ggml_nelements(m) == (ggml_nelements(a) + 31) / 32 * 32 &&
+         ggml_nelements(v) == (ggml_nelements(a) + 7) / 8 * 2) ||
         (m->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0 &&
          ggml_is_contiguous(m) && ggml_is_contiguous(v) &&
          ggml_nelements(m) >= ggml_nelements(a) && ggml_nelements(v) >= ggml_nelements(a)));
     GGML_ASSERT(adamw_params->type == GGML_TYPE_F32);
-    GGML_ASSERT(ggml_nelements(adamw_params) == 8);
+    GGML_ASSERT(ggml_nelements(adamw_params) == (v->type == GGML_TYPE_I8 ? 10 : 8));
 
     struct ggml_tensor * result = ggml_view_tensor(ctx, a);
 
@@ -8360,14 +8383,23 @@ static void ggml_compute_backward(
                 if (!ggml_are_same_shape(tmp, src0)) {
                     GGML_ASSERT(tmp->ne[0] == src0->ne[0]);
                     GGML_ASSERT(tmp->ne[1] == src0->ne[1]);
-                    GGML_ASSERT(tmp->ne[3] == 1);
-
-                    const int64_t nr2 = tmp->ne[2] / src0->ne[2];
-                    const size_t nb2 = tmp->nb[2] * nr2;
-                    const size_t nb3 = tmp->nb[2];
-
-                    tmp = ggml_view_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], nr2, tmp->nb[1], nb2, nb3, 0);
-                    tmp = ggml_repeat_back(ctx, tmp, src0);
+                    if (tmp->ne[2] != src0->ne[2]) {
+                        const int64_t nr2 = tmp->ne[2] / src0->ne[2];
+                        const int64_t rows = tmp->ne[0] * tmp->ne[1];
+                        const int64_t batches = tmp->ne[3];
+                        tmp = ggml_reshape_4d(ctx, tmp, rows, nr2, src0->ne[2], batches);
+                        struct ggml_tensor * shape = ggml_new_tensor_4d(ctx, tmp->type, rows, 1, src0->ne[2], batches);
+                        tmp = ggml_repeat_back(ctx, tmp, shape);
+                        tmp = ggml_reshape_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], batches);
+                    }
+                    if (tmp->ne[3] != src0->ne[3]) {
+                        const int64_t nr3 = tmp->ne[3] / src0->ne[3];
+                        const int64_t rows = src0->ne[0] * src0->ne[1] * src0->ne[2];
+                        tmp = ggml_reshape_3d(ctx, tmp, rows, nr3, src0->ne[3]);
+                        struct ggml_tensor * shape = ggml_new_tensor_3d(ctx, tmp->type, rows, 1, src0->ne[3]);
+                        tmp = ggml_repeat_back(ctx, tmp, shape);
+                        tmp = ggml_reshape_4d(ctx, tmp, src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3]);
+                    }
                 }
                 ggml_add_or_set(ctx, cgraph, isrc0, tmp);
             }
@@ -8801,14 +8833,11 @@ static void ggml_compute_backward(
                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, ggml_sigmoid(ctx, src0)));
                     }
                 } break;
+                case GGML_UNARY_OP_GELU:
+                case GGML_UNARY_OP_GELU_ERF:
                 case GGML_UNARY_OP_GELU_QUICK: {
                     if (src0_needs_grads) {
-                        const float gelu_quick_coef = 1.702f;
-
-                        struct ggml_tensor * sig    = ggml_sigmoid(ctx, ggml_scale(ctx, src0, gelu_quick_coef));
-                        struct ggml_tensor * dsig   = ggml_sub(ctx, sig, ggml_sqr(ctx, sig));
-                        struct ggml_tensor * dgelu  = ggml_add(ctx, sig, ggml_mul(ctx, ggml_scale(ctx, src0, gelu_quick_coef), dsig));
-                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, dgelu));
+                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_gelu_back(ctx, grad, src0, ggml_get_unary_op(tensor)));
                     }
                 } break;
                 default: {
@@ -8874,17 +8903,8 @@ static void ggml_compute_backward(
                         }
                     } else {
                         if (src0_needs_grads) {
-                            const float gelu_coef_a    = 0.044715f;
-                            const float sqrt_2_over_pi = 0.79788456080286535587989211986876f;
-                            struct ggml_tensor * x2    = ggml_sqr(ctx, src0);
-                            struct ggml_tensor * inner = ggml_mul(ctx, src0, ggml_scale_bias(ctx, x2, gelu_coef_a, 1.0f));
-                            struct ggml_tensor * t     = ggml_tanh(ctx, ggml_scale(ctx, inner, sqrt_2_over_pi));
-                            struct ggml_tensor * dt    = ggml_scale_bias(ctx, ggml_sqr(ctx, t), -1.0f, 1.0f);
-                            struct ggml_tensor * poly  = ggml_scale_bias(ctx, x2, 3.0f*gelu_coef_a, 1.0f);
-                            struct ggml_tensor * dgelu = ggml_add(ctx,
-                                    ggml_scale_bias(ctx, t, 0.5f, 0.5f),
-                                    ggml_mul(ctx, ggml_scale(ctx, src0, 0.5f*sqrt_2_over_pi), ggml_mul(ctx, dt, poly)));
-                            ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, ggml_mul(ctx, grad, src1), dgelu));
+                            ggml_add_or_set(ctx, cgraph, isrc0,
+                                ggml_gelu_back(ctx, ggml_mul(ctx, grad, src1), src0, GGML_UNARY_OP_GELU));
                         }
                         if (src1_needs_grads) {
                             ggml_add_or_set(ctx, cgraph, isrc1, ggml_mul(ctx, ggml_gelu(ctx, src0), grad));
@@ -9184,7 +9204,7 @@ void ggml_build_backward_expand_with_callback(
             if (!node->src[j] || ignore_src[j] || !grads_needed[ggml_hash_find(&cgraph->visited_hash_set, node->src[j])]) {
                 continue;
             }
-            GGML_ASSERT(node->src[j]->type == GGML_TYPE_F32 || node->src[j]->type == GGML_TYPE_F16 ||
+            GGML_ASSERT(node->src[j]->type == GGML_TYPE_F32 || node->src[j]->type == GGML_TYPE_F16 || node->src[j]->type == GGML_TYPE_BF16 ||
                 ((node->src[j]->flags & GGML_TENSOR_FLAG_PARAM) && ggml_is_quantized(node->src[j]->type)));
             node_needs_grad = true;
             break;

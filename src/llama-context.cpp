@@ -4990,7 +4990,7 @@ static void llama_set_param(
     if (!tensor) {
         return;
     }
-    const bool qat_type = tensor->type == GGML_TYPE_F16 || tensor->type == GGML_TYPE_F32 || tensor->type == GGML_TYPE_MXFP4 || tensor->type == GGML_TYPE_Q2_0 || tensor->type == GGML_TYPE_Q4_0 || tensor->type == GGML_TYPE_Q8_0;
+    const bool qat_type = tensor->type == GGML_TYPE_F16 || tensor->type == GGML_TYPE_BF16 || tensor->type == GGML_TYPE_NVFP4 || tensor->type == GGML_TYPE_F32 || tensor->type == GGML_TYPE_MXFP4 || tensor->type == GGML_TYPE_Q2_0 || tensor->type == GGML_TYPE_Q4_0 || tensor->type == GGML_TYPE_Q8_0;
     if ((ggml_opt_optimizer_is_qat(optimizer) && !qat_type) ||
         (!ggml_opt_optimizer_is_qat(optimizer) && tensor->type != GGML_TYPE_F32)) {
         return;

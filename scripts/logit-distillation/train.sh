@@ -13,13 +13,13 @@ MAX_WINDOWS=${MAX_WINDOWS:-0}
 VAL_SPLIT=${VAL_SPLIT:-0.05}
 CACHE=${CACHE:-$RUN_DIR/teacher-top512.dat}
 OUTPUT=${OUTPUT:-$RUN_DIR/distilled-adapter.gguf}
-exec "$BIN_DIR/llama-finetune-qlion" \
+exec "$BIN_DIR/llama-kl-distill" \
     -m "$MODEL_DIR/Lumen-3.8-Pulsar-base.gguf" \
-    --train-file "$DATA" --distill-cache "$CACHE" \
-    --distill-max-windows "$MAX_WINDOWS" --val-split "$VAL_SPLIT" \
+    --train-file "$DATA" --teacher-cache "$CACHE" \
+    --max-windows "$MAX_WINDOWS" --val-split "$VAL_SPLIT" \
     --optimizer qlion2 --quant-type q4_0,q8_0 \
-    --qat-targets "$TARGETS" \
-    --qat-out '' --qat-adapter-out "$OUTPUT" --save-every 0 \
+    --targets "$TARGETS" \
+    --output '' --adapter-out "$OUTPUT" --save-every 0 \
     --epochs "${EPOCHS:-1}" -lr "${LR:-1e-5}" \
     --eval-initial --verbose-loss --shuffle-dataset \
     -c "$CTX" -b "$CTX" -ub "$UBATCH" -np 1 -ngl "${GPU_LAYERS:-0}" \

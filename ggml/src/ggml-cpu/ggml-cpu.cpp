@@ -603,6 +603,10 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_I32) && src1->type == src0->type;
         case GGML_OP_COUNT_EQUAL:
             return src0->type == GGML_TYPE_I32 && src1->type == GGML_TYPE_I32;
+        case GGML_OP_GELU_BACK:
+            return src0->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+                (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16 || src1->type == GGML_TYPE_BF16) &&
+                ggml_is_contiguous_rows(src0) && ggml_is_contiguous_rows(src1);
         case GGML_OP_SILU_BACK:
         case GGML_OP_SIGMOID_BACK:
             return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16) && src1->type == src0->type;
@@ -623,11 +627,26 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             }
             return true;
         }
+        case GGML_OP_OPT_STEP_ADAMW: {
+            const auto * m = op->src[2];
+            const auto * v = op->src[3];
+            if (op->src[0]->type != GGML_TYPE_F32 || op->src[4]->type != GGML_TYPE_F32 ||
+                    (op->src[1]->type != GGML_TYPE_F32 && !(op->src[1]->type == GGML_TYPE_Q8_0 && m->type == GGML_TYPE_Q4_0 && v->type == GGML_TYPE_I8))) {
+                return false;
+            }
+            if (v->type == GGML_TYPE_I8 && m->type == GGML_TYPE_Q4_0) {
+                return ggml_nelements(op->src[4]) == 10 && ggml_is_contiguous(op->src[0]) &&
+                    ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(m) && ggml_is_contiguous(v);
+            }
+            if (m->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0) {
+                return ggml_nelements(op->src[4]) == 8;
+            }
+            return m->type == GGML_TYPE_F32 && v->type == GGML_TYPE_F32;
+        }
         case GGML_OP_RWKV_WKV6:
         case GGML_OP_GATED_LINEAR_ATTN:
         case GGML_OP_RWKV_WKV7:
         case GGML_OP_RMS_NORM_BACK:
-        case GGML_OP_OPT_STEP_ADAMW:
         case GGML_OP_OPT_STEP_SGD:
             // the kernels read every input as F32
             for (int i = 0; i < GGML_MAX_SRC && op->src[i]; ++i) {

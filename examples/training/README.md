@@ -17,3 +17,11 @@ export model_name=llama_3.2-1b && export quantization=f32
 ```
 
 The perplexity value of the finetuned model should be lower after training on the test set for 2 epochs.
+
+## BADA Gen57
+
+`--optimizer bada` uses the frozen genome `4dfccdc7776d9c644eac`: Q4_0 momentum and one scaled FP16 statistic per eight elements, 6.5 packed bits per weight on complete blocks. CUDA uses a fused SM70 kernel and CPU uses a bounded 32-element reference. Neither path keeps full-size unpacked momentum or variance.
+
+The QAT trainer accepts the same option and retains its existing FP32 master weights. Only the 6.5 bpw BADA variant is supported. `--optimizer adamw_8bit` stores both AdamW moments in Q8_0 (17 bpw including scales). BARAM is no longer an optimizer option. Historical research artifacts are preserved.
+
+The formula, memory accounting, reproduction commands and measured limitations are in [experiments/bada](../../experiments/bada/README.md). Synthetic proxy improvements do not establish a language-model training improvement.
