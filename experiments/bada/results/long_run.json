@@ -1,0 +1,20 @@
+[
+  {
+    "seed": 1777,
+    "steps": 100000,
+    "finite": true,
+    "state_bytes": 3926,
+    "max_abs_weight": 4.778050422668457,
+    "cuda_us_per_step": 13.55999891281128,
+    "scope": "independent heavy-tailed open-loop gradients; not neural training or full evaluator parity"
+  },
+  {
+    "seed": 2903,
+    "steps": 100000,
+    "finite": true,
+    "state_bytes": 3926,
+    "max_abs_weight": 4.665766716003418,
+    "cuda_us_per_step": 13.549952182769776,
+    "scope": "independent heavy-tailed open-loop gradients; not neural training or full evaluator parity"
+  }
+]

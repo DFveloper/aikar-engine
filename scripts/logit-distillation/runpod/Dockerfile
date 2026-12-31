@@ -16,7 +16,7 @@ COPY tests ./tests
 COPY tools ./tools
 COPY pocs ./pocs
 COPY app ./app
-RUN --mount=type=cache,id=aikar-cuda128,target=/opt/aikar-engine/build-runpod ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 && cmake -S . -B build-runpod -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" -DGGML_NATIVE=OFF -DGGML_CUDA_FA=OFF -DGGML_CCACHE=OFF -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_MTMD=OFF -DLLAMA_BUILD_SERVER=OFF && cmake --build build-runpod --target llama-extract-logits llama-finetune-qlion test-backend-ops test-logit-distillation -j "${BUILD_JOBS}" && mkdir -p /opt/runtime && cp -a build-runpod/bin/. /opt/runtime/
+RUN --mount=type=cache,id=aikar-cuda128,target=/opt/aikar-engine/build-runpod ln -sf libcuda.so /usr/local/cuda/lib64/stubs/libcuda.so.1 && cmake -S . -B build-runpod -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHITECTURES}" -DGGML_NATIVE=OFF -DGGML_CUDA_FA=OFF -DGGML_CCACHE=OFF -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_MTMD=OFF -DLLAMA_BUILD_SERVER=OFF && cmake --build build-runpod --target llama-extract-logits llama-kl-distill llama-finetune-qat test-backend-ops test-logit-distillation -j "${BUILD_JOBS}" && mkdir -p /opt/runtime && cp -a build-runpod/bin/. /opt/runtime/
 
 RUN /usr/local/cuda/bin/cuobjdump --list-elf /opt/runtime/libggml-cuda.so > /opt/runtime/cuda-architectures.txt
 

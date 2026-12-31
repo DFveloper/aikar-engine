@@ -110,6 +110,8 @@ static void test_config_and_data_dirs() {
 }
 
 static void test(void) {
+    assert(common_opt_get_optimizer("bada") == GGML_OPT_OPTIMIZER_TYPE_BADA);
+    assert(std::string(ggml_opt_optimizer_name(GGML_OPT_OPTIMIZER_TYPE_BADA)) == "bada");
     test_config_and_data_dirs();
 
     common_params params;
@@ -375,7 +377,7 @@ static void test(void) {
 
     {
         common_params qat_params;
-        argv = {"binary_name", "-m", "model.gguf", "--qat-adapter-only", "--qat-adapter-out", "adapter.gguf",
+        argv = {"binary_name", "-m", "model.gguf", "--output", "", "--adapter-out", "adapter.gguf",
                 "--save-every", "2", "--save-first-at", "1"};
         assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), qat_params, LLAMA_EXAMPLE_FINETUNE_QAT));
         assert(qat_params.qat_out.empty());
@@ -518,6 +520,75 @@ static void test(void) {
         assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), turboquant_params, LLAMA_EXAMPLE_COMMON));
     }
 
+    for (auto example : { LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_FINETUNE_QLORA }) {
+        for (const char * optimizer : { "bada", "BADA", "adamw_8bit", "adamw" }) {
+            common_params params;
+            argv = { "binary_name", "-m", "model.gguf", "-opt", optimizer };
+            assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+            const auto expected = std::string(optimizer) == "adamw_8bit" ? GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0 :
+                std::string(optimizer) == "adamw" ? (example == LLAMA_EXAMPLE_FINETUNE_QLORA ?
+                    GGML_OPT_OPTIMIZER_TYPE_ADAMW : GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT) : GGML_OPT_OPTIMIZER_TYPE_BADA;
+            assert(params.optimizer == expected);
+        }
+        for (const char * optimizer : { "bada9", "adamw_ste_qat", "adamw_q8_0" }) {
+            common_params params;
+            argv = { "binary_name", "-m", "model.gguf", "--optimizer", optimizer };
+            assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        }
+        common_params params;
+        argv = { "binary_name", "-m", "model.gguf" };
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        assert(!params.kv_cache_training && params.cache_type_k == GGML_TYPE_F32 && params.cache_type_v == GGML_TYPE_F32);
+        for (const auto & flags : { std::vector<std::string>{ "-ctk", "q8_0", "-ctv", "q8_0" },
+                std::vector<std::string>{ "-ctgk", "q8_0", "-ctlk", "f16" },
+                std::vector<std::string>{ "--kv-turboquant", "3" },
+                std::vector<std::string>{ "-ctk", "f16", "-ctv", "f16" } }) {
+            params = common_params{};
+            argv = { "binary_name", "-m", "model.gguf" };
+            argv.insert(argv.end(), flags.begin(), flags.end());
+            assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+            assert(params.kv_cache_training);
+        }
+        for (const char * flag : { "--kv-cache-training", "--qat-moe-gradient", "--qat-resume", "--qat-grad-accumulator", "--qat-update-granularity" }) {
+            argv = { "binary_name", "-m", "model.gguf", flag };
+            assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        }
+        argv = { "binary_name", "-m", "model.gguf", "--output", "out.gguf", "--resume-ckpt", "saved.gguf" };
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        assert(example == LLAMA_EXAMPLE_FINETUNE_QLORA ? params.lora_out == "out.gguf" && params.lora_resume == "saved.gguf" :
+            params.qat_out == "out.gguf" && params.qat_resume == "saved.gguf");
+    }
+    for (auto example : { LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_EXTRACT_LOGITS }) {
+        common_params params;
+        argv = { "binary_name", "-m", "model.gguf", "--teacher-cache", "teacher.bin", "--temp", "2", "--top-k", "128" };
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        assert(params.distill_cache == "teacher.bin" && params.distill_temperature == 2 && params.distill_top_k == 128);
+        for (const auto & flags : { std::vector<std::string>{ "--temp", "0" }, std::vector<std::string>{ "--temp", "nan" },
+                std::vector<std::string>{ "--top-k", "0" }, std::vector<std::string>{ "--top-k", "65537" },
+                std::vector<std::string>{ "--distill-temperature", "2" }, std::vector<std::string>{ "--distill-top-k", "128" } }) {
+            argv = { "binary_name", "-m", "model.gguf" };
+            argv.insert(argv.end(), flags.begin(), flags.end());
+            assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        }
+    }
+    {
+        common_params params;
+        argv = { "binary_name", "-m", "model.gguf", "--teacher-cache", "teacher.bin" };
+        assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_FINETUNE_QAT));
+        argv = { "binary_name", "-m", "model.gguf", "--grad-accumulator", "cpu", "--beta1", "0.8", "--beta2", "0.95" };
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_FINETUNE_QAT));
+        assert(params.qat_grad_accumulator_cpu && params.qat_beta1 == 0.8f && params.qat_adamw_beta1 == 0.8f);
+        assert(params.qat_beta2 == 0.95f && params.qat_adamw_beta2 == 0.95f);
+    }
+    for (auto example : { LLAMA_EXAMPLE_FINETUNE_QAT, LLAMA_EXAMPLE_KL_DISTILL, LLAMA_EXAMPLE_FINETUNE_QLORA }) {
+        common_params params;
+        argv = { "binary_name", "-m", "model.gguf", "--targets", "attn_q,attn_k" };
+        assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+        assert(params.train_targets == "attn_q,attn_k" && params.lora_targets == "attn_q,attn_k");
+        argv = { "binary_name", "-m", "model.gguf", "--targets", "" };
+        assert(!common_params_parse(argv.size(), list_str_to_char(argv).data(), params, example));
+    }
+    assert(common_opt_get_optimizer("baram") == GGML_OPT_OPTIMIZER_TYPE_COUNT);
     for (const char * optimizer : { "qlion2", "QLion2", "qlion2_qat" }) {
         common_params qat_params;
         argv = { "binary_name", "-m", "model.gguf", "--optimizer", optimizer,
@@ -537,7 +608,7 @@ static void test(void) {
         }
     }
 
-    for (const char * type : { "mxfp4", "q2_0", "q4_0", "q8_0", "q4_0,q8_0", "mxfp4,q8_0", "q8_0,q4_0", "q4_0,mxfp4" }) {
+    for (const char * type : { "mxfp4", "nvfp4", "bf16", "f16", "f32", "mxfp4,nvfp4,q2_0,q4_0,q8_0,f16,bf16,f32", "q2_0", "q4_0", "q8_0", "q4_0,q8_0", "mxfp4,q8_0", "q8_0,q4_0", "q4_0,mxfp4" }) {
         common_params qat_params;
         argv = { "binary_name", "-m", "model.gguf", "--quant-type", type };
         assert(common_params_parse(argv.size(), list_str_to_char(argv).data(), qat_params, LLAMA_EXAMPLE_FINETUNE_QAT));

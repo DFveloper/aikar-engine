@@ -1,0 +1,11 @@
+{
+  "common/arg.cpp": "b36d09adc364999e643e75941452178c052bc4698e189e7079053347b05f2c9c",
+  "common/common.cpp": "96eccaa2ada8ed9dd2264fec1a9cf36c88f9dc57d8d83625b3d547ca34400c79",
+  "ggml/src/ggml-opt.cpp": "0eafc9207950c5e65367cb6cf2543b043d3730b12a68ec1bb90a5e1194a6798f",
+  "ggml/src/ggml-opt-lowbit.h": "b8f326947beef7a4daf402af0a288bcf0521acaba616e8487059971f7d0a048e",
+  "ggml/src/ggml-opt-bada9.h": "6ecb1b7afdedf4e76f043d167545723e16060c608d38b7600d227565ccefd653",
+  "ggml/src/ggml-cuda/bada.cu": "713f8d6d6e70a4eec5df24b4ebfbc003d7fae8fca500cf7f86e89b0ad044bfe6",
+  "ggml/src/ggml-cuda/opt-step-adamw.cu": "f6a7d8946599c273adec2b9709dfd1d03846830e0cad971607f7dd57cb4e32be",
+  "examples/qlora_training/finetune_qat.cpp": "cd42303c4ff6731bb4f69748ed5b44dae5e6a766f3925829c623f9d79f517967",
+  "ggml/src/ggml.c": "91ae47e787e57c540c491de7b95f213f02fd1b11f0e309b6b70ec2a452749b89"
+}

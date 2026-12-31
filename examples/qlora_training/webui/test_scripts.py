@@ -57,7 +57,7 @@ print('trainer started')
                 self.assertEqual(value('-ctk'), 'f16')
                 self.assertEqual(value('--model'), str(root/'model.gguf'))
                 self.assertEqual(value('--epochs'), '1' if stage < 3 else '3')
-                self.assertNotIn('attn_qkv', value('--lora-targets'))
+                self.assertNotIn('attn_qkv', value('--targets'))
                 if stage == 4:
                     self.assertEqual(argv.count('--warmup-steps'), 1)
                     self.assertEqual(value('--warmup-steps'), '8')

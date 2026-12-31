@@ -1,3 +1,4 @@
+#include "../ggml-opt-lowbit.h"
 #include "ops.h"
 
 #include "ggml-cpu.h"
@@ -3948,6 +3949,42 @@ void ggml_compute_forward_silu_back(
 }
 
 
+void ggml_compute_forward_gelu_back(const ggml_compute_params * params, ggml_tensor * dst) {
+    const ggml_tensor * grad = dst->src[0];
+    const ggml_tensor * input = dst->src[1];
+    const auto op = (ggml_unary_op) ggml_get_op_params_i32(dst, 0);
+    const int64_t nr = ggml_nrows(input);
+    const int64_t dr = (nr + params->nth - 1)/params->nth;
+    for (int64_t row = dr*params->ith; row < std::min(dr*(params->ith + 1), nr); ++row) {
+        const int64_t i1 = row % input->ne[1];
+        const int64_t i2 = row / input->ne[1] % input->ne[2];
+        const int64_t i3 = row / (input->ne[1]*input->ne[2]);
+        const char * xrow = (const char *) input->data + i1*input->nb[1] + i2*input->nb[2] + i3*input->nb[3];
+        const float * grow = (const float *) ((const char *) grad->data + i1*grad->nb[1] + i2*grad->nb[2] + i3*grad->nb[3]);
+        float * out = (float *) dst->data + row*input->ne[0];
+        for (int64_t col = 0; col < input->ne[0]; ++col) {
+            const float x = input->type == GGML_TYPE_F32 ? ((const float *) xrow)[col] :
+                input->type == GGML_TYPE_F16 ? GGML_FP16_TO_FP32(((const ggml_fp16_t *) xrow)[col]) :
+                GGML_BF16_TO_FP32(((const ggml_bf16_t *) xrow)[col]);
+            float derivative;
+            if (std::isinf(x)) {
+                derivative = x > 0 ? 1.0f : 0.0f;
+            } else if (op == GGML_UNARY_OP_GELU_ERF) {
+                derivative = 0.5f*erfcf(-x*0.7071067811865475f) + x*expf(-0.5f*x*x)*0.3989422804014327f;
+            } else if (op == GGML_UNARY_OP_GELU_QUICK) {
+                const float s = 1.0f/(1.0f + expf(-1.702f*x));
+                derivative = s == 0.0f || s == 1.0f ? s : s + x*(1.702f*s*(1.0f - s));
+            } else {
+                const float x2 = x*x;
+                const float t = tanhf(0.7978845608028654f*x*(1.0f + 0.044715f*x2));
+                derivative = fabsf(t) == 1.0f ? 0.5f*(1.0f + t) :
+                    0.5f*(1.0f + t) + 0.5f*x*0.7978845608028654f*(1.0f - t*t)*(1.0f + 3.0f*0.044715f*x2);
+            }
+            out[col] = grow[col]*derivative;
+        }
+    }
+}
+
 // ggml_compute_forward_sigmoid_back
 
 static void ggml_compute_forward_sigmoid_back_f32(
@@ -3957,9 +3994,7 @@ static void ggml_compute_forward_sigmoid_back_f32(
     const ggml_tensor * grad = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
 
-    GGML_ASSERT(ggml_is_contiguous_1(grad));
-    GGML_ASSERT(ggml_is_contiguous_1(src1));
-    GGML_ASSERT(ggml_is_contiguous_1(dst));
+    GGML_ASSERT(ggml_is_contiguous(dst));
     GGML_ASSERT(ggml_are_same_shape(src1, dst));
     GGML_ASSERT(ggml_are_same_shape(src1, grad));
 
@@ -3977,10 +4012,15 @@ static void ggml_compute_forward_sigmoid_back_f32(
     const int ir1 = MIN(ir0 + dr, nr);
 
     for (int i1 = ir0; i1 < ir1; i1++) {
-        ggml_vec_sigmoid_backward_f32(nc,
-                (float *) ((char *) dst->data  + i1*( dst->nb[1])),
-                (float *) ((char *) src1->data + i1*(src1->nb[1])),
-                (float *) ((char *) grad->data + i1*(grad->nb[1])));
+        const int64_t row1 = i1 % src1->ne[1];
+        const int64_t row2 = (i1 / src1->ne[1]) % src1->ne[2];
+        const int64_t row3 = i1 / (src1->ne[1] * src1->ne[2]);
+        const char * x = (const char *) src1->data + row1 * src1->nb[1] + row2 * src1->nb[2] + row3 * src1->nb[3];
+        const char * g = (const char *) grad->data + row1 * grad->nb[1] + row2 * grad->nb[2] + row3 * grad->nb[3];
+        auto * out = (float *) dst->data + int64_t(i1) * nc;
+        for (int j = 0; j < nc; ++j) {
+            out[j] = ggml_sigmoid_backward_f32(*((const float *) (x + j * src1->nb[0])), *((const float *) (g + j * grad->nb[0])));
+        }
 
 #ifndef NDEBUG
         for (int k = 0; k < nc; k++) {
@@ -4000,9 +4040,7 @@ static void ggml_compute_forward_sigmoid_back_f16(
     const ggml_tensor * grad = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
 
-    GGML_ASSERT(ggml_is_contiguous_1(grad));
-    GGML_ASSERT(ggml_is_contiguous_1(src1));
-    GGML_ASSERT(ggml_is_contiguous_1(dst));
+    GGML_ASSERT(ggml_is_contiguous(dst));
     GGML_ASSERT(ggml_are_same_shape(src1, dst));
     GGML_ASSERT(ggml_are_same_shape(src1, grad));
 
@@ -4020,10 +4058,15 @@ static void ggml_compute_forward_sigmoid_back_f16(
     const int ir1 = MIN(ir0 + dr, nr);
 
     for (int i1 = ir0; i1 < ir1; i1++) {
-        ggml_vec_sigmoid_backward_f16(nc,
-                (ggml_fp16_t *) ((char *) dst->data  + i1*( dst->nb[1])),
-                (ggml_fp16_t *) ((char *) src1->data + i1*(src1->nb[1])),
-                (ggml_fp16_t *) ((char *) grad->data + i1*(grad->nb[1])));
+        const int64_t row1 = i1 % src1->ne[1];
+        const int64_t row2 = (i1 / src1->ne[1]) % src1->ne[2];
+        const int64_t row3 = i1 / (src1->ne[1] * src1->ne[2]);
+        const char * x = (const char *) src1->data + row1 * src1->nb[1] + row2 * src1->nb[2] + row3 * src1->nb[3];
+        const char * g = (const char *) grad->data + row1 * grad->nb[1] + row2 * grad->nb[2] + row3 * grad->nb[3];
+        auto * out = (ggml_fp16_t *) dst->data + int64_t(i1) * nc;
+        for (int j = 0; j < nc; ++j) {
+            out[j] = ggml_sigmoid_backward_f16(*((const ggml_fp16_t *) (x + j * src1->nb[0])), *((const ggml_fp16_t *) (g + j * grad->nb[0])));
+        }
 
 #ifndef NDEBUG
         for (int k = 0; k < nc; k++) {
@@ -14740,6 +14783,61 @@ static void ggml_compute_forward_opt_step_adamw_grouped(const ggml_compute_param
 void ggml_compute_forward_opt_step_adamw(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
+    if (dst->src[2]->type == GGML_TYPE_Q8_0 && dst->src[3]->type == GGML_TYPE_Q8_0) {
+        const auto * p = static_cast<const float *>(dst->src[4]->data);
+        auto * w = static_cast<float *>(dst->src[0]->data);
+        const auto * g = static_cast<const float *>(dst->src[1]->data);
+        auto * m = static_cast<block_q8_0 *>(dst->src[2]->data);
+        auto * v = static_cast<block_q8_0 *>(dst->src[3]->data);
+        const int64_t n = ggml_nelements(dst);
+        for (int64_t block = params->ith; block < (n + 31) / 32; block += params->nth) {
+            float mf[32], vf[32];
+            dequantize_row_q8_0(m + block, mf, 32);
+            dequantize_row_q8_0(v + block, vf, 32);
+            for (int j = 0; j < 32; ++j) {
+                const int64_t pos = block * 32 + j;
+                float grad = pos < n && std::isfinite(g[pos]) ? g[pos] : 0.0f;
+                if (p[7] > 0) {
+                    grad = std::clamp(grad, -p[7], p[7]);
+                }
+                mf[j] = mf[j] * p[1] + grad * (1 - p[1]);
+                vf[j] = std::max(8e-6f, vf[j] * p[2] + grad * grad * (1 - p[2]));
+                if (pos < n) {
+                    const float update = p[0] * (mf[j] * p[5]) / (std::sqrt(vf[j] * p[6]) + p[3]);
+                    if (std::isfinite(update) && std::isfinite(w[pos])) {
+                        w[pos] = w[pos] * (1 - p[0] * p[4]) - update;
+                    }
+                }
+            }
+            quantize_row_q8_0_ref(mf, m + block, 32);
+            quantize_row_q8_0_ref(vf, v + block, 32);
+        }
+        return;
+    }
+    if (dst->src[2]->type == GGML_TYPE_Q4_0 && dst->src[3]->type == GGML_TYPE_I8) {
+        if (params->ith == 0) {
+            const auto * p = static_cast<const float *>(dst->src[4]->data);
+            auto opt = ggml_opt_get_default_optimizer_params(nullptr);
+            opt.adamw.alpha = p[0]; opt.adamw.beta1 = p[1]; opt.adamw.beta2 = p[2];
+            opt.adamw.eps = p[3]; opt.adamw.wd = p[4]; opt.adamw.gclip = p[7];
+            const int64_t n = ggml_nelements(dst);
+            const ggml_tensor * grad = dst->src[1];
+            std::vector<float> decoded;
+            const float * values = static_cast<const float *>(grad->data);
+            if (grad->type == GGML_TYPE_Q8_0) {
+                decoded.resize(n);
+                dequantize_row_q8_0(static_cast<const block_q8_0 *>(grad->data), decoded.data(), n);
+                values = decoded.data();
+            } else {
+                GGML_ASSERT(grad->type == GGML_TYPE_F32);
+            }
+            ggml_opt_lowbit_step(ggml_opt_lowbit_get_layout(n), n, int64_t(p[9]), opt,
+                static_cast<float *>(dst->src[0]->data), values,
+                static_cast<uint8_t *>(dst->src[2]->data), static_cast<uint8_t *>(dst->src[3]->data));
+        }
+        return;
+    }
+
 
     const int group = ggml_get_op_params_i32(dst, 0);
     if (group != 0) {

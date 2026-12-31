@@ -465,6 +465,7 @@ extern "C" {
         GGML_OP_SLEEP,
 
         GGML_OP_SIGMOID_BACK,
+        GGML_OP_GELU_BACK,
 
         GGML_OP_COUNT,
     };
@@ -1059,6 +1060,13 @@ extern "C" {
     GGML_API struct ggml_tensor * ggml_gelu(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
+
+    // a - dy (F32), b - x (F32, F16 or BF16)
+    GGML_API struct ggml_tensor * ggml_gelu_back(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a,
+            struct ggml_tensor  * b,
+            enum ggml_unary_op    op);
 
     GGML_API struct ggml_tensor * ggml_gelu_inplace(
             struct ggml_context * ctx,

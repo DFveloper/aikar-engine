@@ -1,10 +1,17 @@
 # llama.cpp — Native QLoRA Training
 
+The training CLI uses `--output` for a model or QLoRA adapter and `--resume-ckpt` for checkpoints. Native optimizer choices are `qlion`, `qlion2`, `adamw`, `adamw_8bit`, and `bada`; QLoRA also supports `bada` and `adamw_8bit`. BADA keeps only the 6.5 bpw Gen57 state. The old QAT-prefixed flags and optimizer spellings are removed. Use `--grad-accumulator`, `--momentum-type`, `--residual-type`, `--static-graph`, `--adapter-out`, `--adamw-group`, `--lr-scale`, `--lr-scale-tau`, and `--lr-scale-warmup` for the corresponding settings. `--beta1` and `--beta2` apply to the selected native optimizer. Use `--activation-recompute on` instead of the deprecated checkpoint alias, and `--output '' --adapter-out adapter.gguf` for adapter-only saving.
+
+KL training is a separate `llama-kl-distill` binary. Extract a cache with `llama-extract-logits --teacher-cache teacher.dat --student-model student.gguf --temp 1 --top-k 512`, then train with `llama-kl-distill --teacher-cache teacher.dat`. Both commands also require their model, dataset and context settings. Extraction options include `--plan` and `--resume-extraction`; dataset caps are `--max-windows` and `--validation-windows`. KL training reads temperature and top-k from the cache.
+
+
 Native QLoRA + Reward-Weighted SFT training pipeline for quantized GGUF models.
 
-## Native full-parameter QLion (`llama-finetune-qlion`)
+## Native full-parameter QAT (`llama-finetune-qat`)
 
-For offline teacher extraction and pure top-k plus tail KL training with QLion2, see [logit distillation](../../scripts/logit-distillation/README.md). Pass `--distill-cache teacher.dat` to replace hard-label CE with this loss; the cache must match the packed dataset and validation partition.
+CUDA training supports fused backward operations for tanh, erf and Quick GELU, including on SM70/V100 GPUs. No extra CLI flag is required.
+
+For offline teacher extraction and pure top-k plus tail KL training with QLion2, see [logit distillation](../../scripts/logit-distillation/README.md). Use `llama-kl-distill --teacher-cache teacher.dat` for this loss; the cache must match the packed dataset and validation partition.
 
 The QAT trainer updates MXFP4 or Q4_0 model tensors directly. It does not create LoRA adapters or a persistent floating-point master model. Each trainable tensor keeps these authoritative states:
 
@@ -14,30 +21,29 @@ M = Q8_0 QLion momentum
 R = Q4_0 error-feedback residual
 ```
 
-One update decodes a 32-value block from each state, applies the QLion update, requantizes Q, stores `target - dequant(Q)` in R, and requantizes M. The update direction is the sign of `beta1 * M + (1 - beta1) * gradient`. The stored momentum is `beta2 * M + (1 - beta2) * gradient`. Set these independently with `--qat-beta1` and `--qat-beta2` (defaults 0.9 and 0.99). Dense parameter gradients are consumed by an in-graph update operation without a persistent full-model gradient accumulator. Routed MoE weights use a fused sparse update from routed activations, upstream gradients, and expert IDs, so `OUT_PROD_ID` does not materialize a full F32 expert gradient. Routed dX reads the native quantized expert weights without a whole-expert F32 transpose.
+One update decodes a 32-value block from each state, applies the QLion update, requantizes Q, stores `target - dequant(Q)` in R, and requantizes M. The update direction is the sign of `beta1 * M + (1 - beta1) * gradient`. The stored momentum is `beta2 * M + (1 - beta2) * gradient`. Set these independently with `--beta1` and `--beta2` (defaults 0.9 and 0.99). Dense parameter gradients are consumed by an in-graph update operation without a persistent full-model gradient accumulator. Routed MoE weights use a fused sparse update from routed activations, upstream gradients, and expert IDs, so `OUT_PROD_ID` does not materialize a full F32 expert gradient. Routed dX reads the native quantized expert weights without a whole-expert F32 transpose.
 
 ```bash
-./build/bin/llama-finetune-qlion \
+./build/bin/llama-finetune-qat \
   --model model-mxfp4.gguf \
   --train-file train.jsonl \
   --quant-type mxfp4 \
   --optimizer qlion \
-  --qat-momentum q8_0 \
-  --qat-residual q4_0 \
-  --qat-update-granularity tensor \
-  --qat-out trained-mxfp4.gguf \
+  --momentum-type q8_0 \
+  --residual-type q4_0 \
+  --output trained-mxfp4.gguf \
   -c 512 -b 512 -ub 64 \
   -lr 1e-6 -lr-min 1e-7 --lr-scheduler cosine --epochs 1
 ```
 
-Use `--quant-type q2_0` for a Q2_0 input model, or any comma-separated combination of `mxfp4`, `q2_0`, `q4_0`, `q8_0`, `f16`, and `f32` for mixed input models. Each format must be unique. With a cosine schedule, `--lr-decay-steps N` makes the learning rate reach `-lr-min` at logical step N instead of stretching decay over the entire run. Periodic checkpoints contain an ordinary inference GGUF plus a sibling `.qat-state.gguf` file with the selected momentum and residual tensors (Q8_0 and Q4_0 by default), optimizer step, scheduler step, epoch, and dataset window. Checkpoints are saved at the first packed-context boundary after `--save-every` optimizer steps so resume does not need an in-progress gradient or activation state. `--save-first-at N` adds one earlier checkpoint for a fresh native QAT run; subsequent checkpoints retain the `--save-every` interval. Resume with `--qat-resume checkpoint.gguf`. The final `--qat-out` file contains only inference weights.
+Use `--quant-type q2_0` for a Q2_0 input model, or any comma-separated combination of `mxfp4`, `nvfp4`, `q2_0`, `q4_0`, `q8_0`, `f16`, `bf16`, and `f32` for mixed input models. Each format must be unique. BF16 and NVFP4 weights require AdamW STE or BADA. BADA keeps an FP32 master for reduced-precision weights and reuses the model storage for FP32 weights. CUDA reads accumulated Q8_0 gradients directly and fuses the update with contiguous model writeback for F16, BF16, Q4_0, NVFP4, Q8_0 and MXFP4. Q2_0 uses a separate CUDA writeback because its blocks contain 64 values. With a cosine schedule, `--lr-decay-steps N` makes the learning rate reach `-lr-min` at logical step N instead of stretching decay over the entire run. Periodic checkpoints contain an ordinary inference GGUF plus a sibling `.qat-state.gguf` file with the selected momentum and residual tensors (Q8_0 and Q4_0 by default), optimizer step, scheduler step, epoch, and dataset window. Checkpoints are saved at the first packed-context boundary after `--save-every` optimizer steps so resume does not need an in-progress gradient or activation state. `--save-first-at N` adds one earlier checkpoint for a fresh native QAT run; subsequent checkpoints retain the `--save-every` interval. Resume with `--resume-ckpt checkpoint.gguf`. The final `--output` file contains only inference weights.
 Q2_0 native updates use the same QLion path on CPU and CUDA. One warp owns one 64-element Q2_0 block and applies separate LR scales to its two 32-element groups.
 
 Both trainers enable `--preserve-thinking` by default. For chat templates that support preserved reasoning, prior assistant reasoning remains in the training context for every model architecture. Use `--no-preserve-thinking` to disable it.
 
-The finetune progress bar reports `loss` and `acc` for the latest graph evaluation, without cumulative averaging or EMA. Single-sequence Gemma4/Lumen native QLion and QLion2 training uses fixed 512-token projection tiles and 256-token query/FFN/head tiles inside one differentiable window graph, including when `-ub == -b`. This keeps the arithmetic graph and gradient reduction order independent of `-ub`. The requested `-ub` must be at least `min(256, context)` and is logged separately from the fixed tile size; smaller values fail explicitly. Partial final tiles are supported, and the context need not be divisible by the requested ubatch. Shared K/V remains connected, and the optimizer advances once per window or accumulated group of windows. Bit equality applies to changes of ubatch on the same backend with the same thread count and other training settings; it does not imply equality across hardware, backends, or older variable-tile checkpoints. FlashAttention converts differentiable K/V to F16 once before splitting queries, so query tiles share the conversion instead of each reserving a full-window copy; gradients remain F32. Mask tiles are shared across layers to reuse their device copies. Full-window K/V, attention masks and layer boundaries remain allocated; use activation recomputation to retain layer boundaries and replay attention, FFN and head activations. Routed FFN tiles use nested replay boundaries to release their intermediate activations before the next tile. Training disables pipeline buffer copies. GPU layer boundaries are copied to RAM in F32 through differentiable `CONT` nodes; backward uses separate reload views so the scheduler can release the forward GPU copies. With `--qat-grad-accumulator cpu`, dense tile gradients are reduced incrementally on their compute backend in the original F32 order, then the result is copied to RAM before the native update or Q8_0 window accumulation. Only the reduced gradient crosses to RAM. This bounds live gradient storage instead of retaining a full parameter gradient for every tile. Other architectures and parallel training retain the truncated KV backward path. Quantized normalization parameters receive gradients through temporary F32 dequantization. The default native trainer uses F32 KV caches.
+The finetune progress bar reports `loss` and `acc` for the latest graph evaluation, without cumulative averaging or EMA. Single-sequence Gemma4/Lumen native QLion and QLion2 training uses fixed 512-token projection tiles and 256-token query/FFN/head tiles inside one differentiable window graph, including when `-ub == -b`. This keeps the arithmetic graph and gradient reduction order independent of `-ub`. The requested `-ub` must be at least `min(256, context)` and is logged separately from the fixed tile size; smaller values fail explicitly. Partial final tiles are supported, and the context need not be divisible by the requested ubatch. Shared K/V remains connected, and the optimizer advances once per window or accumulated group of windows. Bit equality applies to changes of ubatch on the same backend with the same thread count and other training settings; it does not imply equality across hardware, backends, or older variable-tile checkpoints. FlashAttention converts differentiable K/V to F16 once before splitting queries, so query tiles share the conversion instead of each reserving a full-window copy; gradients remain F32. Mask tiles are shared across layers to reuse their device copies. Full-window K/V, attention masks and layer boundaries remain allocated; use activation recomputation to retain layer boundaries and replay attention, FFN and head activations. Routed FFN tiles use nested replay boundaries to release their intermediate activations before the next tile. Training disables pipeline buffer copies. GPU layer boundaries are copied to RAM in F32 through differentiable `CONT` nodes; backward uses separate reload views so the scheduler can release the forward GPU copies. With `--grad-accumulator cpu`, dense tile gradients are reduced incrementally on their compute backend in the original F32 order, then the result is copied to RAM before the native update or Q8_0 window accumulation. Only the reduced gradient crosses to RAM. This bounds live gradient storage instead of retaining a full parameter gradient for every tile. Other architectures and parallel training retain the truncated KV backward path. Quantized normalization parameters receive gradients through temporary F32 dequantization. The default native trainer uses F32 KV caches.
 
-The native trainer also accepts the existing `lumen-mixed-cache-v1` manifest as both `--train-file` and `--distill-cache`. It interleaves the original packed source windows, keeps their train/validation boundaries, and reads teacher rows from their original files. No tokenization or copied logit cache is needed. With activation recomputation, distillation consumes head logits, softcapping, predictions and KL loss per fixed tile, then replays head tiles for backward instead of retaining context-by-vocabulary tensors. Loss tiles use the full-window denominator, including masks and partial final tiles. Add `--full-context-recompute` to the integration check to cover recomputation.
+The KL distillation trainer also accepts the existing `lumen-mixed-cache-v1` manifest as both `--train-file` and `--teacher-cache`. It interleaves the original packed source windows, keeps their train/validation boundaries, and reads teacher rows from their original files. No tokenization or copied logit cache is needed. With activation recomputation, distillation consumes head logits, softcapping, predictions and KL loss per fixed tile, then replays head tiles for backward instead of retaining context-by-vocabulary tensors. Loss tiles use the full-window denominator, including masks and partial final tiles. Add `--full-context-recompute` to the integration check to cover recomputation.
 
 Joint snapshot validation counts correct top-1 predictions over supervised tokens, excluding prompt and padding positions. This accuracy compares predictions with dataset labels, while distillation KL compares predictions with the teacher distribution.
 
@@ -56,23 +62,21 @@ The base model weights remain **frozen** (quantized tensors are skipped by `llam
 `--freeze-layers N` also applies to native QLion: it excludes `blk.0` through `blk.N-1`. A Loop model automatically selects only its recurrent adapter tensors. A negative/out-of-range count, an unsupported selected quantization type, or an empty selection is an error. Unselected weight types can remain in the base model. Tied token embeddings/output are excluded by automatic targeting. The trainer reports actual optimizer registrations, shapes, and state memory.
 
 ```sh
-llama-finetune-qlion -m base.gguf --train-file train.jsonl --quant-type q4_0,q8_0 \
+llama-finetune-qat -m base.gguf --train-file train.jsonl --quant-type q4_0,q8_0 \
     --optimizer qlion2 -c 256 -b 256 -ub 256 --freeze-layers 2 \
-    --qat-out trained.gguf --qat-adapter-out adapter.gguf
+    --output trained.gguf --adapter-out adapter.gguf
 llama-export-qlion -m base.gguf --adapter adapter.gguf -o merged.gguf
 ```
 
-`--qat-adapter-out` adds an atomic GGUF export containing only tensors whose final bytes differ from the captured original base. The default `--qat-adapter-units full` writes v1 full tensors in their original quantization type. `rows` and `experts` write v2 changed units; expert mode uses rows for tensors without an expert axis. Unchanged units are omitted. Full tensors can be very large for MoE models. Hashing and comparison stream through bounded host buffers. Original and payload SHA-256 hashes, architecture, targets, generator, and tied logical names are recorded. Each adapter is relative to the on-disk model loaded at the start of this run, including when training resumes from a checkpoint.
+`--adapter-out` adds an atomic GGUF export containing only tensors whose final bytes differ from the captured original base. The default `--adapter-units full` writes v1 full tensors in their original quantization type. `rows` and `experts` write v2 changed units; expert mode uses rows for tensors without an expert axis. Unchanged units are omitted. Full tensors can be very large for MoE models. Hashing and comparison stream through bounded host buffers. Original and payload SHA-256 hashes, architecture, targets, generator, and tied logical names are recorded. Each adapter is relative to the on-disk model loaded at the start of this run, including when training resumes from a checkpoint.
 
-Use `--qat-adapter-only --qat-adapter-out adapter.gguf` to save adapter checkpoints without full models. This is shorthand for `--qat-out ''`; options are processed in order, so a later `--qat-out` restores full-model saving. `--save-every N` and `--save-first-at N` save adapters at packed-context boundaries as `adapter.gguf.stepN.gguf`, and the final adapter is saved to `adapter.gguf`. With both intervals set to zero, only the final adapter/state pair is written. Adapter-only mode skips the full model and saves a sibling `.qat-state.gguf` for every periodic and final adapter, including momentum, optional residual, learning-rate state and training position. Keep each adapter and its state file together.
+Use `--output '' --adapter-out adapter.gguf` to save adapter checkpoints without full models. `--save-every N` and `--save-first-at N` save adapters at packed-context boundaries as `adapter.gguf.stepN.gguf`, and the final adapter is saved to `adapter.gguf`. With both intervals set to zero, only the final adapter/state pair is written. Adapter-only mode skips the full model and saves a sibling `.qat-state.gguf` for every periodic and final adapter, including momentum, optional residual, learning-rate state and training position. Keep each adapter and its state file together.
 
-To resume with the existing trainer, merge the adapter into its original base with `llama-export-qlion`, copy the state file to `merged.gguf.qat-state.gguf`, then use `--qat-resume merged.gguf` with the original training settings. Passing the adapter itself to `--qat-resume` is unsupported. Regular full checkpoints and optimizer resume retain their existing format. See [export and runtime loading](../../tools/export-qlion/README.md) for compatibility and conflict handling.
+To resume with the existing trainer, merge the adapter into its original base with `llama-export-qlion`, copy the state file to `merged.gguf.qat-state.gguf`, then use `--resume-ckpt merged.gguf` with the original training settings. Passing the adapter itself to `--resume-ckpt` is unsupported. Regular full checkpoints and optimizer resume retain their existing format. See [export and runtime loading](../../tools/export-qlion/README.md) for compatibility and conflict handling.
 
-`--qat-static-graph on` retains compatible CPU/CUDA forward, backward, and optimizer graphs, including microbatching, gradient accumulation, and multiple sequences. Microbatch graphs reuse the existing KV capacity buckets; inputs and masks are refilled for each microstep. A capacity-bucket transition rebuilds the graph. Supervised output selection is unchanged. Shape, output-count, optimizer-phase, or train/eval changes rebuild the graph. MTP, critical weighting, source embeddings, and compact routing use the dynamic path. Loop training can retain graphs with activation recomputation; other recomputation paths remain dynamic. The default is off. Use `--verbosity 5` to see actual reuse. Single-sequence Gemma4/Lumen QLion training keeps a complete window graph with projection/query tiles. Other architectures and parallel training retain the truncated KV backward path.
+`--static-graph on` retains compatible CPU/CUDA forward, backward, and optimizer graphs, including microbatching, gradient accumulation, and multiple sequences. Microbatch graphs reuse the existing KV capacity buckets; inputs and masks are refilled for each microstep. A capacity-bucket transition rebuilds the graph. Supervised output selection is unchanged. Shape, output-count, optimizer-phase, or train/eval changes rebuild the graph. MTP, critical weighting, source embeddings, and compact routing use the dynamic path. Loop training can retain graphs with activation recomputation; other recomputation paths remain dynamic. The default is off. Use `--verbosity 5` to see actual reuse. Single-sequence Gemma4/Lumen QLion training keeps a complete window graph with projection/query tiles. Other architectures and parallel training retain the truncated KV backward path.
 
-`--qat-moe-gradient auto|dense|fused|compact` selects routed Q8_0 gradient accumulation. The default `auto` uses CPU fusion when the routing bound permits sparse expert storage or the full F32 gradient would occupy at least 16 MiB. `dense` forces the reference, and `fused` forces supported CPU fusion using the conservative routing bound. Unsupported or multiple-contribution graphs fall back to dense accumulation.
-
-`compact` adds a forward routing pass on CPU/CUDA before each backward pass. Expert Q8_0 storage follows the actual union of expert IDs across the current accumulation group, grows while preserving previous gradients, and resets to the next group's actual size. CUDA uses one expert's F32/Q8 workspace instead of a full F32 expert gradient. All selected experts still receive zero-gradient momentum/decay updates when inactive; full momentum and residual states are retained. GPU gradients with CPU expert state use the dense reference path to preserve the GPU reduction order. This mode trades an additional forward pass and host synchronization for lower gradient memory. It disables static graph retention. It does not promise faster steps. Other backends can use scheduler fallback; native compact kernels are implemented for CPU/CUDA.
+Routed MoE gradients select the existing automatic dense/fused path from routing capacity, tensor size and backend support. Large CPU gradients and sparse routing use fused accumulation when supported. Unsupported or multiple-contribution graphs fall back to dense accumulation. No CLI mode override is exposed. The compact API remains available internally; its extra routing pass is not selected by default because it can increase step time.
 
 Adapters are applied by the core model loader before backend repacking. Resident, mmap, and lazy loading use the same validated replacements. See [loader validation](../../docs/superpowers/reports/2026-11-03-qlion2-three-scopes.md) and [runtime API](../../tools/export-qlion/README.md).
 
@@ -85,31 +89,31 @@ PYTHONPATH=gguf-py python3 examples/qlora_training/test_qlion_integration.py \
 
 Use a CUDA build and append `--gpu-layers 99 --gpu-index 0` for a single-GPU run. The physical NVML index must identify the GPU used by the trainer. GPU runs record the device identity and sample whole-device VRAM every 10 ms using the installed NVML library; this includes background allocations and can miss shorter peaks. CPU/GPU timing fields are separate, and correctness success does not imply the performance ratio goals passed.
 
-It checks dense/MoE training, merge byte equality, core-loader inference, lazy overlays, repacking, K/V momentum, frozen weights, graph reuse and fallback, and dense/fused/compact microbatch trajectories. Reports include exact commands, step statistics, effective supervised tokens/s, and peak process RSS. A CPU run does not validate GPU throughput or peak VRAM. The small MoE fixture uses four experts with two selected and a shared dense FFN; its generation recipe is in `QLion2-test/build_gemma4_moe_smoke.py`. Add `--full-context-only` to require byte equality of packed projection weights and all optimizer tensors at ub256/512/768/1024, with identical loss trajectories over 16 updates for both optimizers and fixtures. The default test LR is `1e-6`; `--full-context-learning-rate` overrides it. `test-logit-distillation --full-context` requires bit-exact Q/K/V gradients and checks last-token-to-prefix K/V gradients; `--full-context-cuda` runs this check on CUDA0.
+It checks dense/MoE training, merge byte equality, core-loader inference, lazy overlays, repacking, K/V momentum, frozen weights, graph reuse and fallback, and automatic MoE microbatch trajectories. Reports include exact commands, step statistics, effective supervised tokens/s, and peak process RSS. A CPU run does not validate GPU throughput or peak VRAM. The small MoE fixture uses four experts with two selected and a shared dense FFN; its generation recipe is in `QLion2-test/build_gemma4_moe_smoke.py`. Add `--full-context-only` to require byte equality of packed projection weights and all optimizer tensors at ub256/512/768/1024, with identical loss trajectories over 16 updates for both optimizers and fixtures. The default test LR is `1e-6`; `--full-context-learning-rate` overrides it. `test-logit-distillation --full-context` requires bit-exact Q/K/V gradients and checks last-token-to-prefix K/V gradients; `--full-context-cuda` runs this check on CUDA0.
 
 For limited VRAM, use explicit tensor placement with `--no-op-offload` to keep other host operations on CPU. The tested ordinary `-ngl 1` configuration placed the large output layer on GPU. Frozen output weights still need activation gradients. Large contiguous non-Q4 quantized CUDA `OUT_PROD` now limits F32 conversion scratch to 64 MiB when a decoded row fits; Q4_0 keeps its existing tiled path. See the [P620 report](../../docs/superpowers/reports/2026-11-03-qlion2-p620.md) for the working hybrid 26B command, changed adapter, memory measurements, and unmet small-model time goal.
 
 ### QLion2
 
-Select `--optimizer qlion2` (case-insensitive) for QLion2. Scaling defaults to `off`. Use `--qat-lr-scale 32` for 32-element adaptive scaling, `--qat-lr-scale element` to scale from each old momentum magnitude, or `--qat-lr-scale element-current` to scale from the magnitude of the beta1 update interpolation. Both element modes avoid group reduction and require fixed tau. QLion2 maps `layer` and `256` to its 32-element mode. QLion2 shares QLion's quantized update and gradient accumulation paths.
+Select `--optimizer qlion2` (case-insensitive) for QLion2. Scaling defaults to `off`. Use `--lr-scale 32` for 32-element adaptive scaling, `--lr-scale element` to scale from each old momentum magnitude, or `--lr-scale element-current` to scale from the magnitude of the beta1 update interpolation. Both element modes avoid group reduction and require fixed tau. QLion2 maps `layer` and `256` to its 32-element mode. QLion2 shares QLion's quantized update and gradient accumulation paths.
 
-QLion2 state formats are selectable: `--qat-momentum q8_0|iq4_nl` and `--qat-residual q4_0|iq4_nl|q8_0`. IQ4_NL stores 18 bytes per 32 values against 34 bytes for Q8_0, so `--qat-momentum iq4_nl` roughly halves momentum memory. Measured on a tiny Q4 byte-LM at LR 0.01, mean validation cross-entropy was 1.9118 for Q8_0 momentum/Q4_0 residual, 1.9027 for IQ4_NL/IQ4_NL, and 1.8930 for IQ4_NL momentum/Q8_0 residual, the best of the three. The numbers above use QLion2; CPU and CUDA implement every combination, and Vulkan falls back to the CPU path for IQ4_NL state.
+QLion2 state formats are selectable: `--momentum-type q8_0|iq4_nl` and `--residual-type q4_0|iq4_nl|q8_0`. IQ4_NL stores 18 bytes per 32 values against 34 bytes for Q8_0, so `--momentum-type iq4_nl` roughly halves momentum memory. Measured on a tiny Q4 byte-LM at LR 0.01, mean validation cross-entropy was 1.9118 for Q8_0 momentum/Q4_0 residual, 1.9027 for IQ4_NL/IQ4_NL, and 1.8930 for IQ4_NL momentum/Q8_0 residual, the best of the three. The numbers above use QLion2; CPU and CUDA implement every combination, and Vulkan falls back to the CPU path for IQ4_NL state.
 
-In 32-element mode, QLion2 computes old-momentum RMS inside the update kernel. CPU updates use local decoded blocks; CUDA assigns one 32-element group to a warp and uses register values plus shuffle reductions. Fixed-tau updates allocate no FP32 group-statistics tensor and launch no separate statistics pass. Optional `--qat-lr-warmup N` retains the layer-RMS threshold estimate using a ten-float result and two persistent floats per tensor, without a per-group FP32 array. Q2_0 updates apply separate LR scales to the two 32-element groups in each 64-element weight block. CUDA supports MXFP4, Q2_0, Q4_0 and Q8_0 weights; Vulkan falls back to CPU for QLion2.
+In 32-element mode, QLion2 computes old-momentum RMS inside the update kernel. CPU updates use local decoded blocks; CUDA assigns one 32-element group to a warp and uses register values plus shuffle reductions. Fixed-tau updates allocate no FP32 group-statistics tensor and launch no separate statistics pass. Optional `--lr-scale-warmup N` retains the layer-RMS threshold estimate using a ten-float result and two persistent floats per tensor, without a per-group FP32 array. Q2_0 updates apply separate LR scales to the two 32-element groups in each 64-element weight block. CUDA supports MXFP4, Q2_0, Q4_0 and Q8_0 weights; Vulkan falls back to CPU for QLion2.
 
 The `cosine-warmup` scheduler increases LR with a cosine ramp for `--warmup-steps`, then holds the base LR constant. It works with both trainers and advances per optimizer update, including gradient accumulation and checkpoint resume.
 
 ### Grouped and reconstructed AdamW STE
 
-Use `--optimizer adamw_ste_qat --qat-adamw-group 32 --qat-momentum f32` to store one FP32 second moment per group. Add `--qat-adamw-reconstruct` to reconstruct each coordinate's second moment from its squared bias-corrected first moment and a shared variance. Reconstruction defaults to groups of 32 if no group size is supplied. Groups may contain 8, 16, 32, or 64 elements and reset at tensor boundaries. The final group uses its actual element count.
+Use `--optimizer adamw --adamw-group 32 --momentum-type f32` to store one FP32 second moment per group. Add `--adamw-reconstruct` to reconstruct each coordinate's second moment from its squared bias-corrected first moment and a shared variance. Reconstruction defaults to groups of 32 if no group size is supplied. Groups may contain 8, 16, 32, or 64 elements and reset at tensor boundaries. The final group uses its actual element count.
 
 The first moment may use `f32`, `bf16`, or `q8_0` storage. The current update uses the FP32 first moment before rounding for the next step. Grouped AdamW keeps the FP32 STE master and the usual projection back to model weights. The CUDA optimizer kernel updates the master without allocating a reconstructed velocity tensor or casting accumulated Q8 gradients to a separate F32 tensor. CUDA also uses a bounded GEMM tile for large tied-embedding accumulations in grouped modes. Checkpoints retain the group size, reconstruction mode, AdamW betas, and typed state tensors.
 
-For a Lion comparison, use `--optimizer qlion2 --qat-momentum bf16 --qat-lr-scale off`. BF16 stores the momentum of quantized weights, and F32 trainable tensors retain F32 momentum.
+For a Lion comparison, use `--optimizer qlion2 --momentum-type bf16 --lr-scale off`. BF16 stores the momentum of quantized weights, and F32 trainable tensors retain F32 momentum.
 
 ### Cyclic parabolic search
 
-Pass `--optimizer qlion2 --qat-parabolic` to search along the two-beta QLion direction after each optimizer batch. Use `-lr` for the minimum radius. `--qat-parabolic-cycles` defaults to 5 and `--qat-parabolic-ratio` defaults to 100. The phase uses the consumed compute units divided by `--qat-parabolic-budget`. A zero budget sets seven units per scheduled update. A gradient accumulation pass costs three units. The baseline and each search evaluation cost one unit, so a search consumes up to seven units.
+Pass `--optimizer qlion2 --parabolic` to search along the two-beta QLion direction after each optimizer batch. Use `-lr` for the minimum radius. `--parabolic-cycles` defaults to 5 and `--parabolic-ratio` defaults to 100. The phase uses the consumed compute units divided by `--parabolic-budget`. A zero budget sets seven units per scheduled update. A gradient accumulation pass costs three units. The baseline and each search evaluation cost one unit, so a search consumes up to seven units.
 
 The trainer evaluates the original weights, the two radius probes, and the fitted parabolic minimum when it falls inside the bracket. All evaluations use the same training windows. The direction falls back to the normalized negative gradient when the momentum direction is non-descending. The trainer projects trial weights to the model format and updates momentum once per batch. The accepted trial stores the corresponding quantization residual. Checkpoints retain the consumed search budget and dataset position.
 
@@ -125,22 +129,22 @@ scale = G / (G + tau)
 target = weight + residual - learning_rate * scale * (direction + weight_decay * weight)
 ```
 
-Use `--qat-lr-scale layer|256|32` to select one trainable tensor, 256 contiguous elements, or 32 contiguous elements. `layer` means one parameter tensor, including the entire expert tensor for routed weights. Groups use flat tensor indices, and a final partial 256-element group uses its actual element count. The default is `--qat-lr-scale off`, which allocates no adaptive state.
+Use `--lr-scale layer|256|32` to select one trainable tensor, 256 contiguous elements, or 32 contiguous elements. `layer` means one parameter tensor, including the entire expert tensor for routed weights. Groups use flat tensor indices, and a final partial 256-element group uses its actual element count. The default is `--lr-scale off`, which allocates no adaptive state.
 
-`--qat-lr-tau F` selects a finite, nonnegative fixed threshold (default: 0.001). Alternatively, `--qat-lr-warmup N` estimates a separate threshold for each tensor as the arithmetic mean of its layer RMS over the first N updates, then freezes it. These warmup updates use the original learning rate. The estimate includes zero-momentum samples; an all-zero estimate is floored at `1e-30`. Collection happens once per optimizer update, after microbatch accumulation. LR schedule warmup (`--warmup-steps`) is independent.
+`--lr-scale-tau F` selects a finite, nonnegative fixed threshold (default: 0.001). Alternatively, `--lr-scale-warmup N` estimates a separate threshold for each tensor as the arithmetic mean of its layer RMS over the first N updates, then freezes it. These warmup updates use the original learning rate. The estimate includes zero-momentum samples; an all-zero estimate is floored at `1e-30`. Collection happens once per optimizer update, after microbatch accumulation. LR schedule warmup (`--warmup-steps`) is independent.
 
 Scaling uses the old restored momentum; the direction uses the beta1 interpolation of the current gradient and old momentum. Consequently, the first fixed-threshold update with initially zero momentum has scale zero while momentum is initialized. Zero RMS always gives scale zero, including when tau is zero. A zero gradient can still produce an update when momentum remains nonzero. Weight decay is scaled together with the original update; residual feedback is added unchanged.
 
 CPU, CUDA, and Vulkan reduce Q8_0 momentum before updating it, without a full F32 momentum copy. Temporary statistics use `4 * (10 + number_of_elements / 32)` bytes per active tensor. The update kernel computes the scale directly from those statistics. The only new persistent data is two F32 values per tensor (warmup mean and sample count); checkpoints save these values and the scaling settings. Resume requires matching settings. Existing checkpoints remain usable with scaling off.
 
-For example, append `--qat-lr-scale layer --qat-lr-tau 0.01` to the native trainer command. A warmup estimate is optional and does not guarantee that the resulting threshold will suppress oscillation. See [the LR=1 comparisons](gradient-adaptive-lr.md) for measurements and their limits.
+For example, append `--lr-scale layer --lr-scale-tau 0.01` to the native trainer command. A warmup estimate is optional and does not guarantee that the resulting threshold will suppress oscillation. See [the LR=1 comparisons](gradient-adaptive-lr.md) for measurements and their limits.
 
 ## Gemma MTP assistant training
 
-`llama-finetune-qlora` and `llama-finetune-qlion` can train a Gemma 4 MTP assistant GGUF alongside the target `--model`. The assistant reads the target's shared KV cache and receives one `h_nextn` row per input token, including masked training positions. CUDA can fuse the input embedding scale and concatenation in both training and inference. Use `joint` to train the target and assistant together, or `only` to leave the target frozen and train only the assistant LoRA.
+`llama-finetune-qlora` and `llama-finetune-qat` can train a Gemma 4 MTP assistant GGUF alongside the target `--model`. The assistant reads the target's shared KV cache and receives one `h_nextn` row per input token, including masked training positions. CUDA can fuse the input embedding scale and concatenation in both training and inference. Use `joint` to train the target and assistant together, or `only` to leave the target frozen and train only the assistant LoRA.
 
 ```bash
-./build/bin/llama-finetune-qlion \
+./build/bin/llama-finetune-qat \
   --model base-Q4_0.gguf --quant-type q4_0 --optimizer qlion \
   --mtp-mode joint --mtp-model base-MTP-BF16.gguf \
   --mtp-lora-out mtp-adapter.gguf --mtp-lora-rank 16 --mtp-ubatch 64 \
@@ -151,15 +155,15 @@ For example, append `--qat-lr-scale layer --qat-lr-tau 0.01` to the native train
 
 ## KV quantization targets during training
 
-Training defaults to F32 K/V cache for maximum compatibility. Pass `--kv-cache-training` to retain the same K/V cache target options accepted by `llama-server`, including `q4_0` with normalized Hadamard transforms and `turbo3_0`/`turbo4_0`:
+Training defaults to F32 K/V cache for maximum compatibility. Selecting cache types or a TurboQuant/Hadamard policy automatically enables training with those settings, including `q4_0` with normalized Hadamard transforms and `turbo3_0`/`turbo4_0`:
 
 ```bash
-  --kv-cache-training --flash-attn on \
+  --flash-attn on \
   --cache-type-k q4_0 --cache-type-v q4_0 \
   --k-cache-hadamard --v-cache-hadamard
 
   # or TurboQuant (do not add Hadamard flags)
-  --kv-cache-training --flash-attn on \
+  --flash-attn on \
   --cache-type-k turbo3_0 --cache-type-v turbo4_0
 ```
 
@@ -230,7 +234,7 @@ Trains LoRA adapters on a quantized GGUF model.
   -c 4096 -b 4096 -ub 512 \
   --lr-scheduler cosine --warmup-steps 10 --warmup-init-ratio 0.1 -lr-min 1e-6 \
   --save-every 10 \
-  --lora-out ~/adapter.gguf \
+  --output ~/adapter.gguf \
   --epochs 3 --seed 42
 ```
 
@@ -244,7 +248,7 @@ Trains LoRA adapters on a quantized GGUF model.
   -ngl 13 -c 14336 -b 14336 -ub 1024 \
   --lr-scheduler cosine --warmup-steps 10 --warmup-init-ratio 0.1 -lr-min 1e-6 \
   --save-every 8 \
-  --lora-out ~/nemotron-lora.gguf \
+  --output ~/nemotron-lora.gguf \
   --epochs 3 --seed 42
 ```
 
@@ -258,15 +262,14 @@ Trains LoRA adapters on a quantized GGUF model.
 | `--chat-template-file` | model metadata | Jinja template file used by every dataset worker |
 | `--lora-rank` | `16` | LoRA rank r |
 | `--lora-alpha` | `0` (= rank) | LoRA alpha; effective scale = alpha/rank |
-| `--lora-targets` | see below | Comma-separated internal tensor name substrings |
+| `--targets` | see below | Comma-separated internal tensor name substrings |
 | `--quant-type` | `mxfp4` | Native QAT weight format, including `q2_0` and Q2_0 mixed forms |
-| `--lora-out` | `adapter.gguf` | Output adapter GGUF path (supports `~`) |
-| `--resume` | *(none)* | Resume weights and training position from a `--save-every` checkpoint |
+| `--output` | `adapter.gguf` | Output adapter GGUF path (supports `~`) |
+| `--resume-ckpt` | *(none)* | Resume weights and training position from a `--save-every` checkpoint |
 | `--save-every` | `0` | Save checkpoint every N dataset windows (0 = end only) |
 | `--lr-decay-steps` | `0` | Step where cosine reaches `-lr-min` (0 = end of full run) |
 | `--freeze-layers` | `0` | Skip LoRA on first N transformer layers (blk.0..N-1); backward already pruned automatically |
 | `--activation-recompute` | `off` | Select activation recomputation policy (`on` or `off`) |
-| `--grad-checkpoint` | `0` | Deprecated alias; values above zero enable activation recomputation |
 | `--train-on-prompt` | off | Compute loss on prompt tokens too (default: response-only loss) |
 | `--shuffle-dataset` | off | Shuffle dataset windows at the start of each epoch |
 | `--critical-token-mode` | `none` | Critical-Token SFT mode: `none`, `spans`, `confidence`, or `hybrid` |
@@ -324,7 +327,7 @@ Use the same model, dataset, context size, and validation split as the original 
   --model ~/qwen3-1.7b-q4_k_m.gguf \
   --train-file data/train.jsonl \
   --resume ~/adapter.gguf.epoch1.ckpt10.gguf \
-  --lora-out ~/adapter.gguf \
+  --output ~/adapter.gguf \
   -c 4096 -b 4096 -ub 512 \
   --save-every 10 --epochs 3
 ```
@@ -359,7 +362,7 @@ llama.cpp uses **internal GGUF tensor names**, not HuggingFace names:
 | `ssm_in` | `in_proj` | ❌ not in defaults — zero gradient (SSM_SCAN no backward) |
 | `ssm_out` | `out_proj` | ❌ not in defaults — zero gradient (SSM_SCAN no backward) |
 
-**MoE models:** Expert tensors (`*_exps`) are excluded regardless of `--lora-targets`. The quantized expert weights are frozen (stop-gradient), but LoRA on the dense FFN layers (`ffn_gate`, `ffn_up`, `ffn_down`) works — backward via `MUL_MAT_ID` + `OUT_PROD_ID`.
+**MoE models:** Expert tensors (`*_exps`) are excluded regardless of `--targets`. The quantized expert weights are frozen (stop-gradient), but LoRA on the dense FFN layers (`ffn_gate`, `ffn_up`, `ffn_down`) works — backward via `MUL_MAT_ID` + `OUT_PROD_ID`.
 
 ### Dataset format (JSONL)
 
@@ -445,7 +448,7 @@ Built into `llama-finetune-qlora`. When the dataset contains a `reward` or `scor
 ```bash
 python3 examples/qlora_training/grpo_example.py \
     --model  ~/qwen3-1.7b-q4_k_m.gguf \
-    --lora-out ~/grpo-adapter.gguf \
+    --output ~/grpo-adapter.gguf \
     --rank 16 --n-steps 200 --n-gen 8
 ```
 
@@ -454,7 +457,7 @@ For verbose output (includes IPC message trace):
 ```bash
 python3 examples/qlora_training/grpo_example.py \
     --model ~/qwen3-1.7b-q4_k_m.gguf \
-    --lora-out ~/grpo-adapter.gguf \
+    --output ~/grpo-adapter.gguf \
     --verbose
 ```
 
@@ -464,7 +467,7 @@ Resume from a checkpoint:
 python3 examples/qlora_training/grpo_example.py \
     --model ~/qwen3-1.7b-q4_k_m.gguf \
     --resume   ~/grpo-adapter.ckpt50.gguf \
-    --lora-out ~/grpo-adapter.gguf
+    --output ~/grpo-adapter.gguf
 ```
 
 ### GRPO-specific flags
@@ -558,7 +561,7 @@ Every backward step dequantizes all frozen Q4_K_M weight tensors to compute acti
 **2. Activation VRAM**
 `--activation-recompute on` supports Gemma4 dense FFNs and MoE FFNs. MoE recomputation covers the shared and routed FFN branches and reuses the original expert selection. Attention, KV writes, residual connections, and per-layer embedding branches stay outside the replay region. Unsupported training graphs reject this option. CUDA supports batched router `GET_ROWS_BACK` without a CPU fallback, including strided top-k indices.
 
-For Gemma4 MoE on a V100 16GB, start with `--device CUDA0 --split-mode none -ngl all -ncmoe 0 --activation-recompute on -fa on -c 8192 -b 8192 -ub 64`. Keeping experts on CUDA avoids copying frozen expert weights on every backward microbatch. Use `--kv-cache-training -ctk f16 -ctv f16` for additional VRAM headroom; this explicitly selects F16 training KV instead of the default F32. Check peak memory for the selected rank and LoRA targets before increasing the microbatch.
+For Gemma4 MoE on a V100 16GB, start with `--device CUDA0 --split-mode none -ngl all -ncmoe 0 --activation-recompute on -fa on -c 8192 -b 8192 -ub 64`. Keeping experts on CUDA avoids copying frozen expert weights on every backward microbatch. Use `-ctk f16 -ctv f16` for additional VRAM headroom; this explicitly selects F16 training KV instead of the default F32. Check peak memory for the selected rank and LoRA targets before increasing the microbatch.
 
 For deterministic on/off comparisons, set `GGML_CUDA_DISABLE_FUSION=1` for both runs and keep the microbatch, KV types, seed, and targets identical. Recomputed activation lifetimes can change CUDA fusion choices and floating-point rounding when fusion is enabled.
 
@@ -571,7 +574,6 @@ Gradients propagate through all layers that have LoRA adapters. Use `--freeze-la
 |---|---|---|---|
 | ✅ Done | **`--freeze-layers N`** — no LoRA on first N layers; backward auto-pruned | Proportional to N/total | Implemented |
 | Done | **`--activation-recompute on|off`** - rematerialize Gemma4 dense and MoE FFNs | Lower activation memory | Implemented; original expert selection retained |
-| ✅ Done | **`--grad-checkpoint N`** — deprecated compatibility alias; values above zero enable activation recomputation | Backward-compatible CLI | Deprecated |
 | ✅ Done | **`--train-on-prompt`** — compute loss on prompt tokens too | Configurable loss target | Implemented |
 | ✅ Done | **`--shuffle-dataset`** — shuffle windows each epoch | Better convergence | Implemented |
 | ✅ Done | **BOS separators** — insert BOS between concatenated samples | Correct cross-sample boundaries | Implemented |
@@ -595,7 +597,7 @@ Gradients propagate through all layers that have LoRA adapters. Use `--freeze-la
 | `src/llama-context.cpp` | `opt_init`: scheduler and graph sized with inflated capacity before `ggml_opt_init`; `opt_epoch_iter`: per-ubatch timing instrumentation; reward scaling via `g_reward_weights` TLS |
 | `src/llama-adapter.cpp` | Repack-buft fallback for LoRA tensors: tries device-native buft before CPU |
 | `common/common.h` | Added `save_every`, `lora_resume`, `lora_freeze_layers`, activation recomputation, `train_on_prompt`, `shuffle_dataset` fields |
-| `common/arg.cpp` | Added `--save-every`, `--resume`, `--freeze-layers`, `--activation-recompute`, deprecated `--grad-checkpoint`, `--train-on-prompt`, `--shuffle-dataset` arguments |
+| `common/arg.cpp` | Added `--save-every`, `--resume-ckpt`, `--freeze-layers`, `--activation-recompute`, `--train-on-prompt`, `--shuffle-dataset` arguments |
 | `include/llama.h` | Added `llama_opt_set_reward_weights()` and `llama_opt_epoch_range()`; activation recomputation fields in `llama_opt_params`; `shuffle` param in `llama_opt_epoch` |
 | `ggml/src/ggml-cuda/out-prod.cu` | Shared CUDA/HIP `OUT_PROD` with quantized src0 (dequantize on GPU + cuBLAS/hipBLAS); `OUT_PROD_ID` for MoE backward |
 | `ggml/src/ggml-cuda/ggml-cuda.cu` | `supports_op` for quantized `OUT_PROD` and `OUT_PROD_ID`; CPU-resident ids fix in `mul_mat_id` |
@@ -607,7 +609,7 @@ Gradients propagate through all layers that have LoRA adapters. Use `--freeze-la
 - `params.use_mmap = false` — forced; mmap'd tensors can't have data written back
 - The requested `params.flash_attn_type` policy is preserved. Flash attention has a backward implementation; use `--flash-attn on` to reduce attention workspace or `--flash-attn off` when it is slower on the selected backend.
 - `params.warmup = false` — warmup runs inference with PARAM tensors → segfault
-- KV is F32 by default; `--kv-cache-training` preserves the selected server-compatible K/V quantization and Hadamard policy
+- KV is F32 by default; explicit cache types and TurboQuant/Hadamard policies are retained automatically
 - LoRA A/B tensors are marked `PARAM` via `ggml_set_param` on the tensors loaded by `llama_adapter_lora_init`, not on the pre-init scratch tensors in `lt.buf`
 - The adapter GGUF is pre-saved and loaded via `params.lora_adapters` BEFORE `common_init_from_params` so that `sched_reserve` includes LoRA graph nodes in its sizing
 
@@ -624,7 +626,7 @@ Gradients propagate through all layers that have LoRA adapters. Use `--freeze-la
 Native QAT accepts `--parallel P` and `--grad-accum A`. Context (`-c`), logical batch (`-b`), and microbatch (`-ub`) are specified per sequence. Use `-b` equal to `-c`; `-ub` must divide `-c`. Parallel contexts must be divisible by 256 and use separate KV streams. For example:
 
 ```sh
-llama-finetune-qlion -m model.gguf --train-file train.jsonl --optimizer qlion2 \
+llama-finetune-qat -m model.gguf --train-file train.jsonl --optimizer qlion2 \
     --quant-type q4_0,q8_0 -c 4096 -b 4096 -ub 4096 --parallel 2 --grad-accum 4
 ```
 

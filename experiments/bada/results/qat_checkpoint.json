@@ -1,0 +1,14 @@
+[
+  {
+    "file": "model",
+    "tensors": 75,
+    "different": [],
+    "byte_equal": true
+  },
+  {
+    "file": ".qat-state.gguf",
+    "tensors": 222,
+    "different": [],
+    "byte_equal": true
+  }
+]

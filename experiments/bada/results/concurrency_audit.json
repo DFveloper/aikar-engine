@@ -1,0 +1,5 @@
+{
+  "comparison": "main-equal-work first pass",
+  "overlap": "A sub-second lowbit GPU integration test overlapped AdamW on GPU1. Treat this pass as numerical/quality evidence; use isolated repeated equal-work results for performance conclusions.",
+  "final_scope": "primary equal-time and subsequent maximum-batch runs have no test workload scheduled alongside them"
+}

@@ -196,6 +196,7 @@ add_library(ggml-base
             ggml-backend.cpp
             ggml-backend-meta.cpp
             ggml-opt.cpp
+            ggml-opt-lowbit.h
             ggml-threading.cpp
             ggml-threading.h
             ggml-quants.c

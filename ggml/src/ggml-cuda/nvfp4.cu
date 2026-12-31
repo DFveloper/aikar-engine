@@ -1,5 +1,5 @@
 #include "nvfp4.cuh"
-#include "convert.cuh"
+#include "cpy-utils.cuh"
 
 #include <cfloat>
 #include <climits>
@@ -22,41 +22,6 @@ static __device__ size_t nvfp4_row_offset(int64_t row, const nvfp4_layout & layo
     const int64_t i1 = row % layout.ne[1];
     row /= layout.ne[1];
     return i1*layout.nb[1] + (row % layout.ne[2])*layout.nb[2] + (row / layout.ne[2])*layout.nb[3];
-}
-
-static __device__ uint8_t nvfp4_scale_code(float value) {
-    if (!(value > 0.0f)) {
-        return 0;
-    }
-    const uint32_t bits = __float_as_uint(fminf(value, 448.0f));
-    int exponent = int((bits >> 23) & 255) - 127 + 7;
-    if (exponent <= 0) {
-        return (uint8_t) min(7, int(value*512.0f + 0.5f));
-    }
-    if (exponent >= 15) {
-        return 0x7e;
-    }
-    int mantissa = ((bits >> 20) & 7) + ((bits >> 19) & 1);
-    if (mantissa > 7) {
-        mantissa = 0;
-        if (++exponent >= 15) {
-            return 0x7e;
-        }
-    }
-    return (uint8_t) ((exponent << 3) | mantissa);
-}
-
-static __device__ int nvfp4_nearest(float value, float scale) {
-    int best = 0;
-    float error = fabsf(value);
-    for (int i = 1; i < 16; ++i) {
-        const float candidate = fabsf(__fsub_rn(__fmul_rn(scale, kvalues_mxfp4[i]), value));
-        if (candidate < error) {
-            best = i;
-            error = candidate;
-        }
-    }
-    return best;
 }
 
 template<typename src_t, typename idx_t, bool scatter, bool fp4_kv = false>

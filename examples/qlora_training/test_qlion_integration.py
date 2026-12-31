@@ -157,7 +157,7 @@ def main():
         assert process.returncode == expected, f"{name}: expected {expected}, got {process.returncode}; see {log}"
         return text
 
-    trainer = args.bin_dir / "llama-finetune-qlion"
+    trainer = args.bin_dir / "llama-finetune-qat"
     exporter = args.bin_dir / "llama-export-qlion"
     completion = args.bin_dir / "llama-completion"
     models = {"dense": args.fixtures / "gemma4-tiny-6l-q4.gguf", "moe": args.fixtures / "gemma4-tiny-moe-q4.gguf"}
@@ -169,7 +169,7 @@ def main():
                          "--optimizer", "qlion2", "--quant-type", "q4_0,q8_0", "-c", "256", "-b", "256", "-ub", "256",
                          "-ngl", args.gpu_layers, "-t", "4", "-tb", "4", "--dataset-threads", "2",
                          "--epochs", str(epochs), "--val-split", "0", "--learning-rate", "0.01", "--lr-scheduler", "constant",
-                         "--verbosity", "5", "--save-every", "0", "--qat-out", full, "--qat-adapter-out", adapter, "--verbose-loss", *extra])
+                         "--verbosity", "5", "--save-every", "0", "--output", full, "--adapter-out", adapter, "--verbose-loss", *extra])
         return full, adapter, text
 
     if args.full_context_only:
@@ -214,10 +214,10 @@ def main():
                     device = ["--device", "CUDA0", "--split-mode", "none"] if args.gpu_layers != "0" else []
                     extra = ["--optimizer", optimizer, "-c", "1024", "-b", "1024",
                         "-ub", str(tile), "-fa", "on",
-                        "--learning-rate", str(args.full_context_learning_rate), "--qat-adapter-only", "--qat-static-graph", "on",
+                        "--learning-rate", str(args.full_context_learning_rate), "--output", "", "--static-graph", "on",
                         "--activation-recompute", "on" if args.full_context_recompute else "off", *device]
                     if args.cpu_gradients:
-                        extra.extend(["--qat-grad-accumulator", "cpu"])
+                        extra.extend(["--grad-accumulator", "cpu"])
                     _, first_adapter, _ = train(name + "-first", model, extra, data=data)
                     _, adapter, log = train(name, model, extra, data=data, epochs=16)
                     losses = [float(x) for x in re.findall(r"epoch:.*?loss=([0-9.e+-]+)", log)]
@@ -285,7 +285,7 @@ def main():
                               "sha256": file_hash(model)}
         dynamic, adapter, dynamic_text = train(model_name + "-dynamic", model, ["--save-every", "1"],
             data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
-        static, _, static_text = train(model_name + "-static", model, ["--qat-static-graph", "on"],
+        static, _, static_text = train(model_name + "-static", model, ["--static-graph", "on"],
                                        data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
         reused = "reusing forward/backward/optimizer graph" in static_text
         report[model_name]["static_graph_reused"] = reused
@@ -298,7 +298,7 @@ def main():
         compare_models(dynamic, merged)
         only_name = model_name + "-adapter-only"
         only_full, only_adapter, _ = train(only_name, model,
-            ["--qat-adapter-only", "--save-first-at", "1", "--save-every", "1"],
+            ["--output", "", "--save-first-at", "1", "--save-every", "1"],
             data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
         assert not only_full.exists(), "adapter-only saving wrote a full model"
         assert not list(args.output_dir.glob(only_name + ".gguf*")), "adapter-only saving wrote full checkpoints"
@@ -321,7 +321,7 @@ def main():
         resume_model = args.output_dir / (only_name + "-resume-base.gguf")
         run(only_name + "-resume-merge", [exporter, "-m", model, "--adapter", checkpoints[0], "-o", resume_model])
         Path(str(resume_model) + ".qat-state.gguf").write_bytes(Path(str(checkpoints[0]) + ".qat-state.gguf").read_bytes())
-        resumed_only, _, _ = train(only_name + "-resume", resume_model, ["--qat-resume", resume_model],
+        resumed_only, _, _ = train(only_name + "-resume", resume_model, ["--resume-ckpt", resume_model],
             data=args.fixtures / "synthetic_chat.jsonl", epochs=3)
         continued, _, _ = train(only_name + "-reference", model,
             data=args.fixtures / "synthetic_chat.jsonl", epochs=3)
@@ -336,7 +336,7 @@ def main():
         assert merged_output == runtime_output, "runtime and merged inference output differ"
         for flash in ("on", "off"):
             name = model_name + "-attn_k-fa-" + flash
-            _, partial, text = train(name, model, ["-fa", flash, "--save-first-at", "1", "--qat-adapter-units", "rows"])
+            _, partial, text = train(name, model, ["-fa", flash, "--save-first-at", "1", "--adapter-units", "rows"])
             state = args.output_dir / (name + ".gguf.step1.gguf.qat-state.gguf")
             state_reader, states = tensor_map(state)
             for target in ("attn_k", "attn_v"):
@@ -376,52 +376,29 @@ def main():
 
     for model_name, model in models.items():
         off, _, _ = train(model_name + "-reuse-reference", model, epochs=4)
-        on, _, text = train(model_name + "-reuse", model, ["--qat-static-graph", "on"], epochs=4)
+        on, _, text = train(model_name + "-reuse", model, ["--static-graph", "on"], epochs=4)
         reused = "reusing forward/backward/optimizer graph" in text
         assert reused, "compatible CPU/CUDA graph was not reused"
         report["runs"][model_name + "-reuse"]["graph_reused"] = reused
         compare_models(off, on)
-    dense_gradient, _, _ = train("moe-gradient-reference", models["moe"],
-        ["--qat-moe-gradient", "dense", "-ub", "64"], data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
-    fused_gradient, _, _ = train("moe-gradient-fused", models["moe"],
-        ["--qat-moe-gradient", "fused", "-ub", "64"], data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
-    compare_models(dense_gradient, fused_gradient)
-    compact_gradient, _, compact_text = train("moe-gradient-compact", models["moe"],
-        ["--qat-moe-gradient", "compact", "-ub", "64", "--qat-static-graph", "on"],
-        data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
-    compare_models(dense_gradient, compact_gradient)
-    assert "reusing forward/backward/optimizer graph" not in compact_text, "compact mode reused transient route buffers"
-
+    automatic_gradient, _, _ = train("moe-gradient-auto-micro", models["moe"],
+        ["-ub", "64"], data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
+    retained_gradient, _, _ = train("moe-gradient-auto-static", models["moe"],
+        ["-ub", "64", "--static-graph", "on"], data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
+    compare_models(automatic_gradient, retained_gradient)
     for case, extra in (("accum", ["--grad-accum", "2"]),
                         ("eval", ["--val-split", "0.5", "--eval-every", "1"])):
-        outputs = []
-        for mode in ("dense", "compact"):
-            full, _, _ = train("moe-compact-" + case + "-" + mode, models["moe"],
-                ["--qat-moe-gradient", mode, "-ub", "64", *extra],
-                data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
-            outputs.append(full)
-        compare_models(*outputs)
-        if args.gpu_layers != "0":
-            for placement, layers, override in (
-                    ("hybrid", "0", r"blk\.0\.attn_(k|v)\.weight=CUDA0,blk\.5\.ffn_down_exps\.weight=CUDA0"),
-                    ("cpu-expert", "99", r"blk\.5\.ffn_down_exps\.weight=CPU")):
-                outputs = []
-                for mode in ("dense", "compact"):
-                    full, _, text = train("moe-compact-" + placement + "-" + case + "-" + mode, models["moe"],
-                        ["--qat-moe-gradient", mode, "-ub", "64", "-ngl", layers, "--no-op-offload",
-                         "--override-tensor", override,
-                         *extra],
-                        data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
-                    if placement == "cpu-expert" and mode == "compact":
-                        assert "GPU gradient with CPU expert state" in text, "missing compact placement fallback"
-                    outputs.append(full)
-                compare_models(*outputs)
+        dynamic, _, _ = train("moe-auto-" + case, models["moe"], ["-ub", "64", *extra],
+            data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
+        retained, _, _ = train("moe-auto-static-" + case, models["moe"],
+            ["-ub", "64", "--static-graph", "on", *extra], data=args.fixtures / "synthetic_chat.jsonl", epochs=2)
+        compare_models(dynamic, retained)
     checkpoint = args.output_dir / "dense-attn_k-fa-on.gguf.step1.gguf"
     reference, _, _ = train("resume-reference", models["dense"], ["-fa", "on"], epochs=2)
-    resumed, _, _ = train("resume", checkpoint, ["--qat-resume", checkpoint, "-fa", "on"], epochs=2)
+    resumed, _, _ = train("resume", checkpoint, ["--resume-ckpt", checkpoint, "-fa", "on"], epochs=2)
     compare_models(reference, resumed)
     name = "moe-gradient-auto"
-    train(name, models["moe"], ["--save-first-at", "1", "--qat-adapter-units", "experts"])
+    train(name, models["moe"], ["--save-first-at", "1", "--adapter-units", "experts"])
     state_reader, states = tensor_map(args.output_dir / (name + ".gguf.step1.gguf.qat-state.gguf"))
     for target in ("ffn_gate_inp.weight", "ffn_gate_up_exps.weight", "ffn_down_exps.weight", "ffn_up.weight"):
         state_index = next(index for index in range(len(states))
@@ -446,7 +423,7 @@ def main():
                         ("parallel-last", ["-np", "2"]), ("length-change", ["-c", "512", "-b", "512", "-ub", "512"]),
                         ("periodic-eval", ["--val-split", "0.5", "--eval-every", "1"])):
         off, _, _ = train(case + "-dynamic", models["dense"], extra)
-        on, _, _ = train(case + "-static", models["dense"], [*extra, "--qat-static-graph", "on"])
+        on, _, _ = train(case + "-static", models["dense"], [*extra, "--static-graph", "on"])
         compare_models(off, on)
     long_data = args.output_dir / "long.jsonl"
     long_data.write_text(json.dumps({"messages": [{"role": "user", "content": "hi"},
@@ -456,7 +433,7 @@ def main():
             name = model_name + "-micro-reuse-" + str(context)
             extra = ["-c", str(context), "-b", str(context), "-ub", "64"]
             off, _, _ = train(name + "-reference", model, extra, data=long_data)
-            on, _, text = train(name, model, [*extra, "--qat-static-graph", "on"], data=long_data)
+            on, _, text = train(name, model, [*extra, "--static-graph", "on"], data=long_data)
             assert "reusing forward/backward/optimizer graph" in text, "microbatch graph was not reused"
             compare_models(off, on)
 
@@ -482,7 +459,7 @@ def main():
     make_ple_fixture(models["dense"], ple_base)
     ple_hash = file_hash(ple_base)
     ple_full, ple_adapter, _ = train("ple-rows", ple_base,
-        ["-ngl", "0", "--qat-adapter-units", "rows"], epochs=2)
+        ["-ngl", "0", "--adapter-units", "rows"], epochs=2)
     ple_reader, ple_payload = tensor_map(ple_adapter)
     assert "per_layer_token_embd.weight" in ple_payload, "lazy tensor adapter is empty"
     for mode in ("none", "mmap"):

@@ -1,0 +1,22 @@
+[
+  {
+    "n": 4832,
+    "rounds": 256,
+    "kernel_us": 10.784000158309937,
+    "requested_state_bytes": 3926,
+    "packed_bpw": 6.5,
+    "device_allocation_delta_bytes": 0,
+    "allocation_delta_includes_allocator_granularity": true,
+    "scope": "256 consecutive device-only launches; host launch gaps included; one flat tensor; excludes forward/backward"
+  },
+  {
+    "n": 6822950,
+    "rounds": 256,
+    "kernel_us": 955.9721350669861,
+    "requested_state_bytes": 5543662,
+    "packed_bpw": 6.500017734264504,
+    "device_allocation_delta_bytes": 6291456,
+    "allocation_delta_includes_allocator_granularity": true,
+    "scope": "256 consecutive device-only launches; host launch gaps included; one flat tensor; excludes forward/backward"
+  }
+]

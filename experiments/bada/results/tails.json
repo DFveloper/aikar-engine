@@ -1,0 +1,90 @@
+[
+  {
+    "n": 1,
+    "bytes": 20,
+    "actual_bpw": 160.0,
+    "tail_bytes": 19.1875,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 7,
+    "bytes": 20,
+    "actual_bpw": 22.857142857142858,
+    "tail_bytes": 14.3125,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 8,
+    "bytes": 20,
+    "actual_bpw": 20.0,
+    "tail_bytes": 13.5,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 9,
+    "bytes": 22,
+    "actual_bpw": 19.555555555555557,
+    "tail_bytes": 14.6875,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 31,
+    "bytes": 26,
+    "actual_bpw": 6.709677419354839,
+    "tail_bytes": 0.8125,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 32,
+    "bytes": 26,
+    "actual_bpw": 6.5,
+    "tail_bytes": 0.0,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 33,
+    "bytes": 46,
+    "actual_bpw": 11.151515151515152,
+    "tail_bytes": 19.1875,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 127,
+    "bytes": 104,
+    "actual_bpw": 6.551181102362205,
+    "tail_bytes": 0.8125,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 128,
+    "bytes": 104,
+    "actual_bpw": 6.5,
+    "tail_bytes": 0.0,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 129,
+    "bytes": 124,
+    "actual_bpw": 7.689922480620155,
+    "tail_bytes": 19.1875,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  },
+  {
+    "n": 4810,
+    "bytes": 3922,
+    "actual_bpw": 6.523076923076923,
+    "tail_bytes": 13.875,
+    "split_resume_exact": true,
+    "nan_inf_finite": true
+  }
+]

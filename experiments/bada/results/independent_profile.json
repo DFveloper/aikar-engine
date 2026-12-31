@@ -1,0 +1,68 @@
+[
+  {
+    "seed": 19007,
+    "profile": "40-24-5 tanh, Student-t correlated features, probabilistic teacher, batch32",
+    "steps": 2160,
+    "parameters": 1109,
+    "lr": 0.001,
+    "weight_decay": 0.01,
+    "adamw": {
+      "step_auc": 1.4282463077041838,
+      "match_val": 1.675466775894165,
+      "final_val": 1.675466775894165,
+      "final_accuracy": 0.29296875,
+      "finite": true
+    },
+    "bada": {
+      "step_auc": 1.4212692863411374,
+      "match_val": 1.6735836011037444,
+      "final_val": 1.6863055229187012,
+      "final_accuracy": 0.287109375,
+      "finite": true
+    }
+  },
+  {
+    "seed": 27011,
+    "profile": "40-24-5 tanh, Student-t correlated features, probabilistic teacher, batch32",
+    "steps": 2160,
+    "parameters": 1109,
+    "lr": 0.001,
+    "weight_decay": 0.01,
+    "adamw": {
+      "step_auc": 1.3885479354196124,
+      "match_val": 1.5825363397598267,
+      "final_val": 1.5825363397598267,
+      "final_accuracy": 0.33203125,
+      "finite": true
+    },
+    "bada": {
+      "step_auc": 1.3842616356081432,
+      "match_val": 1.5910346979558052,
+      "final_val": 1.5825475454330444,
+      "final_accuracy": 0.328125,
+      "finite": true
+    }
+  },
+  {
+    "seed": 39019,
+    "profile": "40-24-5 tanh, Student-t correlated features, probabilistic teacher, batch32",
+    "steps": 2160,
+    "parameters": 1109,
+    "lr": 0.001,
+    "weight_decay": 0.01,
+    "adamw": {
+      "step_auc": 1.4163025140762329,
+      "match_val": 1.5479636192321777,
+      "final_val": 1.5479636192321777,
+      "final_accuracy": 0.328125,
+      "finite": true
+    },
+    "bada": {
+      "step_auc": 1.4103813999229007,
+      "match_val": 1.546334254830338,
+      "final_val": 1.566744089126587,
+      "final_accuracy": 0.32421875,
+      "finite": true
+    }
+  }
+]

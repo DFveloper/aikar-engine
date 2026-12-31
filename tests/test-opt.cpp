@@ -1439,6 +1439,59 @@ static bool test_qlion2_betas(ggml_backend_t backend) {
 }
 
 
+static bool test_gelu_backward_reference(ggml_backend_t backend) {
+    const float values[] = { -6.0f, -3.0f, -2.0f, -1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f, 3.0f, 6.0f };
+    constexpr int64_t n = sizeof(values)/sizeof(values[0]);
+    bool ok = true;
+    for (auto op : { GGML_UNARY_OP_GELU, GGML_UNARY_OP_GELU_ERF, GGML_UNARY_OP_GELU_QUICK }) {
+        ggml_context * ctx = ggml_init({ 6*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true });
+        ggml_tensor * input = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+        ggml_tensor * grad = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+        ggml_tensor * output = ggml_gelu_back(ctx, grad, input, op);
+        if (!ggml_backend_supports_op(backend, output)) {
+            ggml_free(ctx);
+            continue;
+        }
+        ggml_cgraph * graph = ggml_new_graph_custom(ctx, 32, false);
+        ggml_build_forward_expand(graph, output);
+        ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+        if (!buffer) {
+            ggml_free(ctx);
+            return false;
+        }
+        float upstream[n];
+        for (int64_t i = 0; i < n; ++i) upstream[i] = (i % 2 ? -1.0f : 1.0f)*(0.25f + i*0.125f);
+        ggml_backend_tensor_set(input, values, 0, sizeof(values));
+        ggml_backend_tensor_set(grad, upstream, 0, sizeof(upstream));
+        const bool computed = ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS;
+        ok &= computed;
+        if (computed) {
+            float actual[n];
+            ggml_backend_tensor_get(output, actual, 0, sizeof(actual));
+            auto forward = [op](double x) {
+                if (op == GGML_UNARY_OP_GELU_ERF) return 0.5*x*std::erfc(-x/std::sqrt(2.0));
+                if (op == GGML_UNARY_OP_GELU_QUICK) return x/(1.0 + std::exp(-1.702*x));
+                return 0.5*x*(1.0 + std::tanh(std::sqrt(2.0/std::acos(-1.0))*x*(1.0 + 0.044715*x*x)));
+            };
+            constexpr double h = 1e-4;
+            for (int64_t i = 0; i < n; ++i) {
+                const double x = values[i];
+                const double derivative = (forward(x - 2*h) - 8*forward(x - h) + 8*forward(x + h) - forward(x + 2*h))/(12*h);
+                const double expected = upstream[i]*derivative;
+                const bool match = std::isfinite(actual[i]) && std::fabs(actual[i] - expected) <= 2e-6*(1.0 + std::fabs(expected));
+                if (!match) {
+                    printf("GELU backward op=%d x=%g actual=%.9g expected=%.9g\n", (int) op, x, actual[i], expected);
+                }
+                ok &= match;
+            }
+        }
+        ggml_backend_buffer_free(buffer);
+        ggml_free(ctx);
+    }
+    return ok;
+}
+
+
 int main(void) {
     ggml_log_set(nullptr, nullptr);
     ggml_backend_load_all();
@@ -1478,6 +1531,13 @@ int main(void) {
             print_ok(ok);
             n_ok += ok;
         }
+    }
+    for (auto * backend : backends) {
+        ++n_total;
+        const bool ok = test_gelu_backward_reference(backend);
+        printf("  test_gelu_backward_reference(%s): ", ggml_backend_name(backend));
+        print_ok(ok);
+        n_ok += ok;
     }
     for (enum ggml_opt_optimizer_type optim : { GGML_OPT_OPTIMIZER_TYPE_ADAMW, GGML_OPT_OPTIMIZER_TYPE_SGD }) {
         for (size_t i = 0; i < dev_count; ++i) {
@@ -1524,6 +1584,7 @@ int main(void) {
                     case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0:
                     case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q6_K:
                     case GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL:
+                    case GGML_OPT_OPTIMIZER_TYPE_BADA:
                         GGML_ABORT("quantized optimizers do not use a backend optimizer op");
                     case GGML_OPT_OPTIMIZER_TYPE_QLION2_QAT:
                     case GGML_OPT_OPTIMIZER_TYPE_QLION_QAT:

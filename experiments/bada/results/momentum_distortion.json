@@ -1,0 +1,86 @@
+[
+  {
+    "seed": 71,
+    "steps": 1,
+    "relative_error_vs_dense_ema": 0.11407687404713192,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 71,
+    "steps": 180,
+    "relative_error_vs_dense_ema": 0.1954085572281724,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 71,
+    "steps": 720,
+    "relative_error_vs_dense_ema": 0.10010792362974402,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 71,
+    "steps": 2160,
+    "relative_error_vs_dense_ema": 0.09339915487670301,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 1777,
+    "steps": 1,
+    "relative_error_vs_dense_ema": 0.09884521633963869,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 1777,
+    "steps": 180,
+    "relative_error_vs_dense_ema": 0.19578114453578044,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 1777,
+    "steps": 720,
+    "relative_error_vs_dense_ema": 0.11655930329817975,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 1777,
+    "steps": 2160,
+    "relative_error_vs_dense_ema": 0.10871069001045854,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 2903,
+    "steps": 1,
+    "relative_error_vs_dense_ema": 0.10445823920031973,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 2903,
+    "steps": 180,
+    "relative_error_vs_dense_ema": 0.20166534226124305,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 2903,
+    "steps": 720,
+    "relative_error_vs_dense_ema": 0.10677373078380414,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  },
+  {
+    "seed": 2903,
+    "steps": 2160,
+    "relative_error_vs_dense_ema": 0.10394686406220865,
+    "finite": true,
+    "scope": "unquantized dense EMA with the same applied gradients and120-step restarts; this codec distortion is distinct from zero optimized/evaluator parity error"
+  }
+]

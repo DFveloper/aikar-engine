@@ -1,0 +1,54 @@
+{
+  "adamw": {
+    "grid_complete": true,
+    "selection_status": "best observed among completed runs; not a completed tuned comparison unless grid_complete=true",
+    "lr": 0.001,
+    "validation_nll": 3.27229087,
+    "evaluated_lrs": [
+      0.0003,
+      0.001,
+      0.003
+    ],
+    "source": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu1/equal-work_adamw_p92_a5_lr0.001",
+    "scope": "20-update validation-selected LR grid; same initial weights, tokens and batch; no independent tuned holdout"
+  },
+  "int8": {
+    "grid_complete": true,
+    "selection_status": "best observed among completed runs; not a completed tuned comparison unless grid_complete=true",
+    "lr": 0.003,
+    "validation_nll": 3.98465633,
+    "evaluated_lrs": [
+      0.0003,
+      0.001,
+      0.003
+    ],
+    "source": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/lr-grid-gpu2-0.003/equal-work_int8_p92_a5_lr0.003",
+    "scope": "20-update validation-selected LR grid; same initial weights, tokens and batch; no independent tuned holdout"
+  },
+  "bada9": {
+    "grid_complete": true,
+    "selection_status": "best observed among completed runs; not a completed tuned comparison unless grid_complete=true",
+    "lr": 0.001,
+    "validation_nll": 3.28224259,
+    "evaluated_lrs": [
+      0.0003,
+      0.001,
+      0.003
+    ],
+    "source": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu2/equal-work_bada9_p92_a5_lr0.001",
+    "scope": "20-update validation-selected LR grid; same initial weights, tokens and batch; no independent tuned holdout"
+  },
+  "bada": {
+    "grid_complete": true,
+    "selection_status": "best observed among completed runs; not a completed tuned comparison unless grid_complete=true",
+    "lr": 0.001,
+    "validation_nll": 3.37036815,
+    "evaluated_lrs": [
+      0.0003,
+      0.001,
+      0.003
+    ],
+    "source": "/mnt/openwebui/AIKAR/From-scratch/artifacts/bada-gen57-production/main-equal-work-gpu1/equal-work_bada_p92_a5_lr0.001",
+    "scope": "20-update validation-selected LR grid; same initial weights, tokens and batch; no independent tuned holdout"
+  }
+}

@@ -45,7 +45,8 @@ struct test_unary : public test_case {
     ggml_tensor * build_graph(ggml_context * ctx) override {
         const bool grad_supported = !inplace && (op == GGML_UNARY_OP_ABS || op == GGML_UNARY_OP_SGN || op == GGML_UNARY_OP_NEG ||
             op == GGML_UNARY_OP_STEP || op == GGML_UNARY_OP_RELU || op == GGML_UNARY_OP_SILU ||
-            op == GGML_UNARY_OP_EXPM1 || op == GGML_UNARY_OP_SOFTPLUS || op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH);
+            op == GGML_UNARY_OP_EXPM1 || op == GGML_UNARY_OP_SOFTPLUS || op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH ||
+            op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_GELU_ERF || op == GGML_UNARY_OP_GELU_QUICK);
 
         ggml_tensor * a;
         if (v & 1) {
@@ -88,7 +89,8 @@ struct test_unary : public test_case {
         }
 
         // saturated inputs give zero analytic and numeric gradients, which the grad check cannot compare
-        if (mode == MODE_GRAD && (op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH)) {
+        if (mode == MODE_GRAD && (op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH ||
+                op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_GELU_ERF || op == GGML_UNARY_OP_GELU_QUICK)) {
             min = -2.f;
             max =  2.f;
         }
@@ -100,6 +102,9 @@ struct test_unary : public test_case {
     }
 
     float grad_eps() override {
+        if (op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_GELU_ERF || op == GGML_UNARY_OP_GELU_QUICK) {
+            return 0.1f;
+        }
         if (op == GGML_UNARY_OP_TANH) {
             return 0.15f;
         }
@@ -107,12 +112,14 @@ struct test_unary : public test_case {
     }
 
     bool grad_precise() override {
-        return op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH;
+        return op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH ||
+            op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_GELU_ERF || op == GGML_UNARY_OP_GELU_QUICK;
     }
 
     // f32 rounding of a large summed loss exceeds the tolerance, so only the small cases are grad checked
     int64_t grad_nmax() override {
-        return (op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH) ? 64 : test_case::grad_nmax();
+        return (op == GGML_UNARY_OP_SIGMOID || op == GGML_UNARY_OP_TANH ||
+            op == GGML_UNARY_OP_GELU || op == GGML_UNARY_OP_GELU_ERF || op == GGML_UNARY_OP_GELU_QUICK) ? 64 : test_case::grad_nmax();
     }
 
     std::vector<float> grad_expect() override {
@@ -1592,18 +1599,74 @@ struct test_silu_back : public test_case {
     }
 };
 
+struct test_gelu_grad : public test_unary {
+    test_gelu_grad(ggml_unary_op op) : test_unary(op, GGML_TYPE_F32, { 5, 1, 1, 1 }) {}
+
+    bool grad_check_supported(ggml_backend_t backend) override {
+        // CPU tanh GELU uses an FP16 lookup table. Its finite differences include rounding noise.
+        return op != GGML_UNARY_OP_GELU || ggml_backend_dev_type(ggml_backend_get_device(backend)) != GGML_BACKEND_DEVICE_TYPE_CPU;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        test_unary::initialize_tensors(ctx);
+        const float inputs[] = { -2.0f, -1.0f, 0.0f, 1.0f, 2.0f };
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->flags & GGML_TENSOR_FLAG_PARAM) {
+                ggml_backend_tensor_set(t, inputs, 0, sizeof(inputs));
+            }
+        }
+    }
+};
+
+struct test_gelu_back : public test_case {
+    const ggml_unary_op op;
+    const ggml_type type;
+    const std::array<int64_t, 4> ne;
+    const bool view;
+
+    std::string vars() override {
+        return VARS_TO_STR4(op, type, ne, view);
+    }
+
+    test_gelu_back(ggml_unary_op op, ggml_type type, std::array<int64_t, 4> ne, bool view = false)
+        : op(op), type(type), ne(ne), view(view) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto shape = ne;
+        if (view) shape[0] *= 2;
+        ggml_tensor * x = ggml_new_tensor(ctx, type, 4, shape.data());
+        ggml_tensor * grad = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, shape.data());
+        ggml_set_name(x, "x");
+        ggml_set_name(grad, "grad");
+        if (view) {
+            x = ggml_view_4d(ctx, x, ne[0], ne[1], ne[2], ne[3], x->nb[1], x->nb[2], x->nb[3], x->nb[0]);
+            grad = ggml_view_4d(ctx, grad, ne[0], ne[1], ne[2], ne[3], grad->nb[1], grad->nb[2], grad->nb[3], grad->nb[0]);
+        }
+        return ggml_gelu_back(ctx, grad, x, op);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->view_src || t->op != GGML_OP_NONE) continue;
+            init_tensor_uniform(t, -10.0f, 10.0f);
+        }
+    }
+};
+
 // GGML_OP_SIGMOID_BACK
 struct test_sigmoid_back : public test_case {
     const ggml_type type;
     const std::array<int64_t, 4> ne;
 
+    const bool strided;
+
     std::string vars() override {
-        return VARS_TO_STR2(type, ne);
+        return VARS_TO_STR3(type, ne, strided);
     }
 
     test_sigmoid_back(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {64, 5, 4, 3})
-        : type(type), ne(ne) {}
+            std::array<int64_t, 4> ne = {64, 5, 4, 3}, bool strided = false)
+        : type(type), ne(ne), strided(strided) {}
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
@@ -1612,6 +1675,10 @@ struct test_sigmoid_back : public test_case {
         ggml_tensor * grad = ggml_new_tensor(ctx, type, 4, ne.data());
         ggml_set_name(grad, "grad");
 
+        if (strided) {
+            a = ggml_permute(ctx, a, 1, 0, 3, 2);
+            grad = ggml_permute(ctx, grad, 1, 0, 3, 2);
+        }
         ggml_tensor * out = ggml_sigmoid_back(ctx, a, grad);
         ggml_set_name(out, "out");
 
@@ -5078,8 +5145,19 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f, true, 1));  // view test, inplace
     test_cases.emplace_back(new test_scale(GGML_TYPE_BF16, {10, 10, 10, 10}, 2.0f, 1.0f, true, 1)); // view test, inplace
     test_cases.emplace_back(new test_scale(GGML_TYPE_F16, {10, 10, 10, 10}, 2.0f, 1.0f, false, 1));
+    for (auto op : { GGML_UNARY_OP_GELU, GGML_UNARY_OP_GELU_ERF, GGML_UNARY_OP_GELU_QUICK }) {
+        test_cases.emplace_back(new test_gelu_grad(op));
+        for (auto type : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16 }) {
+            for (bool view : { false, true }) {
+                test_cases.emplace_back(new test_gelu_back(op, type, { 65, 3, 2, 2 }, view));
+            }
+            test_cases.emplace_back(new test_gelu_back(op, type, { 262147, 1, 1, 1 }));
+        }
+    }
     test_cases.emplace_back(new test_silu_back());
     test_cases.emplace_back(new test_sigmoid_back());
+    test_cases.emplace_back(new test_sigmoid_back(GGML_TYPE_F32, {64, 5, 4, 3}, true));
+    test_cases.emplace_back(new test_sigmoid_back(GGML_TYPE_F16, {64, 5, 4, 3}, true));
 
     for (float eps : { 0.0f, 1e-6f, 1e-4f, 1e-1f, 10.f }) {
         for (uint32_t n : { 64, 1025 }) {

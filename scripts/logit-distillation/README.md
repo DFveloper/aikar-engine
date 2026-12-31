@@ -6,7 +6,7 @@ Build the CPU tools:
 
 ```bash
 cmake -S /home/user/aikar-engine -B /home/user/aikar-engine/build-distill-cpu -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_CCACHE=OFF -DLLAMA_BUILD_EXAMPLES=ON -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_MTMD=OFF -DLLAMA_BUILD_SERVER=OFF
-cmake --build /home/user/aikar-engine/build-distill-cpu --target llama-extract-logits llama-finetune-qlion test-logit-distillation -j 8
+cmake --build /home/user/aikar-engine/build-distill-cpu --target llama-extract-logits llama-kl-distill test-logit-distillation -j 8
 /home/user/aikar-engine/build-distill-cpu/bin/test-logit-distillation
 ```
 

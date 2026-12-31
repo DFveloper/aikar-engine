@@ -2,6 +2,7 @@
 #include "common-reduce.cuh"
 #include "ggml-impl.h"
 #include "opt-step-adamw.cuh"
+#include "bada.cuh"
 
 #include <cstdint>
 #include <type_traits>
@@ -239,7 +240,11 @@ static void dispatch_adamw_grouped(ggml_backend_cuda_context & ctx, ggml_tensor 
     }
 }
 
+
 void ggml_cuda_opt_step_adamw(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+#ifdef GGML_CUDA_BADA
+    ggml_cuda_optimizer_event_timer timer(ctx.stream(), dst);
+#endif
     const int group = ggml_get_op_params_i32(dst, 0);
     if (group != 0) {
         if (ggml_get_op_params_i32(dst, 1)) {
@@ -257,7 +262,8 @@ void ggml_cuda_opt_step_adamw(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     const ggml_tensor * adamw_params = dst->src[4];
 
     GGML_ASSERT(src0->type         == GGML_TYPE_F32);
-    GGML_ASSERT(src0_grad->type    == GGML_TYPE_F32);
+    GGML_ASSERT(src0_grad->type    == GGML_TYPE_F32 ||
+        (src0_grad->type == GGML_TYPE_Q8_0 && src0_grad_m->type == GGML_TYPE_Q4_0 && src0_grad_v->type == GGML_TYPE_I8));
     GGML_ASSERT(adamw_params->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(src0));
     GGML_ASSERT(ggml_is_contiguous(src0_grad));
@@ -265,7 +271,7 @@ void ggml_cuda_opt_step_adamw(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     GGML_ASSERT(ggml_is_contiguous(src0_grad_v));
     GGML_ASSERT(ggml_is_contiguous(adamw_params));
     GGML_ASSERT(ggml_are_same_shape(src0, src0_grad));
-    GGML_ASSERT(ggml_nelements(adamw_params) == 8);
+    GGML_ASSERT(ggml_nelements(adamw_params) == (src0_grad_m->type == GGML_TYPE_Q4_0 ? 10 : 8));
 
     float       * src0_d         = (float       *) src0->data;
     const float * src0_grad_d    = (const float *) src0_grad->data;
@@ -274,6 +280,13 @@ void ggml_cuda_opt_step_adamw(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     cudaStream_t stream = ctx.stream();
 
     const int64_t ne = ggml_nelements(src0);
+
+#ifdef GGML_CUDA_BADA
+    if (src0_grad_m->type == GGML_TYPE_Q4_0 && src0_grad_v->type == GGML_TYPE_I8) {
+        ggml_cuda_bada_step_graph(src0_d, src0_grad_d, (uint8_t *) src0_grad_m->data, (uint8_t *) src0_grad_v->data, ne, adamw_params_d, stream, src0_grad->type);
+        return;
+    }
+#endif
 
     if (src0_grad_m->type == GGML_TYPE_F32 && src0_grad_v->type == GGML_TYPE_F32) {
         GGML_ASSERT(ggml_are_same_shape(src0, src0_grad_m));

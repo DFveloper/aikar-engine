@@ -1,0 +1,22 @@
+[
+  {
+    "mode": "equal-work_adamw_p92_a5_lr0.001",
+    "file_bytes": 81896288,
+    "metadata_header_bytes": 20768,
+    "tensor_payload_bytes": 81875016,
+    "optimizer_payload_bytes": 54583344,
+    "master_payload_bytes": 27291672,
+    "file_padding_bytes": 504,
+    "tensor_count": 222
+  },
+  {
+    "mode": "equal-work_bada_p92_a5_lr0.001",
+    "file_bytes": 32857664,
+    "metadata_header_bytes": 20896,
+    "tensor_payload_bytes": 32835408,
+    "optimizer_payload_bytes": 5543736,
+    "master_payload_bytes": 27291672,
+    "file_padding_bytes": 1360,
+    "tensor_count": 222
+  }
+]

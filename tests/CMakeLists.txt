@@ -377,6 +377,7 @@ target_compile_definitions(test-moe-prune PRIVATE AIKAR_TEST_GEMMA_VOCAB="${CMAK
 if (NOT LLAMA_SANITIZE_ADDRESS AND NOT GGML_SCHED_NO_REALLOC)
   # TODO: repair known memory leaks
   llama_build_and_test(test-opt.cpp  LABEL "main behavior backend"  LINK ggml)
+  llama_build_and_test(test-opt-lowbit.cpp LABEL "main behavior backend" LINK ggml ARGS ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 if (GGML_METAL AND NOT GGML_BACKEND_DL)
     # calls the Metal backend's graph optimizer and fusion table directly

@@ -12,11 +12,11 @@
          --train-file train.jsonl \
          --lora-rank 16 --lora-alpha 16 \
          --lr-scheduler cosine --warmup-steps 10 --warmup-init-ratio 0.1 \
-         --lora-out adapter.gguf \
+         --output adapter.gguf \
          --epochs 3 -c 4096 -b 4096 -ub 512
 */
 // Default targets: attn_q, attn_output, ffn_gate, ffn_up, ffn_down
-// Override with --lora-targets "comma,separated,substrings"
+// Override with --targets "comma,separated,substrings"
 //
 // NOTE: attn_k and attn_v are excluded from defaults.  The KV write path uses
 // ggml_set_rows (scatter op) — backward cannot propagate gradients through it.
@@ -26,7 +26,7 @@
 // SSM_SCAN/SSM_CONV have no backward implementation — LoRA on these layers
 // would receive zero gradient.  Adding them wastes memory with no benefit.
 //
-// NOTE: MoE expert tensors (*_exps) are excluded regardless of --lora-targets.
+// NOTE: MoE expert tensors (*_exps) are excluded regardless of --targets.
 // The quantized expert weights are frozen (stop-gradient), but LoRA on dense
 // FFN layers (ffn_gate, ffn_up, ffn_down) works via MUL_MAT_ID backward.
 //
@@ -2056,7 +2056,7 @@ static lora_tensors alloc_lora_tensors(
     ggml_free(ctx_meta);
 
     if (matched.empty()) {
-        LOG_ERR("%s: no model tensors matched --lora-targets; check spelling\n", __func__);
+        LOG_ERR("%s: no model tensors matched --targets; check spelling\n", __func__);
         return lt;
     }
 
@@ -3274,7 +3274,7 @@ static bool mtp_init_training(
         /*.param_filter_ud          =*/ nullptr,
         /*.get_opt_pars             =*/ mtp_opt_lr_pars,
         /*.get_opt_pars_ud          =*/ &state,
-        /*.optimizer_type           =*/ GGML_OPT_OPTIMIZER_TYPE_ADAMW,
+        /*.optimizer_type           =*/ ggml_opt_optimizer_is_qat(params.optimizer) ? GGML_OPT_OPTIMIZER_TYPE_ADAMW : params.optimizer,
         /*.lora_qat_type            =*/ LLAMA_LORA_QAT_TYPE_NONE,
         /*.lora_qat_type_callback   =*/ nullptr,
         /*.lora_qat_type_callback_ud=*/ nullptr,
@@ -3309,7 +3309,7 @@ int main(int argc, char ** argv) {
         return 1;
     }
     if (ggml_opt_optimizer_is_qat(params.optimizer)) {
-        LOG_ERR("%s: QAT optimizers are only supported by llama-finetune-qlion\n", __func__);
+        LOG_ERR("%s: QAT optimizers are only supported by llama-finetune-qat\n", __func__);
         return 1;
     }
 
@@ -3359,7 +3359,7 @@ int main(int argc, char ** argv) {
     // training never benefits from warmup, so disable it unconditionally.
     params.warmup       = false;
     // Keep the requested FlashAttention policy. CUDA backward supports the quantized
-    // KV formats used by --kv-cache-training, and quantized V requires FA.
+    // selected training KV formats, and quantized V requires FA.
 
     float lora_alpha = (params.lora_alpha > 0.0f)
         ? params.lora_alpha : (float) params.lora_rank;

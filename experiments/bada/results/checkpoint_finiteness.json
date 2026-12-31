@@ -1,0 +1,7162 @@
+[
+  {
+    "mode": "adamw",
+    "checked": [
+      {
+        "file": "final.gguf",
+        "tensor": "output_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "token_embd.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "rope_freqs.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000000",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000000",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000000",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000001",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000001",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000001",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000002",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000002",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000002",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000003",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000003",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000003",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000004",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000004",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000004",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000005",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000005",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000005",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000006",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000006",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000006",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000007",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000007",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000007",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000008",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000008",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000008",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000009",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000009",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000009",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000010",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000010",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000010",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000011",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000011",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000011",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000012",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000012",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000012",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000013",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000013",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000013",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000014",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000014",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000014",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000015",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000015",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000015",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000016",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000016",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000016",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000017",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000017",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000017",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000018",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000018",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000018",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000019",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000019",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000019",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000020",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000020",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000020",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000021",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000021",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000021",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000022",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000022",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000022",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000023",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000023",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000023",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000024",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000024",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000024",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000025",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000025",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000025",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000026",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000026",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000026",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000027",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000027",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000027",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000028",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000028",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000028",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000029",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000029",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000029",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000030",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000030",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000030",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000031",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000031",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000031",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000032",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000032",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000032",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000033",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000033",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000033",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000034",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000034",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000034",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000035",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000035",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000035",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000036",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000036",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000036",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000037",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000037",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000037",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000038",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000038",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000038",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000039",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000039",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000039",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000040",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000040",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000040",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000041",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000041",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000041",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000042",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000042",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000042",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000043",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000043",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000043",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000044",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000044",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000044",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000045",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000045",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000045",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000046",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000046",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000046",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000047",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000047",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000047",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000048",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000048",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000048",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000049",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000049",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000049",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000050",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000050",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000050",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000051",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000051",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000051",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000052",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000052",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000052",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000053",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000053",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000053",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000054",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000054",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000054",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000055",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000055",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000055",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000056",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000056",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000056",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000057",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000057",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000057",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000058",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000058",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000058",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000059",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000059",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000059",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000060",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000060",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000060",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000061",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000061",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000061",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000062",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000062",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000062",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000063",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000063",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000063",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000064",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000064",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000064",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000065",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000065",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000065",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000066",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000066",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000066",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000067",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000067",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000067",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000068",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000068",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000068",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000069",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000069",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000069",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000070",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000070",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000070",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000071",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000071",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000071",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000072",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000072",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000072",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000073",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000073",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000073",
+        "type": "F32",
+        "finite": true
+      }
+    ],
+    "invalid": [],
+    "scope": "final saved model, FP32 master weights, packed momentum scales and second-moment state; raw gradient NaN/Inf counts were not instrumented",
+    "all_finite": true
+  },
+  {
+    "mode": "bada",
+    "checked": [
+      {
+        "file": "final.gguf",
+        "tensor": "output_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "token_embd.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "rope_freqs.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000000",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000000",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000000",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000001",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000001",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000001",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000002",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000002",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000002",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000003",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000003",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000003",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000004",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000004",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000004",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000005",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000005",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000005",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000006",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000006",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000006",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000007",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000007",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000007",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000008",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000008",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000008",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000009",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000009",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000009",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000010",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000010",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000010",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000011",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000011",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000011",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000012",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000012",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000012",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000013",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000013",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000013",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000014",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000014",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000014",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000015",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000015",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000015",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000016",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000016",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000016",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000017",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000017",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000017",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000018",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000018",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000018",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000019",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000019",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000019",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000020",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000020",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000020",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000021",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000021",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000021",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000022",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000022",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000022",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000023",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000023",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000023",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000024",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000024",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000024",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000025",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000025",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000025",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000026",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000026",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000026",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000027",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000027",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000027",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000028",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000028",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000028",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000029",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000029",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000029",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000030",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000030",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000030",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000031",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000031",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000031",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000032",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000032",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000032",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000033",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000033",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000033",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000034",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000034",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000034",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000035",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000035",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000035",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000036",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000036",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000036",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000037",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000037",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000037",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000038",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000038",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000038",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000039",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000039",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000039",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000040",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000040",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000040",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000041",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000041",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000041",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000042",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000042",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000042",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000043",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000043",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000043",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000044",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000044",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000044",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000045",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000045",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000045",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000046",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000046",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000046",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000047",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000047",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000047",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000048",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000048",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000048",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000049",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000049",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000049",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000050",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000050",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000050",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000051",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000051",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000051",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000052",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000052",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000052",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000053",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000053",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000053",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000054",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000054",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000054",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000055",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000055",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000055",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000056",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000056",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000056",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000057",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000057",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000057",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000058",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000058",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000058",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000059",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000059",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000059",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000060",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000060",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000060",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000061",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000061",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000061",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000062",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000062",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000062",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000063",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000063",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000063",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000064",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000064",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000064",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000065",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000065",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000065",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000066",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000066",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000066",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000067",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000067",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000067",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000068",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000068",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000068",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000069",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000069",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000069",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000070",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000070",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000070",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000071",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000071",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000071",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000072",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000072",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000072",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000073",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000073",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000073",
+        "type": "I8",
+        "finite": true
+      }
+    ],
+    "invalid": [],
+    "scope": "final saved model, FP32 master weights, packed momentum scales and second-moment state; raw gradient NaN/Inf counts were not instrumented",
+    "all_finite": true
+  },
+  {
+    "mode": "bada9",
+    "checked": [
+      {
+        "file": "final.gguf",
+        "tensor": "output_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "token_embd.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "rope_freqs.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000000",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000000",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000000",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000001",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000001",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000001",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000002",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000002",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000002",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000003",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000003",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000003",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000004",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000004",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000004",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000005",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000005",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000005",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000006",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000006",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000006",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000007",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000007",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000007",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000008",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000008",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000008",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000009",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000009",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000009",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000010",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000010",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000010",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000011",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000011",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000011",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000012",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000012",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000012",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000013",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000013",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000013",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000014",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000014",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000014",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000015",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000015",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000015",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000016",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000016",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000016",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000017",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000017",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000017",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000018",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000018",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000018",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000019",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000019",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000019",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000020",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000020",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000020",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000021",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000021",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000021",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000022",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000022",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000022",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000023",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000023",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000023",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000024",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000024",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000024",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000025",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000025",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000025",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000026",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000026",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000026",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000027",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000027",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000027",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000028",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000028",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000028",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000029",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000029",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000029",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000030",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000030",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000030",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000031",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000031",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000031",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000032",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000032",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000032",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000033",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000033",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000033",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000034",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000034",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000034",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000035",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000035",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000035",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000036",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000036",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000036",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000037",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000037",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000037",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000038",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000038",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000038",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000039",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000039",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000039",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000040",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000040",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000040",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000041",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000041",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000041",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000042",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000042",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000042",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000043",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000043",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000043",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000044",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000044",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000044",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000045",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000045",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000045",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000046",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000046",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000046",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000047",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000047",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000047",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000048",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000048",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000048",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000049",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000049",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000049",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000050",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000050",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000050",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000051",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000051",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000051",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000052",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000052",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000052",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000053",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000053",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000053",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000054",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000054",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000054",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000055",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000055",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000055",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000056",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000056",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000056",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000057",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000057",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000057",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000058",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000058",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000058",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000059",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000059",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000059",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000060",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000060",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000060",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000061",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000061",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000061",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000062",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000062",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000062",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000063",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000063",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000063",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000064",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000064",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000064",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000065",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000065",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000065",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000066",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000066",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000066",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000067",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000067",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000067",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000068",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000068",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000068",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000069",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000069",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000069",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000070",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000070",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000070",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000071",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000071",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000071",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000072",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000072",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000072",
+        "type": "I8",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000073",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000073",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000073",
+        "type": "I8",
+        "finite": true
+      }
+    ],
+    "invalid": [],
+    "scope": "final saved model, FP32 master weights, packed momentum scales and second-moment state; raw gradient NaN/Inf counts were not instrumented",
+    "all_finite": true
+  },
+  {
+    "mode": "int8",
+    "checked": [
+      {
+        "file": "final.gguf",
+        "tensor": "output_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "token_embd.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.0.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.1.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.2.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.3.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.4.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_q_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_k_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_attention_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_output.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.attn_qkv.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.post_ffw_norm.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_gate.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_down.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.ffn_up.weight",
+        "type": "Q4_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "rope_freqs.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf",
+        "tensor": "blk.5.layer_output_scale.weight",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000000",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000000",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000000",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000001",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000001",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000001",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000002",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000002",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000002",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000003",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000003",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000003",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000004",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000004",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000004",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000005",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000005",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000005",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000006",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000006",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000006",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000007",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000007",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000007",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000008",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000008",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000008",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000009",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000009",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000009",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000010",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000010",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000010",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000011",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000011",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000011",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000012",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000012",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000012",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000013",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000013",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000013",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000014",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000014",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000014",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000015",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000015",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000015",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000016",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000016",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000016",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000017",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000017",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000017",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000018",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000018",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000018",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000019",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000019",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000019",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000020",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000020",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000020",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000021",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000021",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000021",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000022",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000022",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000022",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000023",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000023",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000023",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000024",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000024",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000024",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000025",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000025",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000025",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000026",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000026",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000026",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000027",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000027",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000027",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000028",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000028",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000028",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000029",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000029",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000029",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000030",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000030",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000030",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000031",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000031",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000031",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000032",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000032",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000032",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000033",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000033",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000033",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000034",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000034",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000034",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000035",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000035",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000035",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000036",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000036",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000036",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000037",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000037",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000037",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000038",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000038",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000038",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000039",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000039",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000039",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000040",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000040",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000040",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000041",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000041",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000041",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000042",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000042",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000042",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000043",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000043",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000043",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000044",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000044",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000044",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000045",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000045",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000045",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000046",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000046",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000046",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000047",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000047",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000047",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000048",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000048",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000048",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000049",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000049",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000049",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000050",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000050",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000050",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000051",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000051",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000051",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000052",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000052",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000052",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000053",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000053",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000053",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000054",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000054",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000054",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000055",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000055",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000055",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000056",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000056",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000056",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000057",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000057",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000057",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000058",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000058",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000058",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000059",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000059",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000059",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000060",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000060",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000060",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000061",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000061",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000061",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000062",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000062",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000062",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000063",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000063",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000063",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000064",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000064",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000064",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000065",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000065",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000065",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000066",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000066",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000066",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000067",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000067",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000067",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000068",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000068",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000068",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000069",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000069",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000069",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000070",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000070",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000070",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000071",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000071",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000071",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000072",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000072",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000072",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.w.000073",
+        "type": "F32",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.m.000073",
+        "type": "Q8_0",
+        "finite": true
+      },
+      {
+        "file": "final.gguf.qat-state.gguf",
+        "tensor": "qat.v.000073",
+        "type": "Q8_0",
+        "finite": true
+      }
+    ],
+    "invalid": [],
+    "scope": "final saved model, FP32 master weights, packed momentum scales and second-moment state; raw gradient NaN/Inf counts were not instrumented",
+    "all_finite": true
+  }
+]

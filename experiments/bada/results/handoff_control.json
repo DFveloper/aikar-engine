@@ -1,0 +1,16 @@
+{
+  "reason": "User requested handoff and end of turn once BADA is stable.",
+  "cancelled_waiting_workflows": [
+    "benchmark_matrix.py --gpu 0",
+    "benchmark_matrix.py --gpu 1",
+    "benchmark_finish.py --gpu 0",
+    "benchmark_finish.py --gpu 1"
+  ],
+  "running_scope": "Finish only the already-started shared-batch600-second BADA and BADA9 comparisons; no queued maximum-batch,LR-grid,or isolated-repeat runs remain scheduled.",
+  "utc_unix": 1798678338.717535,
+  "comparison_priority": "User explicitly selected equal optimizer-step counts. Compare shared completed validation steps and identical input/supervised tokens; elapsed time is descriptive under thermal throttling.",
+  "state": "stable handoff; no benchmark processes left running",
+  "completed_scope": "All four shared-batch600-second-budget runs finished; latest common matched horizon70 optimizer updates; final checkpoint payloads finite.",
+  "handoff_ready": true,
+  "finished_utc_unix": 1798678822.9575894
+}

@@ -1,0 +1,137 @@
+[
+  {
+    "source": "evolve/genome.cuh",
+    "sha256": "8da56a173ef47e23a62be1f382663632aa4603309697f2e92602b70d8b4c64fd",
+    "snapshots": [
+      {
+        "snapshot": "source_snapshot.before_memory_isolation.tar.gz",
+        "sha256": "8da56a173ef47e23a62be1f382663632aa4603309697f2e92602b70d8b4c64fd",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.diversity_v3.tar.gz",
+        "sha256": "8da56a173ef47e23a62be1f382663632aa4603309697f2e92602b70d8b4c64fd",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.lossless_logs_v4.tar.gz",
+        "sha256": "8da56a173ef47e23a62be1f382663632aa4603309697f2e92602b70d8b4c64fd",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.pipeline_v3.tar.gz",
+        "sha256": "8da56a173ef47e23a62be1f382663632aa4603309697f2e92602b70d8b4c64fd",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.tar.gz",
+        "sha256": "8da56a173ef47e23a62be1f382663632aa4603309697f2e92602b70d8b4c64fd",
+        "matches": true
+      }
+    ]
+  },
+  {
+    "source": "evolve/engine.cu",
+    "sha256": "82beaed9327c5d92be16287f429bf0f7e9cecb56a8f733641008a78bd5fcd05d",
+    "snapshots": [
+      {
+        "snapshot": "source_snapshot.before_memory_isolation.tar.gz",
+        "sha256": "82beaed9327c5d92be16287f429bf0f7e9cecb56a8f733641008a78bd5fcd05d",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.diversity_v3.tar.gz",
+        "sha256": "82beaed9327c5d92be16287f429bf0f7e9cecb56a8f733641008a78bd5fcd05d",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.lossless_logs_v4.tar.gz",
+        "sha256": "82beaed9327c5d92be16287f429bf0f7e9cecb56a8f733641008a78bd5fcd05d",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.pipeline_v3.tar.gz",
+        "sha256": "82beaed9327c5d92be16287f429bf0f7e9cecb56a8f733641008a78bd5fcd05d",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.tar.gz",
+        "sha256": "82beaed9327c5d92be16287f429bf0f7e9cecb56a8f733641008a78bd5fcd05d",
+        "matches": true
+      }
+    ]
+  },
+  {
+    "source": "evolve/runtime.py",
+    "sha256": "96d206fa7dd52220a136fbdb68e3042fb9e4724c569fd79ff8c8c096acc37909",
+    "snapshots": [
+      {
+        "snapshot": "source_snapshot.before_memory_isolation.tar.gz",
+        "sha256": "8c1a8dd74d74dca135abf92876d851567337d5bc894ced789d8fb985a653622d",
+        "matches": false
+      },
+      {
+        "snapshot": "source_snapshot.diversity_v3.tar.gz",
+        "sha256": "96d206fa7dd52220a136fbdb68e3042fb9e4724c569fd79ff8c8c096acc37909",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.lossless_logs_v4.tar.gz",
+        "sha256": "96d206fa7dd52220a136fbdb68e3042fb9e4724c569fd79ff8c8c096acc37909",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.pipeline_v3.tar.gz",
+        "sha256": "96d206fa7dd52220a136fbdb68e3042fb9e4724c569fd79ff8c8c096acc37909",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.tar.gz",
+        "sha256": "36ffa81a368fe409e98311f50df324385f38e9820646b8f1f6104170ced3cd34",
+        "matches": false
+      }
+    ]
+  },
+  {
+    "source": "allocation/quant.h",
+    "sha256": "d64a2f6502a5a2852eec164e41d7897dd1f5c4b8cfd6c35f23b41d20f9a25555",
+    "snapshots": [
+      {
+        "snapshot": "source_snapshot.before_memory_isolation.tar.gz",
+        "sha256": "d64a2f6502a5a2852eec164e41d7897dd1f5c4b8cfd6c35f23b41d20f9a25555",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.diversity_v3.tar.gz",
+        "sha256": "d64a2f6502a5a2852eec164e41d7897dd1f5c4b8cfd6c35f23b41d20f9a25555",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.tar.gz",
+        "sha256": "d64a2f6502a5a2852eec164e41d7897dd1f5c4b8cfd6c35f23b41d20f9a25555",
+        "matches": true
+      }
+    ]
+  },
+  {
+    "source": "q_adam_mini/engine.cu",
+    "sha256": "3cf069fa5097ac278c70c7d5366d7f71bddda718a5fd37c9b7e4f22a705445da",
+    "snapshots": [
+      {
+        "snapshot": "source_snapshot.before_memory_isolation.tar.gz",
+        "sha256": "3cf069fa5097ac278c70c7d5366d7f71bddda718a5fd37c9b7e4f22a705445da",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.diversity_v3.tar.gz",
+        "sha256": "3cf069fa5097ac278c70c7d5366d7f71bddda718a5fd37c9b7e4f22a705445da",
+        "matches": true
+      },
+      {
+        "snapshot": "source_snapshot.tar.gz",
+        "sha256": "3cf069fa5097ac278c70c7d5366d7f71bddda718a5fd37c9b7e4f22a705445da",
+        "matches": true
+      }
+    ]
+  }
+]

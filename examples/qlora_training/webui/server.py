@@ -129,15 +129,15 @@ def training_process(log_path: Path | None = None) -> int | None:
             continue
         try:
             args = (entry / "cmdline").read_bytes().decode(errors="ignore").split("\0")
-            if not args or Path(args[0]).name not in ("llama-finetune-qlora", "llama-finetune-qlion"):
+            if not args or Path(args[0]).name not in ("llama-finetune-qlora", "llama-finetune-qat"):
                 continue
             if "--train-file" not in args:
                 continue
             if log_path is not None:
                 cwd = (entry / "cwd").resolve()
                 output = None
-                if "--lora-out" in args:
-                    output = Path(args[args.index("--lora-out") + 1])
+                if "--output" in args:
+                    output = Path(args[args.index("--output") + 1])
                     if not output.is_absolute():
                         output = cwd / output
                 if cwd != log_path.parent and (output is None or output.parent.resolve() != log_path.parent):

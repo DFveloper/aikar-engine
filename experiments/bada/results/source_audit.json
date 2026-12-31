@@ -1,0 +1,96 @@
+{
+  "bada_frontier.json": {
+    "bytes": 46713,
+    "sha256": "6e1df6e08a8b0f3708136e0e68f6909de253c55a8b32b8257a367ac4f663c861",
+    "entries": 2,
+    "empty": false
+  },
+  "baram_frontier.json": {
+    "bytes": 46713,
+    "sha256": "6e1df6e08a8b0f3708136e0e68f6909de253c55a8b32b8257a367ac4f663c861",
+    "entries": 2,
+    "empty": false
+  },
+  "gene_registry.json": {
+    "bytes": 1275825,
+    "sha256": "4b1ffd8af2e9a4c847a5c340c14ff450ff6a76542b70a22f61f172021a1576c6",
+    "entries": 11,
+    "empty": false
+  },
+  "lineage.json": {
+    "bytes": 331212129,
+    "sha256": "6b40f538663ead529327142f9d061a2db1f069e217af95021e433b31bd146d4a",
+    "entries": 24770,
+    "empty": false
+  },
+  "post_selection_verification.json": {
+    "bytes": 2,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "entries": 0,
+    "empty": true
+  },
+  "validation.json": {
+    "bytes": 2,
+    "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "entries": 0,
+    "empty": true
+  },
+  "report.md": {
+    "bytes": 3517,
+    "sha256": "6866ea72abbab2e13e51e48686a2e4d761c4c8baeb77347ad762a821d7e927b1",
+    "text": "# BADA / BARAM modular overnight research\n\nDeadline: 2026-12-31 08:00 KST.\n\nRegistered genes: 314. Total candidate evaluations: 19032.\n\nBADA RMS Reliability G32/Q8_0/FP16 and BARAM GroupUniform G128/Q8_0/FP32 are protected source-backed founders. The exact E=0.24661442637443542 historical candidate is preserved; E is diagnostic and never fitness.\n\nScreening uses measured optimizer-phase CUDA event time at a fixed model concurrency per fidelity stage, matched-training-loss validation, and fixed-step training AUC. Singleton Pareto selection jointly minimizes optimizer latency, matched-training-loss validation, step AUC, wall-time AUC and target-loss time. No weighted sum is used.\n\nCUDA event latency excludes optional atomic cycle accounting. clock64 CTA work comes from a separate instrumented pass and is not global elapsed GPU cycles. Native protected kernels without an instrumented counter report CUDA event time and an explicitly labelled event-times-clock estimate.\n\nPacked-state budgets include element encodings and group scales/statistics. Complete-group budgets determine eligibility; exact proxy tails and global/experimental metadata are separate. G128 FP32 remains the BARAM ancestor.\n\nCPS and rational candidate timing includes every extra objective forward and interpolation/placement kernel. GPU-resident batching shares read-only data and preserves a 64-example training batch per model. Batched throughput and standalone latency have separate scopes.\n\nNo QAT, new LLM training, or independent neural test-split evaluation was performed. Held-out task/seed validation starts after selection and never feeds mating or promotion. Post-selection verification keeps finalists frozen.\n\n| GPU | Evaluations | Unique configurations | End-to-end evaluations/s |\n| --- | ---: | ---: | ---: |\n| gpu1 | 7626 | 6395 | 0.000 |\n| gpu2 | 11406 | 10474 | 0.000 |\n\n| Family | Singleton Pareto candidates |\n| --- | ---: |\n| BADA | 2 |\n| BARAM | 2 |\n\nPost-selection verified initializations: 0.\n\nFull candidate formulas, coefficients, actual packed bpw, CUDA cost, clocks and loss curves: bada_frontier.json and baram_frontier.json. Exact ancestry: lineage.json and gpu*/lineage.jsonl. Source recovery and initial evaluations: gene_registry.json. Neural/LR/long validation: validation.json. Mathematical probes and 100,000-step EMA checks: gpu*/math_*.json and gpu*/ema_*.json. GPU utilization/peak VRAM: gpu_summary.json; parallel calibration: gpu*/calibration.json.\n\nUnrecovered or partially recovered originals are explicit and have no lookalike substitution: QLion2.1, ECO, Stagnation radius expansion, storage:unsigned_E2M2, storage:unsigned_E4M4.\n\nRecovered source parity evidence: recovered_original_checks.json (28 C/CUDA cases and exact objective/gradient counts); source audit: recovery_audit.md. Per-island recovered_math_donors.json contains the above-budget coordinate/Hessian/PCA controls with measured GPU cost. Source recovery does not imply a neural CUDA adapter for every historical search method.\n\nNew covariance/quantizer/error-feedback/EMA-compensation compositions are identified as descendants. Recovered native codec variants and user-supplied QLion equations retain their distinct recovery status. Native QLion evaluation uses FP32 weights; quantized-weight QAT residual overhead is outside this experiment.\n\naikar-engine remains the initial CPU-state draft. Research winners are not automatically substituted into its formulas. The complete Pareto set is provided for human selection.\n"
+  },
+  "summary.json": {
+    "bytes": 2581,
+    "sha256": "14313fe06af93000ba0a91118aea90fcc69d77e01ee288f16ad0e1ff8e31df67",
+    "entries": 9,
+    "empty": false
+  },
+  "RUN.md": {
+    "bytes": 2936,
+    "sha256": "34de917666339db96f509d93629c0b92ab12bb21550530f8871046dda1c8f064",
+    "text": "# BADA / BARAM overnight run\n\nStop deadline: 2026-12-31 08:00 KST. Two UUID-pinned V100 workers, one CUDA context per worker, independent populations with migration. The supervisor writes aggregate reports on exit. Current state is in supervisor.json, gpu_summary.json and gpu*/status.json. Calibration and recovery verification precede the first generation.\n\nResearch branch: research/bada-baram-evolve-20261230. Engine draft branch: feat/bada-baram-draft-20261230 in /home/user/feat/BADA. No commit, push or publication was performed. Existing research results were preserved.\n\nInitial source audit: recovery_audit.md. Source provenance and formulas: gene_registry.json. Final frontier files: bada_frontier.json and baram_frontier.json. Full ancestry: lineage.json and gpu*/lineage.jsonl. Final report: report.md. Worker logs and resumable state: gpu1/ and gpu2/.\n\nThe source snapshot is source_snapshot.tar.gz; binary/source hashes are code_hashes.json. Initial checks include recovered_original_checks.json, checks_gpu1.json, checks_gpu2.json and orchestration_smoke.log. CPU historical-search donor diagnostics are recorded separately in recovered_CPU_donor_evaluations.json; their wall times never enter V100 fitness. Mathematical GPU donor costs are in gpu*/recovered_math_donors.json.\n\nFor this existing run, do not start a second supervisor. A worker that fails is not restarted automatically. Review failure.json and GPU health before manually resuming the same output directory.\n\nInitial GPU 1 allocation OOM was diagnosed and manually corrected. Historical mathematical kernels retained about 5.6 GiB local-memory backing; they now run in a separate batched child context. The exact memory-size guard matches every calibration allocation and reduces concurrency using current cudaMemGetInfo before allocation. All previous results were preserved; see run_incidents.json and gpu1/failure_history_01.json. Both workers resumed from saved state.\n\nScheduling v3: initial screening uses one seed, 720-step halving two, 2160-step primary four. Duplicate padding and VRAM-filling seed inflation were removed. Candidate/second, candidate-seed/second and candidate-step/second are separate. See diversity_policy_benchmark.json and batch_policy_v3.json. Previous v2 rows remain preserved; mixed batched timing scopes are not treated as isolated kernel speed comparisons.\n\nLog-size transition fix: evolution no longer ends at 1.5 GiB of raw JSONL. Existing files were losslessly compacted with matching decompressed SHA256; see lossless_log_compaction.json. Logs rotate as NAME.000001.jsonl.gz, followed by NAME.jsonl for the active segment. Resume and aggregation read both formats. Search continues until the 90-minute final validation reserve or a genuine stop/resource failure. Previously frozen validation data never enters parent selection or promotion. The corrected run resumes generation 3 on GPU 1 and generation 7 on GPU 2.\n"
+  },
+  "recovery_audit.md": {
+    "bytes": 1901,
+    "sha256": "1ee4f288ce304f685dd23b43215a103484eaca1fd65c6951abb3ada12e81a0b5",
+    "text": "# Recovered optimizer source audit\n\n12 source files match source_manifest.json SHA256 and byte counts. Of the previous 21 unresolved algorithm entries, 18 now have original sources, two remain unresolved (QLion2.1, ECO), and one is partial (explicit stagnation-dependent radius expansion). Two additional unsigned E2M2/E4M4 codec entries remain unimplemented.\n\n314 registry entries include algorithms, source codec donors and modules; this is not a count of distinct runnable algorithms. Sources, precision ports and new descendants have separate labels. VR/GM2 floor is the original affine floor+(1-floor)*gate. The previous max-floor variants are separate descendants. The source rational search fits directional derivatives; the existing value-fit GPU descendant is a separate formula.\n\n28 C-original / CUDA mathematical parity cases passed with matching objective and gradient counts. Eight covariance reconstruction ports passed independent CPU equation checks on both V100s. Historical native founder state checks passed exactly. Protected BADA and BARAM retain byte-exact historical packed replay state.\n\nHistorical rational/hybrid/adaptive sources are registered CPU mathematical donors, without an exact neural CUDA adapter. Coordinate/Hessian/PCA fixed-step mathematical controls execute a literal CUDA C-source port above the optimizer state budget; all objective/gradient probes and basis operations are included. No CPU LLVM instruction count is claimed as a GPU cycle count.\n\nThe aikar-engine integration remains an experimental CPU-state draft with shared codecs/checkpoints, not a device-resident CUDA optimizer. Its targeted optimizer and CLI regression tests passed. Full existing test-opt has a baseline GELU-backward unsupported abort reproduced with original ggml-opt code. Installed CUDA 13 compute-sanitizer does not support these V100 devices, so no sanitizer pass is claimed.\n"
+  },
+  "source_snapshot.before_memory_isolation.tar.gz": {
+    "sha256": "6384158deb9e2974e6911a31aa08fa224bec0f389d23e9f11db4c658739e1470",
+    "files": 87,
+    "uncompressed_bytes": 1893600
+  },
+  "source_snapshot.diversity_v3.tar.gz": {
+    "sha256": "489440eabb187a6542d4b69186562554fcc5274c77fcfa43e07725940344c186",
+    "files": 96,
+    "uncompressed_bytes": 1941944
+  },
+  "source_snapshot.lossless_logs_v4.tar.gz": {
+    "sha256": "bc3c43703e4138485d4089b4dcb138dc31f6d61a8ccd29549e302a133037b555",
+    "files": 24,
+    "uncompressed_bytes": 1283924
+  },
+  "source_snapshot.pipeline_v3.tar.gz": {
+    "sha256": "5b7931280d12846d568737f08cb2189944bf94db576157db7f6c610062eef6ae",
+    "files": 20,
+    "uncompressed_bytes": 1257446
+  },
+  "source_snapshot.tar.gz": {
+    "sha256": "c14d9474ebccb616f6e60ef56f0c17888edaf4d7cee5ec8d321abb1dd8d9e1f1",
+    "files": 96,
+    "uncompressed_bytes": 1940324
+  },
+  "disk": {
+    "/home/user/research/bada-mixed-precision/artifacts/bada_baram_modular_20261230": {
+      "total": 236664037376,
+      "used": 218927136768,
+      "free": 5887516672
+    },
+    "/mnt/openwebui/AIKAR/From-scratch": {
+      "total": 590558003200,
+      "used": 483389345792,
+      "free": 107102597120
+    }
+  }
+}

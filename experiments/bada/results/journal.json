@@ -1,0 +1,21 @@
+{
+  "id": "6e5ec468701d49f3930958d55fa3bb5b",
+  "project": "bada-mixed-precision",
+  "title": "Productizing a Frozen 6.5-Bit Optimizer: Exact Replay and Independent Validation",
+  "created_at": "2026-12-31T00:37:57.051664+00:00",
+  "updated_at": "2026-12-31T03:15:49.444053+00:00",
+  "tags": [
+    "optimization",
+    "quantization",
+    "cuda",
+    "research"
+  ],
+  "revision": "67070d5d80474637c1e8ba8abcb78074ff2c74b4e4e83607e708cfa1c049d2c2",
+  "research_key": "aeonthic/bada-mixed-precision/gen57-production",
+  "article_id": 5419258,
+  "verified_published": false,
+  "sync_verified": true,
+  "verification_method": "Aeonthic status",
+  "connector_write_failure": "research:write denied; authorized local-owner client used",
+  "synced_revision": "67070d5d80474637c1e8ba8abcb78074ff2c74b4e4e83607e708cfa1c049d2c2"
+}

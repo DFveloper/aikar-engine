@@ -1,0 +1,197 @@
+[
+  {
+    "run": "batch108-gpu1",
+    "mode": "adamw",
+    "parallel": null,
+    "returncode": -6,
+    "failure": null,
+    "peak_gpu_used_mib": 3126,
+    "validation": {
+      "step": 0,
+      "nll": 9.05953121,
+      "accuracy_percent": 0.0398
+    }
+  },
+  {
+    "run": "batch108-gpu2",
+    "mode": "int8",
+    "parallel": null,
+    "returncode": -6,
+    "failure": null,
+    "peak_gpu_used_mib": 3064,
+    "validation": {
+      "step": 0,
+      "nll": 9.05953121,
+      "accuracy_percent": 0.0398
+    }
+  },
+  {
+    "run": "batch96-gpu1",
+    "mode": "adamw",
+    "parallel": null,
+    "returncode": -6,
+    "failure": null,
+    "peak_gpu_used_mib": 2830,
+    "validation": {
+      "step": 0,
+      "nll": 9.05935786,
+      "accuracy_percent": 0.0488
+    }
+  },
+  {
+    "run": "batch96-gpu2",
+    "mode": "int8",
+    "parallel": null,
+    "returncode": -15,
+    "failure": "memory or disk limit exceeded",
+    "peak_gpu_used_mib": 16090,
+    "validation": {
+      "step": 0,
+      "nll": 9.05935786,
+      "accuracy_percent": 0.0488
+    }
+  },
+  {
+    "run": "batch92-gpu1",
+    "mode": "adamw",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15546,
+    "validation": {
+      "step": 1,
+      "nll": 9.01158107,
+      "accuracy_percent": 0.0651
+    }
+  },
+  {
+    "run": "batch92-gpu1",
+    "mode": "bada",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15468,
+    "validation": {
+      "step": 1,
+      "nll": 9.01133474,
+      "accuracy_percent": 0.0506
+    }
+  },
+  {
+    "run": "batch92-gpu2",
+    "mode": "int8",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15482,
+    "validation": {
+      "step": 1,
+      "nll": 9.05896257,
+      "accuracy_percent": 0.038
+    }
+  },
+  {
+    "run": "batch92-gpu2",
+    "mode": "bada9",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15436,
+    "validation": {
+      "step": 1,
+      "nll": 8.96509926,
+      "accuracy_percent": 0.0868
+    }
+  },
+  {
+    "run": "max94-adamw",
+    "mode": "adamw",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15876,
+    "validation": {
+      "step": 1,
+      "nll": 9.01304229,
+      "accuracy_percent": 0.0561
+    }
+  },
+  {
+    "run": "max95-adamw",
+    "mode": "adamw",
+    "parallel": null,
+    "returncode": -15,
+    "failure": "memory or disk limit exceeded",
+    "peak_gpu_used_mib": 16028,
+    "validation": {
+      "step": 0,
+      "nll": 9.06053482,
+      "accuracy_percent": 0.0488
+    }
+  },
+  {
+    "run": "max95-controls",
+    "mode": "int8",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15972,
+    "validation": {
+      "step": 1,
+      "nll": 9.05832533,
+      "accuracy_percent": 0.038
+    }
+  },
+  {
+    "run": "max95-controls",
+    "mode": "bada9",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15926,
+    "validation": {
+      "step": 1,
+      "nll": 8.96764758,
+      "accuracy_percent": 0.0724
+    }
+  },
+  {
+    "run": "max95-bada",
+    "mode": "bada",
+    "parallel": null,
+    "returncode": 0,
+    "failure": null,
+    "peak_gpu_used_mib": 15958,
+    "validation": {
+      "step": 1,
+      "nll": 9.01237726,
+      "accuracy_percent": 0.0398
+    }
+  },
+  {
+    "run": "max96-bada",
+    "mode": "bada",
+    "parallel": null,
+    "returncode": -6,
+    "failure": null,
+    "peak_gpu_used_mib": 2758,
+    "validation": {
+      "step": 0,
+      "nll": 9.05935786,
+      "accuracy_percent": 0.0488
+    }
+  },
+  {
+    "run": "max96-bada9",
+    "mode": "bada9",
+    "parallel": null,
+    "returncode": -15,
+    "failure": "memory or disk limit exceeded",
+    "peak_gpu_used_mib": 16044,
+    "validation": {
+      "step": 0,
+      "nll": 9.05935786,
+      "accuracy_percent": 0.0488
+    }
+  }
+]

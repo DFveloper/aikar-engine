@@ -1,0 +1,119 @@
+[
+  {
+    "task": "hetero",
+    "data_seed": 901,
+    "seed": 71,
+    "metrics": {
+      "objectives": [
+        0.0,
+        0.8715162784755882,
+        0.04722888734605577
+      ],
+      "train_auc_step": 0.04722888734605577,
+      "train_auc_time_batched": 0.11520275746249586,
+      "common_wall_horizon_ms_batched": 171.7196807861328,
+      "train_final": 0.0008480501128360629,
+      "validation_final": 0.8802556395530701,
+      "matched_train_target": 0.000924431427847594,
+      "matched_validation": 0.8715162784755882,
+      "target_time_ms_batched": 318.8197841274455,
+      "target_censored": false,
+      "wall_scope": "batched_search"
+    },
+    "benchmark": {
+      "cuda_ms_per_step": 0.04743200168013573,
+      "actual_cta_cycles_median": 24306.5,
+      "actual_cta_cycles_max": 1141828,
+      "scope": "single_candidate",
+      "models": 1,
+      "counter_scope": "separate instrumented pass; event latency excludes atomic clock accounting",
+      "per_candidate_cta_cycle_sum": [
+        15745598
+      ],
+      "candidate_optimizer_steps_per_second": 21082.81254381037
+    },
+    "finite": true,
+    "baseline_final": [
+      0.000924431427847594,
+      1.0124939680099487
+    ]
+  },
+  {
+    "task": "hetero",
+    "data_seed": 1901,
+    "seed": 107,
+    "metrics": {
+      "objectives": [
+        0.0,
+        1.0079968738637823,
+        0.05397127999199761
+      ],
+      "train_auc_step": 0.05397127999199761,
+      "train_auc_time_batched": 0.1046381111484263,
+      "common_wall_horizon_ms_batched": 170.10073852539062,
+      "train_final": 0.001029526931233704,
+      "validation_final": 1.0138580799102783,
+      "matched_train_target": 0.0011695835273712873,
+      "matched_validation": 1.0079968738637823,
+      "target_time_ms_batched": 313.24518365720115,
+      "target_censored": false,
+      "wall_scope": "batched_search"
+    },
+    "benchmark": {
+      "cuda_ms_per_step": 0.047968000173568726,
+      "actual_cta_cycles_median": 24787.5,
+      "actual_cta_cycles_max": 1162514,
+      "scope": "single_candidate",
+      "models": 1,
+      "counter_scope": "separate instrumented pass; event latency excludes atomic clock accounting",
+      "per_candidate_cta_cycle_sum": [
+        16005970
+      ],
+      "candidate_optimizer_steps_per_second": 20847.231412224246
+    },
+    "finite": true,
+    "baseline_final": [
+      0.0011695835273712873,
+      0.9831960201263428
+    ]
+  },
+  {
+    "task": "hetero",
+    "data_seed": 2901,
+    "seed": 211,
+    "metrics": {
+      "objectives": [
+        0.0,
+        0.8736624625259942,
+        0.054156681343361185
+      ],
+      "train_auc_step": 0.054156681343361185,
+      "train_auc_time_batched": 0.10511422271757068,
+      "common_wall_horizon_ms_batched": 170.25946044921875,
+      "train_final": 0.0009813804645091295,
+      "validation_final": 0.8890111446380615,
+      "matched_train_target": 0.0011065289145335555,
+      "matched_validation": 0.8736624625259942,
+      "target_time_ms_batched": 310.46178383374735,
+      "target_censored": false,
+      "wall_scope": "batched_search"
+    },
+    "benchmark": {
+      "cuda_ms_per_step": 0.047463998198509216,
+      "actual_cta_cycles_median": 24533.5,
+      "actual_cta_cycles_max": 1160909,
+      "scope": "single_candidate",
+      "models": 1,
+      "counter_scope": "separate instrumented pass; event latency excludes atomic clock accounting",
+      "per_candidate_cta_cycle_sum": [
+        15986524
+      ],
+      "candidate_optimizer_steps_per_second": 21068.60015917093
+    },
+    "finite": true,
+    "baseline_final": [
+      0.0011065289145335555,
+      0.8682851195335388
+    ]
+  }
+]

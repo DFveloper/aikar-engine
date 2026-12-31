@@ -26,6 +26,11 @@ static __device__ __forceinline__ float op_mul(const float a, const float b) {
     return a * b;
 }
 
+static __device__ __forceinline__ float op_sigmoid_back(const float grad, const float x) {
+    const float s = 1.0f / (1.0f + expf(-x));
+    return (grad * s) * (1.0f - s);
+}
+
 static __device__ __forceinline__ float op_div(const float a, const float b) {
     return a / b;
 }
@@ -585,6 +590,10 @@ void ggml_cuda_op_sub(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
 void ggml_cuda_op_mul(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_op_bin_bcast<bin_bcast_cuda<op_mul>>(dst->src[0], dst->src[1], dst, dst->src[0]->data, dst->src[1]->data, dst->data, ctx.stream());
+}
+
+void ggml_cuda_op_sigmoid_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    ggml_cuda_op_bin_bcast<bin_bcast_cuda<op_sigmoid_back>>(dst->src[0], dst->src[1], dst, dst->src[0]->data, dst->src[1]->data, dst->data, ctx.stream());
 }
 
 void ggml_cuda_op_div(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {

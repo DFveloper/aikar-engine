@@ -13,9 +13,9 @@ VAL_SPLIT=${VAL_SPLIT:-0.05}
 CACHE=${CACHE:-$RUN_DIR/teacher-top512.dat}
 exec "$BIN_DIR/llama-extract-logits" \
     -m "$MODEL_DIR/Test.gguf" \
-    --distill-student "$MODEL_DIR/Lumen-3.8-Pulsar-base.gguf" \
-    --train-file "$DATA" --distill-cache "$CACHE" \
-    --distill-top-k 512 --distill-temperature 1 \
-    --distill-max-windows "$MAX_WINDOWS" --val-split "$VAL_SPLIT" \
+    --student-model "$MODEL_DIR/Lumen-3.8-Pulsar-base.gguf" \
+    --train-file "$DATA" --teacher-cache "$CACHE" \
+    --top-k 512 --temp 1 \
+    --max-windows "$MAX_WINDOWS" --val-split "$VAL_SPLIT" \
     -c "$CTX" -b "$CTX" -ub "$UBATCH" -np 1 -ngl "${GPU_LAYERS:-0}" \
     -t "$THREADS" -tb "$THREADS" -dthr "$THREADS" "$@"

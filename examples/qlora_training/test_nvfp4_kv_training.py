@@ -90,13 +90,13 @@ def main():
 
     def run(name, optimizer, microbatch, source=student, extra=(), shared=True):
         output = args.output_dir / f"{name}.gguf"
-        command = [str(args.bin_dir / "llama-finetune-qlion"), "-m", str(source),
+        command = [str(args.bin_dir / "llama-finetune-qat"), "-m", str(source),
                    "--train-file", str(data), "--optimizer", optimizer, "--quant-type", "q4_0,q8_0",
-                   "--qat-targets", "attn_k", "-c", "256", "-b", "256", "-ub", str(microbatch),
+                   "--targets", "attn_k", "-c", "256", "-b", "256", "-ub", str(microbatch),
                    "-ngl", str(args.gpu_layers), "-t", "4", "-tb", "4", "--dataset-threads", "1",
                    "--epochs", "2", "--val-split", "0", "--learning-rate", "0.01",
                    "--lr-scheduler", "constant", "--verbosity", "5", "--save-every", "0",
-                   "--qat-out", str(output), "--qat-adapter-out", str(args.output_dir / f"{name}-adapter.gguf"),
+                   "--output", str(output), "--adapter-out", str(args.output_dir / f"{name}-adapter.gguf"),
                    "--verbose-loss", "-fa", "on", *extra]
         log = args.output_dir / f"{name}.log"
         start = time.monotonic()
@@ -119,8 +119,8 @@ def main():
         run(f"{optimizer}-full", optimizer, 256)
         run(f"{optimizer}-micro", optimizer, 128)
     explicit = run("qlion2-explicit", "qlion2", 256, extra=(
-        "--kv-cache-training", "-ctgk", "nvfp4", "-ctgv", "nvfp4", "-ctlk", "f32", "-ctlv", "f32"))
-    static = run("qlion2-static", "qlion2", 128, extra=("--qat-static-graph", "on"))
+        "-ctgk", "nvfp4", "-ctgv", "nvfp4", "-ctlk", "f32", "-ctlv", "f32"))
+    static = run("qlion2-static", "qlion2", 128, extra=("--static-graph", "on"))
     for reference, candidate in ((args.output_dir / "qlion2-full.gguf", explicit),
                                  (args.output_dir / "qlion2-micro.gguf", static)):
         a_reader, a = tensors(reference)
@@ -128,7 +128,7 @@ def main():
         for name in a:
             np.testing.assert_array_equal(a[name].data, b[name].data, err_msg=f"trajectory differs: {name}")
     run("gemma4-nvfp4", "qlion2", 128, source=args.fixture, shared=False, extra=(
-        "--kv-cache-training", "-ctgk", "nvfp4", "-ctgv", "nvfp4", "-ctlk", "f32", "-ctlv", "f32"))
+        "-ctgk", "nvfp4", "-ctgv", "nvfp4", "-ctlk", "f32", "-ctlv", "f32"))
     report["mandatory_nvfp4_matches_explicit"] = True
     report["static_matches_dynamic"] = True
     report["inference"] = validate_inference(args.bin_dir, args.output_dir, args.gpu_layers)

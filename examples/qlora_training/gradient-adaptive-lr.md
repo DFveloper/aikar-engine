@@ -31,10 +31,10 @@ A generated Llama fixture has two blocks, embedding size 256, FFN size 384, two 
 Each run starts from the same Q4_0 file and uses the following settings, changing only scaling mode and tau estimation:
 
 ```bash
-llama-finetune-qlion --model tiny-q4.gguf --train-file train.jsonl \
+llama-finetune-qat --model tiny-q4.gguf --train-file train.jsonl \
   --quant-type q4_0 --optimizer qlion -c 32 -b 32 -ub 16 \
   -lr 1 --lr-scheduler constant --epochs 20 --val-split 0 -t 2 \
-  --qat-lr-scale layer --qat-lr-tau 0.01 --qat-out trained.gguf
+  --lr-scale layer --lr-scale-tau 0.01 --output trained.gguf
 ```
 
 There are eight logical optimizer updates per epoch, 160 total. The table uses unweighted epoch training loss, not the progress bar EMA. Amplitude is the peak-to-peak epoch loss over the last five epochs. Stable epoch is the first epoch whose mean loss and all remaining epoch means are below 0.2. This is a training/overfitting smoke test without held-out validation.

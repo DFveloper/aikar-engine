@@ -4,6 +4,11 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-impl.h"
+#include "ggml-opt-lowbit.h"
+#include "ggml-opt-bada.h"
+
+#include <cstdio>
+#include <string>
 
 #include <algorithm>
 #include <cfloat>
@@ -88,10 +93,13 @@ struct ggml_opt_context {
         std::vector<uint8_t> v;
         int64_t ne = 0;
         int64_t ne_padded = 0;
+        ggml_tensor * device_m = nullptr;
+        ggml_tensor * device_v = nullptr;
     };
     std::vector<quantized_state> quantized_states;
     std::vector<struct ggml_tensor *> quantized_params;
     std::vector<struct ggml_tensor *> quantized_grads;
+    std::vector<struct ggml_tensor *> quantized_allocated_grads;
     std::vector<struct ggml_tensor *> qat_params;
     std::vector<struct ggml_tensor *> qat_adamw_master;
     std::vector<struct ggml_tensor *> qat_momentum;
@@ -185,12 +193,17 @@ struct ggml_opt_context {
     enum ggml_opt_optimizer_type optimizer = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
 };
 
+static bool ggml_opt_optimizer_is_lowbit(enum ggml_opt_optimizer_type optimizer) {
+    return optimizer == GGML_OPT_OPTIMIZER_TYPE_BADA;
+}
+
 static bool ggml_opt_optimizer_is_adamw(enum ggml_opt_optimizer_type optimizer) {
     return optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW ||
         optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_F16 ||
         optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0 ||
         optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q6_K ||
-        optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL;
+        optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL ||
+        ggml_opt_optimizer_is_lowbit(optimizer);
 }
 
 static bool ggml_opt_qat_same_logical_param(
@@ -477,14 +490,38 @@ static void ggml_opt_qat_init_f32_master(ggml_opt_context_t opt_ctx, const struc
     ggml_backend_tensor_set(master, values.data(), 0, ne * sizeof(float));
 }
 
+static bool ggml_opt_qat_is_bada(ggml_opt_context_t opt) {
+    return opt->optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT && opt->qat_momentum_type == GGML_TYPE_Q4_0 && opt->qat_adamw_group == 8;
+}
+
+static ggml_backend_buffer_type_t ggml_opt_qat_state_buffer_type(ggml_opt_context_t opt, ggml_backend_buffer_type_t buft) {
+    if (ggml_opt_qat_is_bada(opt)) {
+        auto dev = ggml_backend_buft_get_device(buft);
+        auto reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        if (!reg || !ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_bada_step")) {
+            return ggml_backend_cpu_buffer_type();
+        }
+    }
+    return buft;
+}
+
 static ggml_tensor * ggml_opt_qat_momentum_tensor(ggml_opt_context_t opt, ggml_context * ctx, const ggml_tensor * param) {
-    if (opt->qat_adamw_group && opt->qat_momentum_type == GGML_TYPE_Q8_0) {
+    if (ggml_opt_qat_is_bada(opt)) {
+        return ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, ggml_opt_lowbit_get_layout(ggml_nelements(param)).padded);
+    }
+    if (opt->qat_momentum_type == GGML_TYPE_Q8_0) {
         return ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, ((ggml_nelements(param) + 31) / 32) * 32);
     }
     return ggml_new_tensor(ctx, opt->qat_momentum_type, GGML_MAX_DIMS, param->ne);
 }
 
 static ggml_tensor * ggml_opt_qat_residual_tensor(ggml_opt_context_t opt, ggml_context * ctx, const ggml_tensor * param, bool fp32) {
+    if (ggml_opt_qat_is_bada(opt)) {
+        return ggml_new_tensor_1d(ctx, GGML_TYPE_I8, ggml_opt_lowbit_get_layout(ggml_nelements(param)).statistic_bytes);
+    }
+    if (!opt->qat_adamw_group && opt->qat_momentum_type == GGML_TYPE_Q8_0) {
+        return ggml_new_tensor_1d(ctx, GGML_TYPE_Q8_0, (ggml_nelements(param) + 31) / 32 * 32);
+    }
     if (opt->qat_adamw_group) {
         const int64_t group = opt->qat_adamw_group;
         return ggml_new_tensor_1d(ctx, GGML_TYPE_F32, (ggml_nelements(param) + group - 1) / group);
@@ -522,7 +559,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
         return;
     }
     GGML_ASSERT(param && (param->type == GGML_TYPE_MXFP4 || param->type == GGML_TYPE_Q2_0 || param->type == GGML_TYPE_Q4_0 || param->type == GGML_TYPE_Q8_0 ||
-        (adamw_qat && (param->type == GGML_TYPE_F16 || param->type == GGML_TYPE_F32))));
+        (adamw_qat && (param->type == GGML_TYPE_F16 || param->type == GGML_TYPE_BF16 || param->type == GGML_TYPE_NVFP4 || param->type == GGML_TYPE_F32))));
     GGML_ASSERT(ggml_is_contiguous(param));
     const bool fp32_residual = opt_ctx->qat_fp32_residual && ggml_is_matrix(param) &&
         strcmp(param->name, "token_embd.weight") != 0 && strcmp(param->name, "output.weight") != 0;
@@ -583,6 +620,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                         )
                         : ggml_backend_cpu_buffer_type();
 
+                param_buft = ggml_opt_qat_state_buffer_type(opt_ctx, param_buft);
                 GGML_ASSERT(param_buft);
 
                 //
@@ -611,7 +649,9 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
                 struct ggml_tensor * new_residual = ggml_opt_qat_residual_tensor(opt_ctx, new_state_ctx, param, fp32_residual);
 
                 struct ggml_tensor * new_master = adamw_qat
-                    ? ggml_new_tensor(new_state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne)
+                    ? (ggml_opt_qat_is_bada(opt_ctx) && param->type == GGML_TYPE_F32
+                        ? ggml_view_tensor(new_state_ctx, param)
+                        : ggml_new_tensor(new_state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne))
                     : nullptr;
 
                 ggml_format_name(
@@ -770,6 +810,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
     ggml_backend_buffer_type_t param_buft = param->buffer
         ? ggml_backend_buffer_get_type(param->buffer)
         : ggml_backend_cpu_buffer_type();
+    param_buft = ggml_opt_qat_state_buffer_type(opt_ctx, param_buft);
     const size_t n_state_tensors = adamw_qat ? 3 : (opt_ctx->qat_lr_scale_unit ? 3 : 2);
     struct ggml_init_params state_params = {
         /*.mem_size   =*/ n_state_tensors * ggml_tensor_overhead(),
@@ -778,7 +819,9 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
     };
     struct ggml_context * state_ctx = ggml_init(state_params);
     if (adamw_qat) {
-        struct ggml_tensor * master = ggml_new_tensor(state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne);
+        struct ggml_tensor * master = ggml_opt_qat_is_bada(opt_ctx) && param->type == GGML_TYPE_F32
+            ? ggml_view_tensor(state_ctx, param)
+            : ggml_new_tensor(state_ctx, GGML_TYPE_F32, GGML_MAX_DIMS, param->ne);
         struct ggml_tensor * momentum = ggml_opt_qat_momentum_tensor(opt_ctx, state_ctx, param);
         struct ggml_tensor * velocity = ggml_opt_qat_residual_tensor(opt_ctx, state_ctx, param, true);
         ggml_format_name(master, "AdamW STE F32 master for %s", param->name);
@@ -825,6 +868,7 @@ void ggml_opt_qat_register_param(ggml_opt_context_t opt_ctx, struct ggml_tensor 
 static enum ggml_type ggml_opt_optimizer_state_type(enum ggml_opt_optimizer_type optimizer) {
     switch (optimizer) {
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_F16:   return GGML_TYPE_F16;
+        case GGML_OPT_OPTIMIZER_TYPE_BADA:          return GGML_TYPE_Q4_0;
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0:  return GGML_TYPE_Q8_0;
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q6_K:  return GGML_TYPE_Q6_K;
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL:return GGML_TYPE_IQ4_NL;
@@ -848,6 +892,8 @@ static bool ggml_opt_has_device_q8_adamw(ggml_backend_buffer_type_t buft) {
 }
 
 static void ggml_opt_step_adamw_quantized(ggml_opt_context_t opt_ctx, const ggml_opt_optimizer_params & opt_pars) {
+    bool device_step = false;
+    const bool lowbit = ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer);
     const enum ggml_type state_type = ggml_opt_optimizer_state_type(opt_ctx->optimizer);
     const enum ggml_type state_type_v = state_type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_Q8_0;
     GGML_ASSERT(state_type != GGML_TYPE_COUNT);
@@ -865,15 +911,33 @@ static void ggml_opt_step_adamw_quantized(ggml_opt_context_t opt_ctx, const ggml
         ggml_opt_context::quantized_state & state = opt_ctx->quantized_states[i];
         ggml_tensor * param = opt_ctx->quantized_params[i];
         ggml_tensor * grad  = opt_ctx->quantized_grads[i];
+        if (lowbit && opt_ctx->static_graphs) {
+            grad = opt_ctx->quantized_allocated_grads[i];
+        }
         GGML_ASSERT(param && grad);
         GGML_ASSERT(param->type == GGML_TYPE_F32 && grad->type == GGML_TYPE_F32);
 
+        if (lowbit && state.device_m) {
+            ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(opt_ctx->backend_sched, grad);
+            GGML_ASSERT(backend);
+            auto reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
+            auto fn = reinterpret_cast<ggml_opt_bada_device_step>(ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_bada_step"));
+            GGML_ASSERT(fn && fn(backend, param, grad, state.device_m, state.device_v, opt_ctx->iter, &opt_pars));
+            device_step = true;
+            continue;
+        }
         std::vector<float> weight(state.ne_padded, 0.0f);
         std::vector<float> gradient(state.ne_padded, 0.0f);
-        std::vector<float> m(state.ne_padded);
-        std::vector<float> v(state.ne_padded);
         ggml_backend_tensor_get(param, weight.data(), 0, state.ne*sizeof(float));
         ggml_backend_tensor_get(grad, gradient.data(), 0, state.ne*sizeof(float));
+        if (lowbit) {
+            ggml_opt_lowbit_step(ggml_opt_lowbit_get_layout(state.ne), state.ne, opt_ctx->iter,
+                    opt_pars, weight.data(), gradient.data(), state.m.data(), state.v.data());
+            ggml_backend_tensor_set(param, weight.data(), 0, state.ne*sizeof(float));
+            continue;
+        }
+        std::vector<float> m(state.ne_padded);
+        std::vector<float> v(state.ne_padded);
         traits->to_float(state.m.data(), m.data(), state.ne_padded);
         traits_v->to_float(state.v.data(), v.data(), state.ne_padded);
 
@@ -896,6 +960,9 @@ static void ggml_opt_step_adamw_quantized(ggml_opt_context_t opt_ctx, const ggml
         traits->from_float_ref(m.data(), state.m.data(), state.ne_padded);
         traits_v->from_float_ref(v.data(), state.v.data(), state.ne_padded);
         ggml_backend_tensor_set(param, weight.data(), 0, state.ne*sizeof(float));
+    }
+    if (device_step) {
+        ggml_backend_sched_synchronize(opt_ctx->backend_sched);
     }
 }
 
@@ -1625,7 +1692,8 @@ static ggml_tensor * ggml_opt_qat_adamw_step(
         ggml_tensor * grad,
         ggml_tensor * step_params) {
     ggml_tensor * grad_f32 = grad;
-    if (!opt_ctx->qat_adamw_group && grad_f32->type != GGML_TYPE_F32) {
+    if ((!opt_ctx->qat_adamw_group || ggml_opt_qat_is_bada(opt_ctx)) && grad_f32->type != GGML_TYPE_F32 &&
+            !(ggml_opt_qat_is_bada(opt_ctx) && grad_f32->type == GGML_TYPE_Q8_0)) {
         grad_f32 = ggml_cast(ctx, grad_f32, GGML_TYPE_F32);
         ggml_format_name(grad_f32, "AdamW STE F32 gradient for %s", canonical_param->name);
     }
@@ -1633,10 +1701,13 @@ static ggml_tensor * ggml_opt_qat_adamw_step(
     ggml_tensor * m = opt_ctx->qat_momentum[i];
     ggml_tensor * v = opt_ctx->qat_residual[i];
     GGML_ASSERT(master && m && v);
-    ggml_tensor * updated = opt_ctx->qat_adamw_group
+    ggml_tensor * updated = opt_ctx->qat_adamw_group && !ggml_opt_qat_is_bada(opt_ctx)
         ? ggml_opt_step_adamw_grouped(ctx, master, grad, m, v, step_params, opt_ctx->qat_adamw_group, opt_ctx->qat_adamw_reconstruct)
         : ggml_opt_step_adamw(ctx, master, grad_f32, m, v, step_params);
     ggml_format_name(updated, "AdamW STE F32 master step for %s", canonical_param->name);
+    if (master->view_src == canonical_param) {
+        return updated;
+    }
     ggml_tensor * writeback = ggml_cpy(ctx, updated, canonical_param);
     ggml_format_name(writeback, "AdamW STE Q4_0 requantization for %s", canonical_param->name);
     return writeback;
@@ -2008,7 +2079,7 @@ if (!dumped_qat_placement &&
                 rows_back->src[0],
                 rows_back->src[1],
                 opt_ctx->opt_i == 0);
-            if (opt_ctx->qat_adamw_group) {
+            if (opt_ctx->qat_adamw_group && !ggml_opt_qat_is_bada(opt_ctx)) {
                 ggml_set_op_params_i32(grad_update, 3, 1);
             }
             ggml_format_name(grad_update, "AdamW STE Q8_0 tied gradient accumulation for %s", canonical_param->name);
@@ -2573,6 +2644,9 @@ static void ggml_opt_build_backward(ggml_opt_context_t opt_ctx) {
                 continue;
             }
             const int64_t ne = ggml_nelements(node);
+            if (ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer)) {
+                ggml_opt_lowbit_get_layout(ne);
+            }
             const enum ggml_type state_type_v = state_type == GGML_TYPE_F16 ? GGML_TYPE_F16 : GGML_TYPE_Q8_0;
             const int64_t block_size = std::max(ggml_blck_size(state_type), ggml_blck_size(state_type_v));
             const int64_t ne_padded = ((ne + block_size - 1)/block_size)*block_size;
@@ -2582,13 +2656,37 @@ static void ggml_opt_build_backward(ggml_opt_context_t opt_ctx) {
                 state.ne_padded = ne_padded;
                 const size_t nbytes = ggml_row_size(state_type, ne_padded);
                 state.m.resize(nbytes);
-                state.v.resize(ggml_row_size(state_type_v, ne_padded));
+                const bool lowbit = ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer);
+                state.v.resize(lowbit ? ggml_opt_lowbit_get_layout(ne).statistic_bytes
+                                     : ggml_row_size(state_type_v, ne_padded));
                 std::vector<float> zeros(ne_padded, 0.0f);
                 traits->from_float_ref(zeros.data(), state.m.data(), ne_padded);
-                ggml_get_type_traits(state_type_v)->from_float_ref(zeros.data(), state.v.data(), ne_padded);
+                if (!lowbit) {
+                    ggml_get_type_traits(state_type_v)->from_float_ref(zeros.data(), state.v.data(), ne_padded);
+                }
+                ggml_backend_buffer_type_t buft = node->buffer ? ggml_backend_buffer_get_type(node->buffer) : nullptr;
+                ggml_backend_dev_t dev = buft ? ggml_backend_buft_get_device(buft) : nullptr;
+                auto reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+                if (lowbit && reg && ggml_backend_reg_get_proc_address(reg, "ggml_backend_cuda_bada_step")) {
+                    ggml_init_params init = {2 * ggml_tensor_overhead(), nullptr, true};
+                    ggml_context * ctx = ggml_init(init);
+                    state.device_m = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, state.m.size());
+                    state.device_v = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, state.v.size());
+                    ggml_backend_buffer_t buffer = ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft);
+                    GGML_ASSERT(buffer);
+                    ggml_backend_buffer_clear(buffer, 0);
+                    opt_ctx->ctxs_momenta.push_back(ctx);
+                    opt_ctx->bufs_momenta.push_back(buffer);
+                    std::vector<uint8_t>().swap(state.m);
+                    std::vector<uint8_t>().swap(state.v);
+                }
                 opt_ctx->quantized_states.push_back(std::move(state));
             } else {
                 GGML_ASSERT(opt_ctx->quantized_states[state_i].ne == ne);
+            }
+            if (ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer)) {
+                ggml_set_output(grad);
+                ggml_build_forward_expand(opt_ctx->gb_grad, grad);
             }
             opt_ctx->quantized_params.push_back(node);
             opt_ctx->quantized_grads.push_back(grad);
@@ -3186,7 +3284,7 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
                 continue;
             }
 
-            if (node->type != GGML_TYPE_F16 && node->type != GGML_TYPE_F32 &&
+            if (node->type != GGML_TYPE_F16 && node->type != GGML_TYPE_BF16 && node->type != GGML_TYPE_NVFP4 && node->type != GGML_TYPE_F32 &&
                 node->type != GGML_TYPE_MXFP4 &&
                 node->type != GGML_TYPE_Q2_0 &&
                 node->type != GGML_TYPE_Q4_0 &&
@@ -3397,7 +3495,7 @@ static void ggml_opt_build(ggml_opt_context_t opt_ctx) {
     }
 
     if (opt_ctx->build_type_alloc == GGML_OPT_BUILD_TYPE_OPT) {
-        const int64_t n_opt_params =
+        const int64_t n_opt_params = (ggml_opt_qat_is_bada(opt_ctx)) ? 10 :
             (ggml_opt_optimizer_is_adamw(optimizer) || optimizer == GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT)
                 ? 8
                 : (qlion_qat ? 9 : 2);
@@ -3451,7 +3549,7 @@ ggml_opt_context_t ggml_opt_init(struct ggml_opt_params params) {
         const auto adamw = params.get_opt_pars(params.get_opt_pars_ud).adamw;
         result->qat_adamw_group = adamw.group_size;
         result->qat_adamw_reconstruct = adamw.reconstruct;
-        result->qat_momentum_type = adamw.group_size ? adamw.momentum_type : GGML_TYPE_F32;
+        result->qat_momentum_type = adamw.momentum_type;
         result->qat_residual_type = GGML_TYPE_F32;
     } else if (ggml_opt_optimizer_is_qat(params.optimizer)) {
         const auto qlion = params.get_opt_pars(params.get_opt_pars_ud).qlion_qat;
@@ -3942,7 +4040,16 @@ void ggml_opt_alloc(ggml_opt_context_t opt_ctx, bool backward) {
         ggml_free(opt_ctx->ctx_copy);
         opt_ctx->ctx_copy = ggml_init(params);
 
-        opt_ctx->allocated_graph_copy = dup_graph(opt_ctx->ctx_copy, graph, opt_ctx->qat_route_probe ? &opt_ctx->route_tensor_copies : nullptr);
+        std::map<ggml_tensor *, ggml_tensor *> lowbit_copies;
+        const bool lowbit_backward = ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer) && backward;
+        auto * copies = opt_ctx->qat_route_probe ? &opt_ctx->route_tensor_copies : lowbit_backward ? &lowbit_copies : nullptr;
+        opt_ctx->allocated_graph_copy = dup_graph(opt_ctx->ctx_copy, graph, copies);
+        if (lowbit_backward) {
+            opt_ctx->quantized_allocated_grads.clear();
+            for (auto * grad : opt_ctx->quantized_grads) {
+                opt_ctx->quantized_allocated_grads.push_back(lowbit_copies.at(grad));
+            }
+        }
         if (opt_ctx->qat_route_probe) {
             for (const auto & entry : opt_ctx->route_tensor_copies) {
                 auto * copy = entry.second;
@@ -4127,7 +4234,11 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0:
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q6_K:
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL:
+            case GGML_OPT_OPTIMIZER_TYPE_BADA:
             case GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT: {
+                if (ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer)) {
+                    GGML_ASSERT(opt_ctx->iter > 0 && opt_ctx->iter < INT64_MAX);
+                }
                 GGML_ASSERT(opt_pars.adamw.alpha > 0.0f);
                 GGML_ASSERT(opt_pars.adamw.beta1 >= 0.0f);
                 GGML_ASSERT(opt_pars.adamw.beta1 <= 1.0f);
@@ -4137,6 +4248,10 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
                 GGML_ASSERT(opt_pars.adamw.wd >= 0.0f);
                 GGML_ASSERT(opt_pars.adamw.wd <= 1.0f);
                 GGML_ASSERT(opt_pars.adamw.gclip >= 0.0f);
+                if (ggml_opt_optimizer_is_lowbit(opt_ctx->optimizer) || ggml_opt_qat_is_bada(opt_ctx)) {
+                    GGML_ASSERT(opt_pars.adamw.beta1 < 1.0f && opt_pars.adamw.beta2 < 1.0f && opt_pars.adamw.eps > 0.0f);
+                    GGML_ASSERT(std::isfinite(opt_pars.adamw.alpha) && std::isfinite(opt_pars.adamw.wd) && std::isfinite(opt_pars.adamw.eps));
+                }
 
                 // beta1, beta2 after applying warmup
                 const float beta1h = 1.0f / (1.0f - powf(opt_pars.adamw.beta1, opt_ctx->iter));
@@ -4151,6 +4266,13 @@ void ggml_opt_eval(ggml_opt_context_t opt_ctx, ggml_opt_result_t result) {
                 adamw_par_data[5] = beta1h;
                 adamw_par_data[6] = beta2h;
                 adamw_par_data[7] = opt_pars.adamw.gclip;
+                if (ggml_opt_qat_is_bada(opt_ctx)) {
+                    GGML_ASSERT(opt_ctx->iter < (1 << 24));
+                    adamw_par_data[5] = float(1.0 - std::pow(double(opt_pars.adamw.beta1), double(opt_ctx->iter)));
+                    adamw_par_data[6] = float(1.0 - std::pow(double(opt_pars.adamw.beta2), double(opt_ctx->iter)));
+                    adamw_par_data[8] = opt_ctx->iter > 1 ? float(1.0 - std::pow(double(opt_pars.adamw.beta1), double(opt_ctx->iter - 1))) : 1.0f;
+                    adamw_par_data[9] = float(opt_ctx->iter);
+                }
             } break;
             case GGML_OPT_OPTIMIZER_TYPE_SGD: {
                 GGML_ASSERT(opt_pars.sgd.alpha > 0.0f);
@@ -4555,10 +4677,12 @@ GGML_API const char * ggml_opt_optimizer_name(enum ggml_opt_optimizer_type o) {
     switch (o) {
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW:
             return "adamw";
+        case GGML_OPT_OPTIMIZER_TYPE_BADA:
+            return "bada";
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_F16:
             return "adamw_f16";
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q8_0:
-            return "adamw_q8_0";
+            return "adamw_8bit";
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_Q6_K:
             return "adamw_q6_k";
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_IQ4_NL:
@@ -4570,8 +4694,171 @@ GGML_API const char * ggml_opt_optimizer_name(enum ggml_opt_optimizer_type o) {
         case GGML_OPT_OPTIMIZER_TYPE_QLION_QAT:
             return "qlion_qat";
         case GGML_OPT_OPTIMIZER_TYPE_ADAMW_STE_QAT:
-            return "adamw_ste_qat";
+            return "adamw";
         default:
             return "undefined";
     };
+}
+
+bool ggml_opt_lowbit_get_memory(ggml_opt_context_t ctx, ggml_opt_lowbit_memory * memory) {
+    if (!ctx || !memory || !ggml_opt_optimizer_is_lowbit(ctx->optimizer)) {
+        return false;
+    }
+    *memory = {};
+    memory->metadata_bytes = sizeof(*ctx) + ctx->quantized_states.capacity() * sizeof(ggml_opt_context::quantized_state) +
+        (ctx->quantized_params.capacity() + ctx->quantized_grads.capacity() + ctx->quantized_allocated_grads.capacity()) * sizeof(ggml_tensor *);
+    for (const auto & state : ctx->quantized_states) {
+        const auto layout = ggml_opt_lowbit_get_layout(state.ne);
+        memory->parameters += state.ne;
+        memory->packed_bytes += layout.momentum_bytes + layout.statistic_bytes;
+        memory->host_state_bytes += state.m.capacity() + state.v.capacity();
+        if (state.device_m) {
+            memory->device_buffer_bytes += ggml_backend_buffer_get_size(state.device_m->buffer);
+            memory->metadata_bytes += 2 * ggml_tensor_overhead();
+        }
+    }
+    return true;
+}
+
+static bool ggml_opt_lowbit_write_u64(FILE * file, uint64_t value) {
+    uint8_t bytes[8];
+    for (int i = 0; i < 8; ++i) {
+        bytes[i] = uint8_t(value >> (8 * i));
+    }
+    return fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes);
+}
+
+static bool ggml_opt_lowbit_read_u64(FILE * file, uint64_t & value) {
+    uint8_t bytes[8];
+    if (fread(bytes, 1, sizeof(bytes), file) != sizeof(bytes)) {
+        return false;
+    }
+    value = 0;
+    for (int i = 0; i < 8; ++i) {
+        value |= uint64_t(bytes[i]) << (8 * i);
+    }
+    return true;
+}
+
+static bool ggml_opt_lowbit_hyperparameters(FILE * file, ggml_opt_context_t ctx, bool write) {
+    const auto p = ctx->get_opt_pars(ctx->get_opt_pars_ud).adamw;
+    const float values[] = {p.beta1, p.beta2, p.eps, p.gclip};
+    for (float value : values) {
+        uint32_t bits;
+        memcpy(&bits, &value, sizeof(bits));
+        uint64_t stored = bits;
+        if (write ? !ggml_opt_lowbit_write_u64(file, stored) : !ggml_opt_lowbit_read_u64(file, stored) || stored != bits) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ggml_opt_lowbit_save(ggml_opt_context_t ctx, const char * path) {
+    if (!ctx || !path || !ggml_opt_optimizer_is_lowbit(ctx->optimizer) || ctx->eval_ready || ctx->opt_i != 0 || ctx->quantized_states.empty()) {
+        return false;
+    }
+    const std::string temporary = std::string(path) + ".tmp";
+    FILE * file = fopen(temporary.c_str(), "wb");
+    if (!file) {
+        return false;
+    }
+    bool ok = ggml_opt_lowbit_write_u64(file, 0x3254415453444142ULL) &&
+        ggml_opt_lowbit_write_u64(file, 0) &&
+        ggml_opt_lowbit_write_u64(file, ctx->iter - 1) &&
+        ggml_opt_lowbit_write_u64(file, ctx->quantized_states.size()) && ggml_opt_lowbit_hyperparameters(file, ctx, true);
+    for (size_t i = 0; ok && i < ctx->quantized_states.size(); ++i) {
+        auto state = ctx->quantized_states[i];
+        if (state.device_m) {
+            state.m.resize(ggml_nbytes(state.device_m));
+            state.v.resize(ggml_nbytes(state.device_v));
+            ggml_backend_tensor_get(state.device_m, state.m.data(), 0, state.m.size());
+            ggml_backend_tensor_get(state.device_v, state.v.data(), 0, state.v.size());
+        }
+        const auto * param = ctx->quantized_params[i];
+        char name[GGML_MAX_NAME] = {};
+        snprintf(name, sizeof(name), "%.*s", GGML_MAX_NAME - 1, param->name);
+        ok = ggml_opt_lowbit_write_u64(file, state.ne) &&
+            ggml_opt_lowbit_write_u64(file, state.m.size()) && ggml_opt_lowbit_write_u64(file, state.v.size()) &&
+            fwrite(name, 1, GGML_MAX_NAME, file) == GGML_MAX_NAME;
+        for (int d = 0; ok && d < GGML_MAX_DIMS; ++d) {
+            ok = ggml_opt_lowbit_write_u64(file, param->ne[d]);
+        }
+        ok = ok && fwrite(state.m.data(), 1, state.m.size(), file) == state.m.size() &&
+            fwrite(state.v.data(), 1, state.v.size(), file) == state.v.size();
+    }
+    ok = fclose(file) == 0 && ok;
+    if (ok) {
+        ok = std::rename(temporary.c_str(), path) == 0;
+    }
+    if (!ok) {
+        std::remove(temporary.c_str());
+    }
+    return ok;
+}
+
+bool ggml_opt_lowbit_load(ggml_opt_context_t ctx, const char * path) {
+    if (!ctx || !path || !ggml_opt_optimizer_is_lowbit(ctx->optimizer) || ctx->eval_ready || ctx->opt_i != 0 || ctx->quantized_states.empty()) {
+        return false;
+    }
+    FILE * file = fopen(path, "rb");
+    if (!file) {
+        return false;
+    }
+    uint64_t magic = 0, mode = 0, step = 0, count = 0;
+    bool ok = ggml_opt_lowbit_read_u64(file, magic) && magic == 0x3254415453444142ULL &&
+        ggml_opt_lowbit_read_u64(file, mode) && mode == 0u &&
+        ggml_opt_lowbit_read_u64(file, step) && step < uint64_t(INT64_MAX - 1) &&
+        ggml_opt_lowbit_read_u64(file, count) && count == ctx->quantized_states.size() && ggml_opt_lowbit_hyperparameters(file, ctx, false);
+    std::vector<ggml_opt_context::quantized_state> states;
+    for (size_t i = 0; ok && i < ctx->quantized_states.size(); ++i) {
+        uint64_t n = 0, mbytes = 0, vbytes = 0;
+        char name[GGML_MAX_NAME];
+        const auto & expected = ctx->quantized_states[i];
+        const auto * param = ctx->quantized_params[i];
+        char expected_name[GGML_MAX_NAME] = {};
+        snprintf(expected_name, sizeof(expected_name), "%.*s", GGML_MAX_NAME - 1, param->name);
+        ok = ggml_opt_lowbit_read_u64(file, n) && n == uint64_t(expected.ne) &&
+            ggml_opt_lowbit_read_u64(file, mbytes) && mbytes == (expected.device_m ? ggml_nbytes(expected.device_m) : expected.m.size()) &&
+            ggml_opt_lowbit_read_u64(file, vbytes) && vbytes == (expected.device_v ? ggml_nbytes(expected.device_v) : expected.v.size()) &&
+            fread(name, 1, sizeof(name), file) == sizeof(name) && memcmp(name, expected_name, sizeof(name)) == 0;
+        for (int d = 0; ok && d < GGML_MAX_DIMS; ++d) {
+            uint64_t dimension;
+            ok = ggml_opt_lowbit_read_u64(file, dimension) && dimension == uint64_t(param->ne[d]);
+        }
+        if (!ok) {
+            break;
+        }
+        auto state = expected;
+        state.m.resize(mbytes);
+        state.v.resize(vbytes);
+        ok = fread(state.m.data(), 1, state.m.size(), file) == state.m.size() &&
+            fread(state.v.data(), 1, state.v.size(), file) == state.v.size();
+        const auto layout = ggml_opt_lowbit_get_layout(state.ne);
+        std::vector<float> decoded(layout.padded);
+        ggml_get_type_traits(GGML_TYPE_Q4_0)->to_float(state.m.data(), decoded.data(), layout.padded);
+        for (float value : decoded) {
+            ok = ok && std::isfinite(value);
+        }
+        for (int64_t group = 0; ok && group < layout.groups; ++group) {
+            const double value = ggml_opt_lowbit_read_stat(state.v.data() + group * 2);
+            ok = std::isfinite(value) && value >= 0;
+        }
+        states.push_back(std::move(state));
+    }
+    ok = ok && fgetc(file) == EOF && !ferror(file);
+    fclose(file);
+    if (ok) {
+        for (auto & state : states) {
+            if (state.device_m) {
+                ggml_backend_tensor_set(state.device_m, state.m.data(), 0, state.m.size());
+                ggml_backend_tensor_set(state.device_v, state.v.data(), 0, state.v.size());
+                std::vector<uint8_t>().swap(state.m);
+                std::vector<uint8_t>().swap(state.v);
+            }
+        }
+        ctx->quantized_states = std::move(states);
+        ctx->iter = int64_t(step) + 1;
+    }
+    return ok;
 }
