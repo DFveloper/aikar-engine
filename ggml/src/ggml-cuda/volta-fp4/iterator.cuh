@@ -7,6 +7,7 @@
 #include <cutlass/transform/threadblock/predicated_tile_access_iterator.h>
 
 #include <cstdint>
+#include "native.cuh"
 
 namespace volta_fp4 {
 
@@ -244,6 +245,76 @@ class NativeIterator {
 
                 : "memory");
         }
+    }
+};
+
+// Read MXFP4 blocks in place; no full weight conversion or staging buffer.
+template<typename Shape, typename Element, typename Layout, int AdvanceRank, typename ThreadMap, int Alignment>
+class MXIterator {
+  public:
+    using Native = NativeIterator<Shape, Element, Layout, AdvanceRank, ThreadMap, Alignment, true, false>;
+    using Params = typename Native::Params;
+    using TensorRef = typename Native::TensorRef;
+    using TensorCoord = typename Native::TensorCoord;
+    using Pointer = Element *;
+    using Fragment = RawFragment<ThreadMap::Iterations::kCount*ThreadMap::kElementsPerAccess>;
+
+  private:
+    const uint8_t * data_;
+    int row_, k_, rows_, width_;
+    bool enabled_ = true;
+
+  public:
+    CUTLASS_DEVICE
+    MXIterator(const Params &, Pointer ptr, TensorCoord extent, int tid, const TensorCoord & offset, const int * = nullptr) {
+        const auto t = ThreadMap::initial_offset(tid);
+        data_ = reinterpret_cast<const uint8_t *>(ptr);
+        rows_ = AdvanceRank == 1 ? extent.row() : extent.column();
+        width_ = AdvanceRank == 1 ? extent.column() : extent.row();
+        row_ = (AdvanceRank == 1 ? offset.row() : offset.column()) + t.strided();
+        k_ = (AdvanceRank == 1 ? offset.column() : offset.row()) + t.contiguous();
+    }
+
+    CUTLASS_DEVICE
+    MXIterator & operator++() {
+        k_ += AdvanceRank == 1 ? Shape::kColumn : Shape::kRow;
+        return *this;
+    }
+
+    CUTLASS_DEVICE
+    void clear_mask(bool enable = true) { if (enable) enabled_ = false; }
+
+    CUTLASS_DEVICE
+    void load(Fragment & frag) {
+        frag.clear();
+        if (!enabled_) return;
+        #pragma unroll
+        for (int i = 0; i < Fragment::Groups; ++i) {
+            const int row = row_ + i*ThreadMap::Delta::kStrided;
+            if (row < rows_ && k_ < width_) {
+                const uint8_t * block = data_ + (size_t(row)*(width_/32) + k_/32)*17;
+                frag.scales[i] = block[0];
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    const int index = k_%32 + j;
+                    const unsigned code = (block[1 + index%16] >> (4*(index/16))) & 15;
+                    frag.words[i] |= code << (4*j);
+                }
+            }
+        }
+    }
+};
+
+template<int N>
+struct MXFragment {
+    CUTLASS_DEVICE
+    cutlass::Array<cutlass::half_t, N> operator()(const RawFragment<N> & src) const {
+        cutlass::Array<cutlass::half_t, N> dst;
+        #pragma unroll
+        for (int i = 0; i < N; ++i) {
+            dst[i] = cutlass::half_t(decode_mx((src.words[i/8] >> (4*(i%8))) & 15, src.scales[i/8]));
+        }
+        return dst;
     }
 };
 

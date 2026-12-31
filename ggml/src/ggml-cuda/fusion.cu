@@ -26,6 +26,7 @@
 #include "topk-moe.cuh"
 #include "unary.cuh"
 #include "volta-q4-g16.cuh"
+#include "volta-nvfp4.cuh"
 
 #include <algorithm>
 #include <array>
@@ -2245,6 +2246,13 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
     }
 
     if (ggml_cuda_volta_nvfp4_weights_get(node, cuda_ctx->device)) {
+        if (node->op == GGML_OP_MUL_MAT && ggml_can_fuse(cgraph, i, { GGML_OP_MUL_MAT, GGML_OP_ADD })) {
+            auto * add = cgraph->nodes[i + 1];
+            const auto * residual = add->src[0] == node ? add->src[1] : add->src[0];
+            const int outputs[] = { i + 1 };
+            if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, 2, outputs, 1, residual, true) &&
+                    ggml_cuda_volta_fp4_fuse_add(*cuda_ctx, node, add)) return 1;
+        }
         return 0;
     }
 

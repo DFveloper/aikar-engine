@@ -63,7 +63,7 @@ struct DefaultMma<cutlass::uint4b_t,
                                                 L == fp4_layout::tail || L == fp4_layout::general,
                                                 L == fp4_layout::warp8>;
 
-    using IteratorB = volta_fp4::NativeIterator<MatrixShape<ThreadblockShape::kK, ThreadblockShape::kN>,
+    using NativeB = volta_fp4::NativeIterator<MatrixShape<ThreadblockShape::kK, ThreadblockShape::kN>,
                                                 cutlass::uint4b_t,
                                                 layout::ColumnMajor,
                                                 0,
@@ -72,9 +72,14 @@ struct DefaultMma<cutlass::uint4b_t,
                                                 L == fp4_layout::general,
                                                 L == fp4_layout::warp8>;
 
+    using IteratorB = std::conditional_t<L == fp4_layout::mxfp4,
+        volta_fp4::MXIterator<MatrixShape<ThreadblockShape::kK, ThreadblockShape::kN>, cutlass::uint4b_t,
+            layout::ColumnMajor, 0, typename MmaCore::IteratorThreadMapB, 8>, NativeB>;
+
     using TransformA = volta_fp4::FoldFragment<IteratorA::Fragment::kElements>;
 
-    using TransformB = volta_fp4::FoldFragment<IteratorB::Fragment::kElements>;
+    using TransformB = std::conditional_t<L == fp4_layout::mxfp4,
+        volta_fp4::MXFragment<IteratorB::Fragment::kElements>, volta_fp4::FoldFragment<IteratorB::Fragment::kElements>>;
 
     // Reuse CUTLASS pipeline, shared-memory layout,
     // warp MMA, and accumulator.
@@ -106,12 +111,16 @@ struct Scale : Linear {
         const float * gain;
         const float * weight;
         int           m;
+        const float * residual;
+        float factor;
     };
 
     Params      p;
     mutable int index = 0;
 
     CUTLASS_DEVICE Scale(const Params & params) : Linear(Linear::Params(1.f, 0.f)), p(params) {}
+
+    CUTLASS_DEVICE bool is_source_needed() const { return p.residual != nullptr; }
 
     CUTLASS_DEVICE FragmentOutput operator()(const FragmentAccumulator & a) const {
         using I     = Map::Iterations;
@@ -128,13 +137,18 @@ struct Scale : Linear {
         FragmentOutput result;
         CUTLASS_PRAGMA_UNROLL
         for (int j = 0; j < 4; ++j) {
-            result[j] = ((a[j] * 128.f) * g) * w;
+            result[j] = ((a[j] * p.factor) * g) * w;
         }
         return result;
     }
 
-    CUTLASS_DEVICE FragmentOutput operator()(const FragmentAccumulator & a, const FragmentOutput &) const {
-        return (*this)(a);
+    CUTLASS_DEVICE FragmentOutput operator()(const FragmentAccumulator & a, const FragmentOutput & source) const {
+        auto result = (*this)(a);
+        if (p.residual) {
+            CUTLASS_PRAGMA_UNROLL
+            for (int j = 0; j < 4; ++j) result[j] += source[j];
+        }
+        return result;
     }
 };
 
@@ -147,13 +161,14 @@ cudaError_t launch(const void *  a,
                    int           m,
                    int           n,
                    int           k,
-                   cudaStream_t  stream) {
+                   cudaStream_t  stream,
+                   const float * residual) {
     using G =
         gemm::device::Gemm<uint4b_t, layout::RowMajor, uint4b_t, layout::ColumnMajor, float, layout::RowMajor, float,
                            arch::OpClassTensorOp, arch::Sm70, Tile<L>, Warp, gemm::GemmShape<8, 8, 4>, Scale,
                            gemm::threadblock::GemmIdentityThreadblockSwizzle<>, 2, 8, 8, false, arch::OpMultiplyAdd>;
     typename G::Arguments args({ m, n, k }, { static_cast<const uint4b_t *>(a), k },
-                               { static_cast<const uint4b_t *>(b), k }, { dst, n }, { dst, n }, { gain, weight, m });
+                               { static_cast<const uint4b_t *>(b), k }, { residual ? residual : dst, n }, { dst, n }, { gain, weight, m, residual, L == fp4_layout::mxfp4 ? 1.f : 128.f });
     return G{}(args, nullptr, stream) == Status::kSuccess ? cudaSuccess : cudaErrorLaunchFailure;
 }
 }  // namespace
@@ -167,10 +182,12 @@ cudaError_t volta_fp4_launch(fp4_layout    layout,
                              int           m,
                              int           n,
                              int           k,
-                             cudaStream_t  stream) {
-    auto fn = layout == fp4_layout::warp8  ? launch<fp4_layout::warp8> :
+                             cudaStream_t  stream,
+                             const float * residual) {
+    auto fn = layout == fp4_layout::mxfp4 ? launch<fp4_layout::mxfp4> :
+              layout == fp4_layout::warp8  ? launch<fp4_layout::warp8> :
               layout == fp4_layout::padded ? launch<fp4_layout::padded> :
               layout == fp4_layout::tail   ? launch<fp4_layout::tail> :
                                              launch<fp4_layout::general>;
-    return fn(a, b, dst, gain, weight, m, n, k, stream);
+    return fn(a, b, dst, gain, weight, m, n, k, stream, residual);
 }

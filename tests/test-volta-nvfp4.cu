@@ -615,13 +615,13 @@ static void check_gemm(int m, int n, int k, cudaStream_t stream, bool bench) {
     }
 }
 
-static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false, bool f16 = false, bool canonical = true, bool gemv = false) {
+static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false, bool f16 = false, bool canonical = true, bool gemv = false, ggml_type weight_type = GGML_TYPE_NVFP4) {
     ggml_backend_t backend = ggml_backend_cuda_init(0);
     assert(backend);
     ggml_init_params params = {4*1024*1024, nullptr, true};
     ggml_context * cw = ggml_init(params);
     ggml_context * ctx = ggml_init(params);
-    ggml_tensor * weights = ggml_new_tensor_2d(cw, GGML_TYPE_NVFP4, k, n);
+    ggml_tensor * weights = ggml_new_tensor_2d(cw, weight_type, k, n);
     ggml_tensor * global = ggml_new_tensor_1d(cw, GGML_TYPE_F32, 1);
     ggml_tensor * calibration = ggml_new_tensor_1d(cw, GGML_TYPE_F32, 1);
     ggml_tensor * input = ggml_new_tensor_2d(ctx, f16 ? GGML_TYPE_F16 : GGML_TYPE_F32, k, m);
@@ -639,7 +639,11 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
     size_t free0, free1, total;
     CUDA_CHECK(cudaMemGetInfo(&free0, &total));
     std::vector<uint8_t> raw = make_weights(n, k, !bench);
-    if (canonical) {
+    if (weight_type == GGML_TYPE_MXFP4) {
+        raw.resize(ggml_nbytes(weights));
+        for (size_t i = 0; i < raw.size(); ++i) raw[i] = i%17 == 0 ? uint8_t(120 + (i/17)%8) : uint8_t(i*37);
+    }
+    if (canonical && weight_type == GGML_TYPE_NVFP4) {
         for (size_t i = 0; i < raw.size(); ++i) {
             if (i%36 < 4) {
                 raw[i] %= 127;
@@ -667,7 +671,7 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
         const float input_scale = run == 1 || bench ? 0.f : std::ldexp(1.0f, -10 + run % 3);
         ggml_backend_tensor_set(calibration, &input_scale, 0, sizeof(input_scale));
         if (!bench) {
-            ggml_get_type_traits(GGML_TYPE_NVFP4)->to_float(raw.data(), w.data(), n*k);
+            ggml_get_type_traits(weight_type)->to_float(raw.data(), w.data(), n*k);
         }
         if (f16) {
             std::vector<ggml_fp16_t> half_input(x.size());
@@ -679,7 +683,7 @@ static void check_backend(int m = 7, int n = 67, int k = 192, bool bench = false
         }
         assert(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
         ggml_backend_synchronize(backend);
-        if (!bench && !gemv && run == 1) {
+        if (!bench && !gemv && run == 1 && weight_type == GGML_TYPE_NVFP4) {
             device_array<uint8_t> aq(size_t(m)*(k/16)*9);
             device_array<float> gain(m), maxima(ggml_cuda_volta_nvfp4_quant_workspace(input->type, m, k)), direct(c.size());
             ggml_cuda_volta_nvfp4_quantize(input->data, input->type, aq.data, gain.data, maxima.data, m, k, cudaStreamPerThread);
@@ -986,6 +990,27 @@ int main(int argc, char ** argv) {
         assert(!gemv || m == 1);
         check_backend(m, n, k, true, false, true, gemv);
         CUDA_CHECK(cudaStreamDestroy(stream));
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--check-mxfp4") == 0) {
+        ggml_context * probe_ctx = ggml_init({1024*1024, nullptr, true});
+        auto * probe = ggml_mul_mat(probe_ctx, ggml_new_tensor_2d(probe_ctx, GGML_TYPE_MXFP4, 256, 128),
+            ggml_new_tensor_2d(probe_ctx, GGML_TYPE_F32, 256, 128));
+        ggml_prec_set_src(probe, GGML_PREC_Q4, 1);
+        const bool supported = ggml_cuda_volta_nvfp4_supported(probe, GGML_CUDA_CC_VOLTA);
+        ggml_free(probe_ctx);
+        if (!supported) {
+            CUDA_CHECK(cudaStreamDestroy(stream));
+            printf("SKIP: Volta FP4 CUTLASS support required\n");
+            return 77;
+        }
+        for (int m : {1, 7, 128, 129, 512}) {
+            for (int n : {128, 132}) {
+                for (bool f16 : {false, true}) check_backend(m, n, 256, false, f16, true, false, GGML_TYPE_MXFP4);
+            }
+        }
+        CUDA_CHECK(cudaStreamDestroy(stream));
+        printf("MXFP4 F32/F16 activation checks PASS\n");
         return 0;
     }
     if (std::getenv("VOLTA_MMID_ONLY")) {

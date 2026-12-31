@@ -42,3 +42,17 @@ __device__ __forceinline__ fragment load(const uint32_t * src, int row, int kb, 
 }
 
 } // namespace volta_fp4
+
+namespace volta_fp4 {
+
+__device__ __forceinline__ float e2m1(unsigned code) {
+    const float value = float((0xc8643210u >> (4*(code & 7))) & 15)*0.5f;
+    return __uint_as_float(__float_as_uint(value) | ((code & 8) << 28));
+}
+
+__device__ __forceinline__ float decode_mx(unsigned code, uint8_t exponent) {
+    const float scale = exponent < 2 ? __uint_as_float(0x00200000u << exponent) : __uint_as_float(unsigned(exponent - 1) << 23);
+    return (2.0f*e2m1(code))*scale;
+}
+
+} // namespace volta_fp4

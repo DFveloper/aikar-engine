@@ -3238,8 +3238,8 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     }
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 65, 33, 2, 1, GGML_TYPE_F32, 1));
 
-    // NVFP4/FP4_KV attention.
-    for (ggml_type type : {GGML_TYPE_NVFP4, GGML_TYPE_FP4_KV}) {
+    // FP4 attention.
+    for (ggml_type type : {GGML_TYPE_NVFP4, GGML_TYPE_FP4_KV, GGML_TYPE_MXFP4}) {
         for (int hs : {64, 512}) {
             for (int kv : {17, 512}) {
                 for (int nb : {1, 8, 64}) {
@@ -3430,6 +3430,17 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
 #endif
 
 void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    for (ggml_type type : {GGML_TYPE_MXFP4, GGML_TYPE_NVFP4}) {
+        for (int dim : {128, 512}) {
+            for (int kv : {512, 4096}) {
+                for (int queries : {1, 64}) {
+                    test_cases.emplace_back(new test_flash_attn_ext(dim, dim, 2, {8, 1}, kv, queries,
+                        true, false, 0, 0, GGML_PREC_F32, type, type, {0, 2, 1, 3}));
+                }
+            }
+        }
+    }
+
 
     // Qwen3.8-Flash-Next pooled indexer prefill.
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));

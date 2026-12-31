@@ -1,4 +1,5 @@
 #include "../unary.cuh"
+#include "../mm.cuh"
 #include "../vecdotq.cuh"
 
 #include "native.cuh"

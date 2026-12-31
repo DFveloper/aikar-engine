@@ -8,6 +8,8 @@
 #include "common-math.cuh"
 #include "common-float.cuh"
 
+struct ggml_cuda_mm_fusion_args_device;
+
 // Activations: [K/8][rows] words followed by [K/16][rows] scale bytes.
 // GEMM weights use the original block_nvfp4 layout.
 bool ggml_cuda_volta_nvfp4_supported(const ggml_tensor * dst, int cc);
@@ -26,6 +28,7 @@ GGML_BACKEND_API void ggml_cuda_volta_nvfp4_reduce(const float * partial, float 
                                int m, int n, int splits, cudaStream_t stream);
 GGML_BACKEND_API void ggml_cuda_volta_nvfp4_gemm(const void * a, const void * b, const float * row_scale, const float * weight_scale,
                                float * dst, float * partial, int m, int n, int k, int splits, cudaStream_t stream);
+bool ggml_cuda_volta_fp4_fuse_add(ggml_backend_cuda_context & ctx, const ggml_tensor * mm, ggml_tensor * add);
 void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights);
 void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights);
 

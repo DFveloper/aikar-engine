@@ -371,6 +371,45 @@ struct test_mul_mat_w4a8 : public test_mul_mat {
     }
 };
 
+struct test_mul_mat_volta_mxfp4 : public test_mul_mat {
+    test_mul_mat_volta_mxfp4(int m, int n, ggml_type activation)
+        : test_mul_mat(GGML_TYPE_MXFP4, activation, m, n, 256, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, true) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        auto * out = test_mul_mat::build_graph(ctx, ctx_weights);
+        ggml_prec_set_src(out, GGML_PREC_Q4, 1);
+        return out;
+    }
+
+    std::string op_desc(ggml_tensor *) override { return "MUL_MAT_VOLTA_MXFP4"; }
+    double max_nmse_err() override { return 2e-2; }
+    double max_nmse_err(ggml_backend_t) override { return max_nmse_err(); }
+};
+
+struct test_mul_mat_fp4_residual : public test_mul_mat {
+    const bool reversed;
+    const bool shared_result;
+    const bool inplace;
+
+    test_mul_mat_fp4_residual(ggml_type type, int n, bool reversed, bool shared_result = false, bool inplace = false)
+        : test_mul_mat(type, GGML_TYPE_F32, 132, n, 256, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, true),
+          reversed(reversed), shared_result(shared_result), inplace(inplace) {}
+
+    bool run_whole_graph() override { return true; }
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        auto * mm = test_mul_mat::build_graph(ctx, ctx_weights);
+        ggml_prec_set_src(mm, GGML_PREC_Q4, 1);
+        auto * residual = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, m, n);
+        auto * out = inplace ? ggml_add_inplace(ctx, residual, mm) : reversed ? ggml_add(ctx, residual, mm) : ggml_add(ctx, mm, residual);
+        return shared_result ? ggml_add(ctx, out, mm) : out;
+    }
+
+    std::string op_desc(ggml_tensor *) override { return "MUL_MAT_FP4_RESIDUAL"; }
+    std::string vars() override { return test_mul_mat::vars() + "," + VARS_TO_STR3(reversed, shared_result, inplace); }
+    double max_nmse_err() override { return 2e-2; }
+    double max_nmse_err(ggml_backend_t) override { return max_nmse_err(); }
+};
+
 // src1 GGML_PREC_BF16: the implementation may keep src1 in F32 or BF16, but must not convert it down to F16,
 // which cannot hold the src1 values that the BF16 range allows
 struct test_mul_mat_prec_src1_bf16 : public test_mul_mat {
@@ -1649,6 +1688,25 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // CUDA few-row MMQ for MUL_MAT_ID: strided experts, more than 32 experts
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32,  16, 4, true,  72, 13, 2048, 80));
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 128, 8, false, 72, 16, 2048));
+    for (int m : {128, 132, 256}) {
+        for (int n : {1, 7, 128, 129, 512}) {
+            for (ggml_type activation : {GGML_TYPE_F32, GGML_TYPE_F16}) {
+                test_cases.emplace_back(new test_mul_mat_volta_mxfp4(m, n, activation));
+            }
+        }
+    }
+    for (ggml_type type : {GGML_TYPE_MXFP4, GGML_TYPE_NVFP4}) {
+        for (int n : {128, 129, 512}) {
+            for (bool reversed : {false, true}) {
+                for (bool shared : {false, true}) {
+                    test_cases.emplace_back(new test_mul_mat_fp4_residual(type, n, reversed, shared));
+                }
+            }
+        }
+    }
+    for (ggml_type type : {GGML_TYPE_MXFP4, GGML_TYPE_NVFP4}) {
+        test_cases.emplace_back(new test_mul_mat_fp4_residual(type, 512, true, false, true));
+    }
     // CUDA few-row MMQ for NVFP4 (also in the loop above): 8-bit src1 (by default and with GGML_PREC_Q8) from 7 tokens (DGX Spark: 9),
     // 4-bit src1 only with GGML_PREC_Q4, from 6 tokens (DGX Spark: 8), K = 8 units and not a multiple of 256
     for (int64_t n : {7, 8, 9, 21, 24}) {
@@ -2475,6 +2533,12 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 #endif
 
 void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    for (ggml_type type : {GGML_TYPE_MXFP4, GGML_TYPE_NVFP4}) {
+        for (int n : {128, 512}) {
+            test_cases.emplace_back(new test_mul_mat_fp4_residual(type, n, false));
+        }
+    }
+
     // NemoChonk hyper-connection shapes: n = n_embd (3072) x n_tokens (1 = decode, 512 = one prefill ubatch)
     for (int64_t n : {3072, 3072*512}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 1, n, 3, {1, 1}, {1, 1})); // read

@@ -1,6 +1,7 @@
 #include "volta-nvfp4.cuh"
 
 #include "mmid.cuh"
+#include "mm.cuh"
 #ifdef GGML_CUDA_VOLTA_FP4
 #include "volta-fp4/kernel.cuh"
 #endif
@@ -396,10 +397,11 @@ __global__ void quantize_activation(const T * __restrict__ src, const float * __
 }
 
 // Repeat the bounded row reduction per 512-value tile to keep small M parallel without another launch.
-template<typename T>
+template<typename T, bool Fold = false, bool Warp8 = false>
 __global__ void quantize_activation_fused(const T * __restrict__ src, uint32_t * __restrict__ packed,
                                          uint8_t * __restrict__ scales, float * __restrict__ row_scale,
-                                         int m, int k, activation_scales input_scales) {
+                                         int m, int k, activation_scales input_scales, int stride = 0) {
+    stride = stride ? stride : m;
     constexpr int vec = activation_vec_width<T>();
     __shared__ float gain_sh;
     __shared__ float warp_max[8];
@@ -441,14 +443,14 @@ __global__ void quantize_activation_fused(const T * __restrict__ src, uint32_t *
             row_max = fmaxf(row_max, warp_max[i]);
             row_finite &= warp_finite[i];
         }
-        gain_sh = row_finite ? activation_gain(row_max, input_scales.get(row)) : __int_as_float(0x7fffffff);
-        if (blockIdx.y == 0) {
+        gain_sh = row >= m ? 1.0f : row_finite ? activation_gain(row_max, input_scales.get(row)) : __int_as_float(0x7fffffff);
+        if (blockIdx.y == 0 && row < m) {
             row_scale[row] = gain_sh;
         }
     }
     __syncthreads();
     const float gain = gain_sh;
-    const bool finite_gain = isfinite(gain);
+    const bool finite_gain = row < m && isfinite(gain);
     const bool unit = gain == 1.0f;
     const int kblocks = k/16;
     const int group = tid >> 3;
@@ -473,9 +475,9 @@ __global__ void quantize_activation_fused(const T * __restrict__ src, uint32_t *
             p1 |= __shfl_xor_sync(0xffffffffu, p1, d, 8);
         }
         if (lane8 == 0) {
-            packed[size_t(2*kb)*m + row] = p0;
-            packed[size_t(2*kb + 1)*m + row] = p1;
-            scales[size_t(kb)*m + row] = uint8_t(code);
+            packed[plane_index<Warp8>(2*kb,row,stride,k/8)] = p0;
+            packed[plane_index<Warp8>(2*kb + 1,row,stride,k/8)] = p1;
+            scales[plane_index<Warp8>(kb,row,stride,k/16)] = Fold ? prefold_scale(code) : uint8_t(code);
         }
     }
 }
@@ -1351,10 +1353,18 @@ bool ggml_cuda_volta_nvfp4_supported(const ggml_tensor * dst, int cc) {
     const ggml_tensor * w = dst->src[0];
     const ggml_tensor * a = dst->src[1];
     const ggml_tensor * ids = mul_mat_id ? dst->src[2] : nullptr;
+    if (w->type == GGML_TYPE_MXFP4 && (w->ne[1] < 128 || w->ne[1] > 65535*128 || w->ne[1] % 4 != 0 ||
+            a->ne[1] > 65535*8 - 127 || uintptr_t(dst->data) % 16 != 0)) {
+        return false;
+    }
     if (prec == GGML_PREC_UNDEFINED && (mul_mat ? a->ne[1] == 1 : ids && ids->ne[1] == 1)) {
         return false;
     }
-    if (w->type != GGML_TYPE_NVFP4 || (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_F16) ||
+    if ((w->type != GGML_TYPE_NVFP4
+#ifdef GGML_CUDA_VOLTA_FP4
+            && !(w->type == GGML_TYPE_MXFP4 && mul_mat)
+#endif
+            ) || (a->type != GGML_TYPE_F32 && a->type != GGML_TYPE_F16) ||
             w->view_src || (w->flags & GGML_TENSOR_FLAG_PARAM) || w->op != GGML_OP_NONE || !ggml_is_contiguous(w) || !ggml_is_contiguous(a) || !ggml_is_contiguous(dst) ||
             w->ne[3] != 1 || a->ne[3] != 1 || w->ne[0] != a->ne[0] || dst->ne[0] != w->ne[1]) {
         return false;
@@ -1678,6 +1688,12 @@ void ggml_cuda_volta_nvfp4_gemm(const void * a, const void * b, const float * ro
 template<typename T, bool Warp8>
 static void pack_prefold(const ggml_tensor * a, uint8_t * aq, float * gain, float * maxima, int m, int mp, int k,
                          activation_scales input, cudaStream_t stream) {
+    if (k <= 512 && m <= 512) {
+        quantize_activation_fused<T,true,Warp8><<<dim3(mp, (k + 511)/512), 256, 0, stream>>>(
+            (const T *) a->data, (uint32_t *) aq, aq + size_t(mp)*(k/2), gain, m, k, input, mp);
+        CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     ggml_cuda_volta_nvfp4_row_max(a->data, a->type, maxima, m, k, stream);
     const int chunks = ggml_cuda_volta_nvfp4_quant_chunks(a->type, m, k);
     quantize_activation<T,8,4,true,Warp8><<<dim3(k/64,(mp+7)/8),256,0,stream>>>(
@@ -1738,9 +1754,9 @@ bool ggml_cuda_volta_fp4_convert(void * data, int n, int k, bool reverse, cudaSt
 }
 
 static bool mul_prefold(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights,
-                        int m, int n, int k, fp4_layout layout) {
+                        int m, int n, int k, fp4_layout layout, float * output = nullptr, const float * residual = nullptr) {
     const bool warp = layout == fp4_layout::warp8;
-    const bool padded = warp || layout == fp4_layout::padded;
+    const bool padded = warp || layout == fp4_layout::padded || layout == fp4_layout::mxfp4;
     const int mp = padded ? volta_fp4_stride(m) : m;
     const int np = padded ? volta_fp4_stride(n) : n;
     const auto * a = dst->src[1];
@@ -1748,8 +1764,9 @@ static bool mul_prefold(ggml_backend_cuda_context & ctx, const ggml_tensor * dst
     const auto * weight = ggml_get_src_scale(dst, 0);
     const size_t blocks = size_t(np)*(k/16);
     const auto mode = ggml_cuda_volta_fp4_mode();
-    const bool cached = mode == volta_fp4_mode::cache || (mode == volta_fp4_mode::automatic && ggml_cuda_volta_nvfp4_opt_in());
-    const void * packed = cached ? ggml_cuda_volta_fp4_cached(dst->src[0], warp) : nullptr;
+    const bool mx = dst->src[0]->type == GGML_TYPE_MXFP4;
+    const bool cached = !mx && (mode == volta_fp4_mode::cache || (mode == volta_fp4_mode::automatic && ggml_cuda_volta_nvfp4_opt_in()));
+    const void * packed = mx ? weights : cached ? ggml_cuda_volta_fp4_cached(dst->src[0], warp) : nullptr;
     if (cached && !packed) {
         return false;
     }
@@ -1761,15 +1778,39 @@ static bool mul_prefold(ggml_backend_cuda_context & ctx, const ggml_tensor * dst
     }
     ggml_cuda_pool_alloc<uint8_t> aq(ctx.pool(), size_t(mp)*(k/16)*9);
     ggml_cuda_pool_alloc<float> gain(ctx.pool(), m);
-    ggml_cuda_pool_alloc<float> maxima(ctx.pool(), ggml_cuda_volta_nvfp4_quant_workspace(a->type,m,k));
+    ggml_cuda_pool_alloc<float> maxima(ctx.pool());
+    if (k > 512 || m > 512) maxima.alloc(ggml_cuda_volta_nvfp4_quant_workspace(a->type,m,k));
     auto pack = a->type == GGML_TYPE_F32 ? (warp ? pack_prefold<float,true> : pack_prefold<float,false>)
                                          : (warp ? pack_prefold<half,true> : pack_prefold<half,false>);
     pack(a,aq.get(),gain.get(),maxima.get(),m,mp,k,{input ? (const float *) input->data : nullptr},ctx.stream());
-    CUDA_CHECK(volta_fp4_launch(layout,aq.get(),packed,(float *) dst->data,gain.get(),
-        weight ? (const float *) weight->data : nullptr,m,n,k,ctx.stream()));
+    CUDA_CHECK(volta_fp4_launch(layout,aq.get(),packed,output ? output : (float *) dst->data,gain.get(),
+        weight ? (const float *) weight->data : nullptr,m,n,k,ctx.stream(),residual));
     return true;
 }
 #endif
+
+bool ggml_cuda_volta_fp4_fuse_add(ggml_backend_cuda_context & ctx, const ggml_tensor * mm, ggml_tensor * add) {
+#ifdef GGML_CUDA_VOLTA_FP4
+    const void * weights = ggml_cuda_volta_nvfp4_weights_get(mm, ctx.device);
+    if (!weights || mm->op != GGML_OP_MUL_MAT || add->op != GGML_OP_ADD) return false;
+    const auto * residual = add->src[0] == mm ? add->src[1] : add->src[1] == mm ? add->src[0] : nullptr;
+    if (!residual || residual == mm || residual->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32 ||
+            !ggml_are_same_shape(mm, residual) || !ggml_are_same_shape(mm, add) ||
+            !ggml_is_contiguous(residual) || !ggml_is_contiguous(add) ||
+            uintptr_t(residual->data)%16 || uintptr_t(add->data)%16) return false;
+    const int m = mm->src[1]->ne[1], n = mm->src[0]->ne[1], k = mm->src[0]->ne[0];
+    const bool mx = mm->src[0]->type == GGML_TYPE_MXFP4;
+    const auto mode = ggml_cuda_volta_fp4_mode();
+    if ((!mx && (mode == volta_fp4_mode::direct || m < 128)) || m > 65535*8 - 127 || n < 128 || n%4 || n > 65535*128) return false;
+    const bool warp = n%128 == 0 && (mode != volta_fp4_mode::pack || m%128 == 0);
+    const auto layout = mx ? fp4_layout::mxfp4 : mode == volta_fp4_mode::r2p ?
+        (n%128 ? fp4_layout::general : fp4_layout::tail) : warp ? fp4_layout::warp8 : fp4_layout::padded;
+    return mul_prefold(ctx, mm, weights, m, n, k, layout, static_cast<float *>(add->data), static_cast<const float *>(residual->data));
+#else
+    GGML_UNUSED(ctx); GGML_UNUSED(mm); GGML_UNUSED(add);
+    return false;
+#endif
+}
 
 void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const void * weights) {
     const auto * w = dst->src[0];
@@ -1778,12 +1819,13 @@ void ggml_cuda_mul_mat_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggml_t
 #ifdef GGML_CUDA_VOLTA_FP4
     const auto mode = ggml_cuda_volta_fp4_mode();
     // Small direct GEMMs can use split K, which changes the reduction order.
-    const int min_m = mode == volta_fp4_mode::automatic ? 512 : 128;
-    if (mode != volta_fp4_mode::direct && m >= min_m && m <= 65535*8 - 127 &&
+    const bool mx = w->type == GGML_TYPE_MXFP4;
+    const int min_m = mx ? 1 : mode == volta_fp4_mode::automatic ? 512 : 128;
+    if ((mx || mode != volta_fp4_mode::direct) && m >= min_m && m <= 65535*8 - 127 &&
             n % 4 == 0 && n >= 128 && n <= 65535*128 && uintptr_t(dst->data) % 16 == 0) {
         // A cached weight has one physical layout for all prompt lengths.
         const bool warp = n % 128 == 0 && (mode != volta_fp4_mode::pack || m % 128 == 0);
-        const auto layout = mode == volta_fp4_mode::r2p ? (n % 128 ? fp4_layout::general : fp4_layout::tail) :
+        const auto layout = mx ? fp4_layout::mxfp4 : mode == volta_fp4_mode::r2p ? (n % 128 ? fp4_layout::general : fp4_layout::tail) :
             (warp ? fp4_layout::warp8 : fp4_layout::padded);
         if (mul_prefold(ctx, dst, weights, m, n, k, layout)) {
             return;
@@ -1872,6 +1914,7 @@ void ggml_cuda_mul_mat_id_volta_nvfp4(ggml_backend_cuda_context & ctx, const ggm
 }
 
 #else
+bool ggml_cuda_volta_fp4_fuse_add(ggml_backend_cuda_context &, const ggml_tensor *, ggml_tensor *) { return false; }
 bool ggml_cuda_volta_nvfp4_supported(const ggml_tensor *, int) { return false; }
 void ggml_cuda_volta_nvfp4_repack(const void *, void *, int, int, cudaStream_t) { GGML_ABORT("Volta requires CUDA"); }
 int ggml_cuda_volta_nvfp4_quant_workspace(ggml_type, int, int) { GGML_ABORT("Volta requires CUDA"); }
