@@ -4,6 +4,7 @@
 #include "common-float.cuh"
 #include "convert.cuh"
 #include "fp8.cuh"
+#include "mm.cuh"
 
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11080
 
@@ -349,7 +350,7 @@ bool ggml_cuda_volta_fp8_shape(const ggml_tensor * dst, int64_t m, int64_t n, in
 
 bool ggml_cuda_volta_fp8(ggml_backend_cuda_context & ctx, const ggml_tensor * w, const ggml_tensor * x,
                          ggml_tensor * dst, const ggml_tensor * ws, const ggml_tensor * xs) {
-    if (ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_VOLTA || w->type != GGML_TYPE_F8_E4M3 ||
+    if (ggml_cuda_info().devices[ctx.device].cc != GGML_CUDA_CC_VOLTA || (w->type != GGML_TYPE_F8_E4M3 && w->type != GGML_TYPE_MXFP8_E4M3) ||
             dst->type != GGML_TYPE_F32 || !ggml_is_matrix(w) || !ggml_is_matrix(x) || !ggml_is_matrix(dst) ||
             !ggml_is_contiguous(w) || !ggml_is_contiguous(x) || !ggml_is_contiguous(dst) ||
             !ggml_cuda_is_aligned(w, 8) || !ggml_cuda_is_aligned(dst, 16) ||
@@ -360,9 +361,13 @@ bool ggml_cuda_volta_fp8(ggml_backend_cuda_context & ctx, const ggml_tensor * w,
             (xs && (xs->type != GGML_TYPE_F32 || !ggml_is_scalar(xs)))) {
         return false;
     }
+    const bool mxfp8 = w->type == GGML_TYPE_MXFP8_E4M3;
     const bool raw = x->type == GGML_TYPE_F8_E4M3;
     const int m = x->ne[1], n = w->ne[1], k = w->ne[0];
     if (!ggml_cuda_volta_fp8_shape(dst, m, n, k, raw)) {
+        return false;
+    }
+    if (mxfp8 && volta_fp8_mode() == volta_mode::automatic && (m > 128 || n < 4096)) {
         return false;
     }
     const bool a8 = volta_use_a8(dst, raw);
@@ -377,10 +382,12 @@ bool ggml_cuda_volta_fp8(ggml_backend_cuda_context & ctx, const ggml_tensor * w,
     // Recheck on each replay. Views and expert slices can reuse an address with different contents.
     ggml_cuda_pool_alloc<unsigned> has_nan(ctx.pool(), 1);
     CUDA_CHECK(cudaMemsetAsync(has_nan.ptr, 0, sizeof(unsigned), stream));
-    const int nw = ggml_nelements(w)/8;
+    const int nw = mxfp8 ? 0 : ggml_nelements(w)/8;
     const int nx = raw ? count/8 : 0;
-    volta_check_fp8<<<(nw + nx + 255)/256, 256, 0, stream>>>(
-        (const uint2 *) w->data, (const uint2 *) x->data, nw, nx, has_nan.ptr);
+    if (nw + nx > 0) {
+        volta_check_fp8<<<(nw + nx + 255)/256, 256, 0, stream>>>(
+            (const uint2 *) w->data, (const uint2 *) x->data, nw, nx, has_nan.ptr);
+    }
 
     ggml_cuda_pool_alloc<uint8_t> packed(ctx.pool());
     ggml_cuda_pool_alloc<float> tmp(ctx.pool());
@@ -417,6 +424,92 @@ bool ggml_cuda_volta_fp8(ggml_backend_cuda_context & ctx, const ggml_tensor * w,
     }
     CUDA_CHECK(cudaGetLastError());
     return volta_fp8_gemm(stream, a8, m, n, k, input, w->data, (float *) dst->data,
-                          ws ? (const float *) ws->data : nullptr, scale, ws && !ggml_is_scalar(ws), has_nan.ptr);
+                          ws ? (const float *) ws->data : nullptr, scale, ws && !ggml_is_scalar(ws), has_nan.ptr, mxfp8);
 }
+bool ggml_cuda_mxfp8_ffn(ggml_backend_cuda_context & ctx, const ggml_tensor * gate, const ggml_tensor * up,
+        ggml_tensor * down, float beta, float limit) {
+    const auto & device = ggml_cuda_info().devices[ctx.device];
+    const char * mode = getenv("GGML_CUDA_MXFP8_FFN");
+    if (device.cc != GGML_CUDA_CC_VOLTA || !device.supports_cooperative_launch ||
+            (mode && !strcmp(mode, "off")) || ggml_cuda_high_precision()) {
+        return false;
+    }
+    const bool moe = down->op == GGML_OP_MUL_MAT_ID;
+    const auto * gu = gate->src[0];
+    const auto * uu = up->src[0];
+    const auto * dw = down->src[0];
+    const auto * x = gate->src[1];
+    const auto * ids = moe ? gate->src[2] : nullptr;
+    const bool merged = gate == up;
+    if (!moe && x->ne[1] > 1 && (!mode || strcmp(mode, "on"))) {
+        return false;
+    }
+    if (gu->type != GGML_TYPE_MXFP8_E4M3 || uu->type != gu->type || dw->type != gu->type ||
+            x->type != GGML_TYPE_F32 || gate->type != GGML_TYPE_F32 || up->type != GGML_TYPE_F32 || down->type != GGML_TYPE_F32 ||
+            !ggml_is_contiguous(gu) || !ggml_is_contiguous(uu) || !ggml_is_contiguous(dw) ||
+            !ggml_is_contiguous(x) || !ggml_is_contiguous(down) || gu->ne[3] != 1 || dw->ne[3] != 1 ||
+            gu->ne[0] != x->ne[0] || !ggml_are_same_shape(gu, uu) ||
+            gu->ne[1] != dw->ne[0]*(merged ? 2 : 1) || gu->ne[2] != dw->ne[2] ||
+            up->src[1] != x || (moe && (ids != up->src[2] || ids != down->src[2] ||
+            ids->type != GGML_TYPE_I32 || ids->nb[0] != sizeof(int32_t) || !ggml_is_matrix(ids)))) {
+        return false;
+    }
+    const ggml_tensor * matrices[] = {gate, up, down};
+    for (const auto * mm : matrices) {
+        if (mm->op != down->op || ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1) ||
+                ggml_prec_get_src(mm, 1) != GGML_PREC_UNDEFINED || ggml_prec_get_acc(mm) != GGML_PREC_UNDEFINED ||
+                ggml_get_op_params_i32(mm, 1) != GGML_HINT_NONE ||
+                (moe && (ggml_get_op_params_i32(mm, GGML_MUL_MAT_ID_EXPERT_OFFSET) || mm->src[5] || mm->src[6] || mm->src[7]))) {
+            return false;
+        }
+    }
+    const ggml_tensor * tensors[] = {gu, uu, dw, x, down};
+    for (const auto * t : tensors) {
+        for (int d = 0; d < GGML_MAX_DIMS; ++d) {
+            if (t->ne[d] <= 0 || t->ne[d] > 16384) {
+                return false;
+            }
+        }
+    }
+    if (ids && (ids->ne[0] > 128 || ids->ne[1] > 4096)) {
+        return false;
+    }
+    volta_mxfp8_ffn_args args = {};
+    args.k = gu->ne[0];
+    args.hidden = dw->ne[0];
+    args.n = dw->ne[1];
+    args.experts = gu->ne[2];
+    args.used = moe ? ids->ne[0] : 1;
+    args.tokens = moe ? ids->ne[1] : x->ne[1];
+    args.input_slots = moe ? x->ne[1] : 1;
+    if (args.k <= 0 || args.k > 16384 || args.hidden <= 0 || args.hidden > 16384 || args.n <= 0 || args.n > 16384 ||
+            args.experts <= 0 || args.experts > 1024 || args.used <= 0 || args.used > 128 || args.tokens <= 0 || args.tokens > 4096 || (args.tokens > 4 && args.n % 4 != 0) ||
+            int64_t(args.tokens)*args.used*std::max({args.k, args.hidden, args.n}) > INT_MAX ||
+            (moe && (x->ne[2] != args.tokens || (args.input_slots != 1 && args.input_slots != args.used))) ||
+            (!moe && (!ggml_is_matrix(x) || !ggml_is_matrix(gu) || !ggml_is_matrix(dw))) ||
+            x->ne[3] != 1 || down->ne[0] != args.n || down->ne[1] != (moe ? args.used : args.tokens) ||
+            down->ne[2] != (moe ? args.tokens : 1) || down->ne[3] != 1) {
+        return false;
+    }
+    args.gate = gu->data;
+    args.up = merged ? static_cast<const char *>(gu->data) + args.hidden*gu->nb[1] : uu->data;
+    args.down = dw->data;
+    args.x = static_cast<const float *>(x->data);
+    args.ids = ids ? static_cast<const int *>(ids->data) : nullptr;
+    args.out = static_cast<float *>(down->data);
+    args.gate_stride = gu->nb[2];
+    args.up_stride = uu->nb[2];
+    args.down_stride = dw->nb[2];
+    args.ids_stride = ids ? ids->nb[1]/sizeof(int32_t) : 0;
+    args.merged = merged;
+    args.beta = beta;
+    args.limit = limit;
+    const size_t workspace_size = volta_mxfp8_ffn_workspace(args);
+    if (workspace_size > 512ull*1024*1024) {
+        return false;
+    }
+    ggml_cuda_pool_alloc<uint8_t> workspace(ctx.pool(), workspace_size);
+    return volta_mxfp8_ffn(ctx.stream(), args, workspace.ptr, device.nsm);
+}
+
 #endif

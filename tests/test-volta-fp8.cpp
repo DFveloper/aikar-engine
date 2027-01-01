@@ -28,7 +28,57 @@ struct errors {
     }
 };
 
+static int test_mxfp8_decode() {
+    auto backend = ggml_backend_dev_init(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU), nullptr);
+    GGML_ASSERT(backend && strstr(ggml_backend_name(backend), "CUDA"));
+    auto ctx = ggml_init({1 << 20, nullptr, true});
+    auto weights = ggml_new_tensor_2d(ctx, GGML_TYPE_MXFP8_E4M3, 256, 256);
+    auto rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 256);
+    auto output = ggml_get_rows(ctx, weights, rows);
+    auto graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, output);
+    auto buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
+    GGML_ASSERT(buffer);
+
+    std::vector<uint8_t> raw(ggml_nbytes(weights));
+    std::vector<int32_t> indices(256);
+    for (int e = 0; e < 256; ++e) {
+        indices[e] = e;
+        for (int j = 0; j < 256; ++j) {
+            raw[e*264 + (j/32)*33 + j%32] = uint8_t(j);
+        }
+        for (int sub = 0; sub < 8; ++sub) {
+            raw[e*264 + sub*33 + 32] = uint8_t(e);
+        }
+    }
+    std::vector<float> expected(256*256), actual(256*256);
+    ggml_get_type_traits(GGML_TYPE_MXFP8_E4M3)->to_float(raw.data(), expected.data(), expected.size());
+    ggml_backend_tensor_set(weights, raw.data(), 0, raw.size());
+    ggml_backend_tensor_set(rows, indices.data(), 0, indices.size()*sizeof(int32_t));
+    GGML_ASSERT(ggml_backend_supports_op(backend, output));
+    GGML_ASSERT(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
+    ggml_backend_tensor_get(output, actual.data(), 0, actual.size()*sizeof(float));
+
+    int failed = 0;
+    for (size_t i = 0; i < actual.size(); ++i) {
+        const float ref = expected[i], got = actual[i];
+        const bool matches = std::isnan(ref) ? std::isnan(got) :
+            ref == got && (ref != 0.f || std::signbit(ref) == std::signbit(got));
+        if (!matches && failed++ < 8) {
+            printf("MXFP8 decode e=%zu code=0x%02zx got=%a expected=%a\n", i/256, i%256, got, ref);
+        }
+    }
+    printf("MXFP8 CUDA decode: %zu checks, %d failures\n", actual.size(), failed);
+    ggml_backend_buffer_free(buffer);
+    ggml_free(ctx);
+    ggml_backend_free(backend);
+    return failed != 0;
+}
+
 int main(int argc, char ** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--mxfp8-decode")) {
+        return test_mxfp8_decode();
+    }
     GGML_ASSERT(argc == 8);
     const int m = atoi(argv[1]), n = atoi(argv[2]), k = atoi(argv[3]), experts = atoi(argv[4]);
     const bool channels = atoi(argv[5]), fixed = atoi(argv[6]);

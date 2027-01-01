@@ -631,7 +631,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     }
 
 #ifdef GGML_CUDA_VOLTA_FP8
-    if (src0->type == GGML_TYPE_F8_E4M3 && ggml_cuda_volta_fp8(ctx, src0, src1, dst,
+    if ((src0->type == GGML_TYPE_F8_E4M3 || src0->type == GGML_TYPE_MXFP8_E4M3) && ggml_cuda_volta_fp8(ctx, src0, src1, dst,
             ggml_get_src_scale(dst, 0), ggml_get_src_scale(dst, 1))) {
         return true;
     }

@@ -4251,6 +4251,10 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                         ggml_cuda_volta_nvfp4_supported(op, ggml_cuda_info().devices[dev_ctx->device].cc)) {
                     return true;
                 }
+                if (a->type == GGML_TYPE_MXFP8_E4M3 && op->op == GGML_OP_MUL_MAT_ID &&
+                        ggml_get_op_params_i32(op, GGML_MUL_MAT_ID_EXPERT_OFFSET) > 0) {
+                    return false;
+                }
                 if (b->type == GGML_TYPE_F16 && a->type != GGML_TYPE_F16 && !ggml_cuda_op_mul_mat_use_fwht(op)) {
                     return false;
                 }
@@ -4311,6 +4315,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q8_0:
                     case GGML_TYPE_MXFP4:
                     case GGML_TYPE_NVFP4:
+                    case GGML_TYPE_MXFP8_E4M3:
                     case GGML_TYPE_F8_E4M3:
                     case GGML_TYPE_Q2_K:
                     case GGML_TYPE_Q3_K:
@@ -4390,6 +4395,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_Q5_0:
                     case GGML_TYPE_Q5_1:
                     case GGML_TYPE_Q8_0:
+                    case GGML_TYPE_MXFP8_E4M3:
                     case GGML_TYPE_F8_E4M3:
                     case GGML_TYPE_Q2_K:
                     case GGML_TYPE_Q3_K:

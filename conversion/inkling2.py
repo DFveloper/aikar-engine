@@ -85,6 +85,17 @@ def _repack_nvfp4_expert(weight: Callable[[], Tensor], scale: Callable[[], Tenso
     return np.concatenate([_repack_nvfp4_rows(packed[half::2], scales[half::2], name, expert) for half in (0, 1)])
 
 
+def _repack_mxfp8_expert(weight: Callable[[], Tensor], scale: Callable[[], Tensor], name: str, expert: int, w13: bool) -> np.ndarray:
+    packed = LazyTorchTensor.to_eager(weight().view(torch.uint8)[expert]).numpy()
+    scales = LazyTorchTensor.to_eager(scale().view(torch.uint8)[expert]).numpy()
+    if np.any(scales == 255) or np.any((packed & 127) == 127):
+        raise ValueError(f"Inkling2: {name} expert {expert}: MXFP8 NaN")
+    if w13:
+        packed = np.concatenate((packed[0::2], packed[1::2]), axis=0)
+        scales = np.concatenate((scales[0::2], scales[1::2]), axis=0)
+    return np.concatenate((packed.reshape(packed.shape[0], -1, 32), scales[..., None]), axis=-1).reshape(packed.shape[0], -1)
+
+
 def _is_inkling2(dir_model: Path) -> bool:
     if not (dir_model / "config.json").is_file():
         return False
@@ -108,6 +119,7 @@ class Inkling2Model(TextModel):
         self._expert_quant: dict[str, dict] = {}
         self._packed_experts: dict[str, gguf.LazyChunkedTensor] = {}
         self._native_experts: dict[str, tuple[gguf.LazyChunkedTensor, np.ndarray]] = {}
+        self._native_mxfp8: dict[str, gguf.LazyChunkedTensor] = {}
         self._preserve_nvfp4 = ftype == gguf.LlamaFileType.GUESSED
         quant_path = dir_model / "hf_quant_config.json"
         if quant_path.is_file():
@@ -207,6 +219,9 @@ class Inkling2Model(TextModel):
                 chunks = [partial(_repack_nvfp4_expert, weight, scale, name, expert, w13) for expert in range(experts)]
                 byte_shape = (experts, rows, cols // 64 * 36)
                 self._native_experts[name] = (gguf.LazyChunkedTensor(chunks, byte_shape, np.uint8), outer_scale)
+            elif not nvfp4 and self._keep_native_fp8:
+                chunks = [partial(_repack_mxfp8_expert, weight, scale, name, expert, w13) for expert in range(experts)]
+                self._native_mxfp8[name] = gguf.LazyChunkedTensor(chunks, (experts, rows, cols // 32 * 33), np.uint8)
             else:
                 chunks = []
                 for expert in range(experts):
@@ -299,6 +314,12 @@ class Inkling2Model(TextModel):
         name = name.replace(".linear.", ".")
         if name.endswith(".o_proj.gate_proj.weight"):
             yield self.format_tensor_name(gguf.MODEL_TENSOR.ATTN_GATE, bid), data_torch
+            return
+        if name in self._native_mxfp8:
+            target = name.replace(".w13_weight", ".gate_up_proj").replace(".w2_weight", ".down_proj")
+            new_name = self.map_tensor_name(target, try_suffixes=()) + ".weight"
+            self.gguf_writer.add_tensor(new_name, cast("np.ndarray", self._native_mxfp8[name]), raw_dtype=gguf.GGMLQuantizationType.MXFP8_E4M3)
+            self._mxfp8_preserved.add(name)
             return
         if name in self._native_experts:
             target = name.replace(".w13_weight", ".gate_up_proj").replace(".w2_weight", ".down_proj")

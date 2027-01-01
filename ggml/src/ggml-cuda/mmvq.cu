@@ -326,6 +326,9 @@ static constexpr __host__ __device__ int get_mmvq_mmid_max_batch_rdna4(ggml_type
 
 // Host function: returns the max batch size for the current arch+type at runtime.
 int get_mmvq_mmid_max_batch(ggml_type type, int cc) {
+    if (type == GGML_TYPE_MXFP8_E4M3) {
+        return 0;
+    }
     // NVIDIA: P100, Volta, Ada Lovelace, and Blackwell always use MMVQ for MUL_MAT_ID.
     if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
         cc = ggml_cuda_highest_compiled_arch(cc);
@@ -402,6 +405,9 @@ void ggml_cuda_prepare_mmvq_activation_cache(ggml_backend_cuda_context & ctx, gg
 #endif
 
 bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
+    if (type == GGML_TYPE_MXFP8_E4M3) {
+        return false;
+    }
     if (!ggml_is_quantized(type)) {
         return false;
     }
