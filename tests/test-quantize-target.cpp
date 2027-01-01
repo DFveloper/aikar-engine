@@ -2,6 +2,7 @@
 
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
+#include "../ggml/src/ggml-quants.h"
 #include "gguf.h"
 #include "llama-cpp.h"
 #include "llama.h"
@@ -267,7 +268,7 @@ static void write_file(const std::string & fname, const std::string & data) {
 }
 
 static const size_t state_header_size    = 24; // magic, model id, tensor count
-static const size_t state_entry_size     = 28; // candidate count, choice, min and max bpw, elements
+static const size_t state_entry_size     = 32; // candidate count, choice, min and max bpw, elements, NVFP4 scale
 static const size_t state_candidate_size = 24; // type, bpw, bytes, error
 
 // offset of the first tensor's candidate count; 0 if the checkpoint holds no candidate
@@ -421,6 +422,115 @@ static void test_state_checkpoint(testing & t, const fixture & f) {
     t.assert_equal("tensors whose type changed", (size_t) 0, count_type_changes(f.base, run));
 }
 
+static void test_candidate_cache(testing & t, const fixture & f) {
+    std::ifstream state(f.fname_state, std::ios::binary);
+    state.seekg(16);
+    uint64_t count = 0;
+    state.read((char *)&count, sizeof(count));
+    t.assert_equal("all quantizable tensors are cached", count_matches(f.base.log, "processing tensor"), (size_t)count);
+
+    bool checked_error = false;
+    for (uint64_t i = 0; i < count && state.good(); ++i) {
+        uint32_t len = 0;
+        state.read((char *)&len, sizeof(len));
+        std::string name(len, '\0');
+        state.read(name.data(), len);
+        uint64_t candidates = 0;
+        state.read((char *)&candidates, sizeof(candidates));
+        state.seekg(state_entry_size - sizeof(candidates), std::ios::cur);
+        const auto it = std::find(f.im.names.begin(), f.im.names.end(), name);
+        t.assert_equal("cache retains every evaluated type for " + name, (uint64_t)(it == f.im.names.end() ? 25 : 30), candidates);
+        for (uint64_t j = 0; j < candidates; ++j) {
+            int32_t type = 0;
+            float bpw = 0;
+            uint64_t bytes = 0;
+            double error = 0;
+            state.read((char *)&type, sizeof(type));
+            state.read((char *)&bpw, sizeof(bpw));
+            state.read((char *)&bytes, sizeof(bytes));
+            state.read((char *)&error, sizeof(error));
+            t.assert_true("cached error is finite and nonnegative", std::isfinite(error) && error >= 0.0);
+            if (name != "blk.0.attn_q.weight" || type != GGML_TYPE_Q4_0) { continue; }
+
+            std::mt19937 gen(std::hash<std::string>{}(name));
+            std::normal_distribution<float> dis(0.0f, 0.1f);
+            std::vector<float> data(n_embd * n_embd);
+            for (float & v : data) { v = dis(gen); }
+            const auto & values = f.im.values[it - f.im.names.begin()];
+            std::vector<uint8_t> quantized(ggml_row_size(GGML_TYPE_Q4_0, n_embd));
+            std::vector<float> restored(n_embd);
+            double reference = 0.0;
+            for (uint32_t r = 0; r < n_embd; ++r) {
+                const float * row = data.data() + r * n_embd;
+                ggml_quantize_chunk(GGML_TYPE_Q4_0, row, quantized.data(), 0, 1, n_embd, values.data());
+                dequantize_row_q4_0((const block_q4_0 *)quantized.data(), restored.data(), n_embd);
+                for (uint32_t c = 0; c < n_embd; ++c) {
+                    const double delta = (double)restored[c] - row[c];
+                    reference += values[c] * delta * delta;
+                }
+            }
+            t.assert_true("cached score equals independent imatrix weighted squared error", std::abs(error - reference) <= 1e-10 * std::max(1.0, reference));
+            checked_error = true;
+        }
+    }
+    t.assert_true("cache is complete", state.good());
+    t.assert_true("weighted error candidate was checked", checked_error);
+
+    llama_model_quantize_params params = base_params(f);
+    params.target_bpw = 3.5f;
+    const quant_run cached = quantize(f.fname_model, f.fname_out, f.im, params);
+    params.state_file = nullptr;
+    const quant_run fresh = quantize(f.fname_model, f.fname_out, f.im, params);
+    t.assert_equal("cached lower budget succeeds", 0u, cached.rc);
+    t.assert_equal("fresh lower budget succeeds", 0u, fresh.rc);
+    t.assert_equal("changed budget scores no tensors", (size_t)0, count_matches(cached.log, "processing tensor"));
+    t.assert_equal("cached and fresh choices match at a changed budget", (size_t)0, count_type_changes(cached, fresh));
+    t.assert_true("changed budget is respected", 8.0 * cached.n_bytes / cached.n_elements <= params.target_bpw);
+}
+
+static void test_runtime_cache(testing & t, const fixture & f) {
+    std::string state = read_file(f.fname_state);
+    const size_t offset = first_count_offset(state);
+    t.assert_true("the checkpoint has candidates", offset > 0);
+    if (offset == 0) { return; }
+    uint64_t count = 0;
+    std::memcpy(&count, state.data() + offset, sizeof(count));
+    std::string legacy = state.substr(offset + state_entry_size, state_candidate_size);
+    const int32_t type = GGML_TYPE_TURBO3_0;
+    std::memcpy(legacy.data(), &type, sizeof(type));
+    state.insert(offset + state_entry_size + count * state_candidate_size, legacy);
+    ++count;
+    std::memcpy(state.data() + offset, &count, sizeof(count));
+    const std::string fname = sibling_path(f, "runtime.bpw_state");
+    write_file(fname, state);
+    auto params = base_params(f);
+    params.state_file = fname.c_str();
+    const auto run = quantize(f.fname_model, f.fname_out, f.im, params);
+    t.assert_equal("legacy scores load successfully", 0u, run.rc);
+    t.assert_equal("weight candidates are reused", (size_t)0, count_matches(run.log, "processing tensor"));
+    t.assert_equal("runtime types cannot change weight selection", (size_t)0, count_type_changes(f.base, run));
+}
+
+static void test_estimated_quality_warning(testing & t, const fixture & f) {
+    const llama_model_tensor_override pin[] = {
+        { "^blk[.]0[.]attn_q[.]weight$", GGML_TYPE_Q1_0 }, { nullptr, GGML_TYPE_COUNT },
+    };
+    auto params = base_params(f);
+    params.target_bpw = 1.6f;
+    params.tt_overrides = pin;
+    const auto low = quantize(f.fname_model, f.fname_out, f.im, params);
+    t.assert_equal("low budget allocation succeeds", 0u, low.rc);
+    t.assert_equal("estimated low precision warns about generation quality", (size_t)1,
+        count_matches(low.log, "estimated reconstruction scores do not validate generation quality"));
+    params.target_bpw = 16.0f;
+    params.tt_overrides = nullptr;
+    const auto high = quantize(f.fname_model, f.fname_out, f.im, params);
+    t.assert_equal("high budget allocation succeeds", 0u, high.rc);
+    t.assert_equal("high precision does not emit the low precision warning", (size_t)0,
+        count_matches(high.log, "estimated reconstruction scores do not validate generation quality"));
+}
+
+
 static void test_target_size(testing & t, const fixture & f) {
     llama_model_quantize_params params = base_params(f);
     params.target_bpw  = -1.0f;
@@ -467,11 +577,11 @@ static void test_excluded_type(testing & t, const fixture & f) {
 }
 
 static void test_all_types_excluded(testing & t, const fixture & f) {
-    // every quantized type, F16 and BF16: a superset of the selection pool
+    // every weight type, including types that need an external scale
     std::vector<ggml_type> exclude;
     for (int i = 0; i < GGML_TYPE_COUNT; i++) {
         const ggml_type type = (ggml_type) i;
-        if (ggml_is_quantized(type) || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16) { exclude.push_back(type); }
+        if (ggml_is_quantized(type) || ggml_needs_scale(type) || type == GGML_TYPE_F16 || type == GGML_TYPE_BF16 || type == GGML_TYPE_F32) { exclude.push_back(type); }
     }
     exclude.push_back(GGML_TYPE_COUNT);
 
@@ -761,13 +871,13 @@ static void test_stats_missing(testing & t, const fixture & f) {
     const size_t n_changed = count_row_changes(f.base, missing);
     t.log(std::to_string(n_changed) + " mix rows change without CNIF");
     t.assert_equal("quantize succeeds", 0u, missing.rc);
-    t.assert_true("missing metric changes the mix", n_changed > 0 && n_changed != SIZE_MAX);
-    t.assert_equal("missing metric is reported", (size_t) 1, count_matches(missing.log, "statistics have no pearson metric, skipping CNIF"));
+    t.assert_equal("weighted error does not depend on extra statistics", (size_t)0, n_changed);
+    t.assert_equal("missing metric is reported", (size_t) 0, count_matches(missing.log, "statistics have no pearson metric, skipping CNIF"));
     t.assert_equal("checkpoint with different statistics names is reported", (size_t) 1, count_matches(missing.log, "state file does not match this model, imatrix or pruned layers, ignoring"));
     t.assert_equal("checkpoint with different statistics names is scored again", count_matches(f.base.log, "processing tensor"), count_matches(missing.log, "processing tensor"));
     t.assert_equal("quantize succeeds", 0u, no_names.rc);
-    t.assert_equal("statistics without names are reported", (size_t) 1, count_matches(no_names.log, "statistics have no sum_sq metric, skipping CNIF"));
-    t.assert_equal("statistics without names log one line", (size_t) 1, count_matches(no_names.log, "skipping CNIF"));
+    t.assert_equal("statistics without names are reported", (size_t) 0, count_matches(no_names.log, "statistics have no sum_sq metric, skipping CNIF"));
+    t.assert_equal("statistics without names need no CNIF warning", (size_t) 0, count_matches(no_names.log, "skipping CNIF"));
     t.assert_equal("statistics without names, rows that differ from a missing metric", (size_t) 0, count_row_changes(missing, no_names));
     t.assert_equal("quantize succeeds", 0u, short_stats.rc);
     t.assert_equal("a short stats vector is not reported as a missing metric", (size_t) 0, count_matches(short_stats.log, "skipping CNIF"));
@@ -1011,15 +1121,105 @@ static void test_needs_scale_pin(testing & t, const fixture & f) {
     params.ftype              = LLAMA_FTYPE_MOSTLY_Q4_K_M;
     const quant_run no_target = quantize(f.fname_model, f.fname_out, f.im, params);
 
-    t.assert_equal("a --tensor-type pin to nvfp4 fails the call", 1u, by_pattern.rc);
-    t.assert_equal("the error names the pinned tensor and nvfp4", (size_t) 1, count_matches(by_pattern.log, "can't quantize blk.0.attn_q.weight to nvfp4: " + error));
-    t.assert_equal("the call fails before any tensor is scored", (size_t) 0, count_matches(by_pattern.log, "processing tensor"));
+    t.assert_equal("a --tensor-type pin to nvfp4 succeeds", 0u, by_pattern.rc);
+    t.assert_equal("the pinned tensor is nvfp4", std::string("nvfp4"), type_name_of(by_pattern, "blk.0.attn_q.weight"));
+    t.assert_true("the pinned tensor has a scale", by_pattern.types.count("blk.0.attn_q.scale") != 0);
     t.assert_equal("--token-embedding-type f8_e4m3 fails the call", 1u, by_token_embd.rc);
     t.assert_equal("the error names the token embedding and f8_e4m3", (size_t) 1, count_matches(by_token_embd.log, "can't quantize token_embd.weight to f8_e4m3: " + error));
-    t.assert_equal("--output-tensor-type nvfp4 fails the call", 1u, by_output.rc);
-    t.assert_equal("the error names the output and nvfp4", (size_t) 1, count_matches(by_output.log, "can't quantize output.weight to nvfp4: " + error));
+    t.assert_equal("--output-tensor-type nvfp4 succeeds", 0u, by_output.rc);
+    t.assert_true("the output tensor has a scale", by_output.types.count("output.scale") != 0);
     t.assert_equal("without a target, the same pin fails the call", 1u, no_target.rc);
     t.assert_equal("without a target, the preliminary check gives the error", (size_t) 1, count_matches(no_target.log, "cannot quantize blk.0.attn_q.weight to nvfp4: this type needs a weight scale that llama-quantize does not compute"));
+}
+
+static void test_extended_types(testing & t, const fixture & f) {
+    const ggml_type types[] = {
+        GGML_TYPE_Q1_0, GGML_TYPE_Q2_0, GGML_TYPE_TQ1_0, GGML_TYPE_TQ2_0, GGML_TYPE_PTQ1_0,
+        GGML_TYPE_MXFP4, GGML_TYPE_NVFP4, GGML_TYPE_F8_E4M3,
+    };
+    for (const auto type : types) {
+        std::vector<ggml_type> excluded;
+        for (int i = 0; i < GGML_TYPE_COUNT; ++i) {
+            if (i != type && i != GGML_TYPE_F16 && ggml_get_type_traits((ggml_type)i)->type_name != nullptr) { excluded.push_back((ggml_type)i); }
+        }
+        excluded.push_back(GGML_TYPE_COUNT);
+        auto params = base_params(f);
+        params.state_file = nullptr;
+        params.target_exclude = excluded.data();
+        params.target_bpw = 0.0f;
+        const auto run = quantize(f.fname_model, f.fname_out, f.im, params);
+        const std::string label = ggml_type_name(type);
+        t.assert_equal(label + " quantizes successfully", 0u, run.rc);
+        t.assert_true(label + " is selected automatically", count_type(run, type) > 0);
+        if (ggml_needs_scale(type) && run.rc == 0) {
+            ggml_context * ctx_data = nullptr;
+            const gguf_init_params init = { false, &ctx_data };
+            gguf_context_ptr gguf(gguf_init_from_file(f.fname_out.c_str(), init));
+            ggml_context_ptr data(ctx_data);
+            const ggml_tensor * scale = data ? ggml_get_tensor(data.get(), "blk.0.attn_q.scale") : nullptr;
+            t.assert_true(label + " scale payload is positive", scale && scale->type == GGML_TYPE_F32 && std::isfinite(*(const float *)scale->data) && *(const float *)scale->data > 0.0f);
+            if (type == GGML_TYPE_NVFP4 && scale) {
+                ggml_context * ctx_source = nullptr;
+                const gguf_init_params source_init = { false, &ctx_source };
+                gguf_context_ptr source_gguf(gguf_init_from_file(f.fname_model.c_str(), source_init));
+                ggml_context_ptr source_data(ctx_source);
+                const auto * source = source_data ? ggml_get_tensor(source_data.get(), "blk.0.attn_q.weight") : nullptr;
+                const auto * output = data ? ggml_get_tensor(data.get(), "blk.0.attn_q.weight") : nullptr;
+                t.assert_true("NVFP4 source and output are available", source && output);
+                if (source && output) {
+                    const auto * values = (const float *)source->data;
+                    float amax = 0.0f;
+                    for (int64_t i = 0; i < ggml_nelements(source); ++i) { amax = std::max(amax, std::fabs(values[i])); }
+                    const float expected_scale = amax / (6.0f * 448.0f);
+                    t.assert_equal("NVFP4 saves the full tensor's global scale", expected_scale, *(const float *)scale->data);
+                    std::vector<uint8_t> expected(ggml_nbytes(output));
+                    quantize_nvfp4_modelopt(values, expected.data(), ggml_nrows(source), source->ne[0], expected_scale);
+                    t.assert_true("NVFP4 scoring and writer use the same encoder", std::memcmp(expected.data(), output->data, expected.size()) == 0);
+                }
+            }
+        }
+        if (type == GGML_TYPE_NVFP4 && run.rc == 0) {
+            const auto bytes = read_file(f.fname_out);
+            params.max_buf_size = 1024;
+            params.nthread = 1;
+            const auto slabbed = quantize(f.fname_model, f.fname_out, f.im, params);
+            t.assert_equal("NVFP4 quantizes in small slabs", 0u, slabbed.rc);
+            t.assert_true("NVFP4 checkpoint bytes do not depend on slabs or threads", bytes == read_file(f.fname_out));
+        }
+        auto model_params = llama_model_default_params();
+        model_params.n_gpu_layers = 0;
+        llama_model_ptr model(llama_model_load_from_file(f.fname_out.c_str(), model_params));
+        t.assert_true(label + " checkpoint loads", model != nullptr);
+        if (model) {
+            auto context_params = llama_context_default_params();
+            context_params.n_ctx = 256;
+            context_params.n_batch = 2;
+            context_params.n_threads = 2;
+            context_params.n_threads_batch = 2;
+            llama_context_ptr context(llama_init_from_model(model.get(), context_params));
+            t.assert_true(label + " context initializes", context != nullptr);
+            if (context) {
+                llama_batch_ext_ptr batch(llama_batch_ext_init(context.get()));
+                for (llama_token token : { 1, 2 }) {
+                    const int index = llama_batch_ext_add_token(batch.get(), 0, token);
+                    llama_batch_ext_set_output_logits(batch.get(), index, true);
+                }
+                const int rc = llama_process(context.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get());
+                t.assert_equal(label + " inference succeeds", 0, rc);
+                if (rc == 0) {
+                    const float * logits = llama_get_logits(context.get());
+                    bool finite = logits != nullptr;
+                    for (uint32_t i = 0; logits && i < n_vocab; ++i) { finite &= std::isfinite(logits[i]); }
+                    t.assert_true(label + " logits are finite", finite);
+                }
+            }
+        }
+    }
+    auto params = base_params(f);
+    params.target_bpw = 1.6f;
+    const auto run = quantize(f.fname_model, f.fname_out, f.im, params);
+    t.assert_equal("1.6 bpw quantization succeeds", 0u, run.rc);
+    t.assert_true("1.6 bpw target is reachable", 8.0 * run.n_bytes / run.n_elements <= 1.6);
 }
 
 static void test_probed_file(testing & t, const fixture & f) {
@@ -1064,7 +1264,7 @@ static void test_probed_file(testing & t, const fixture & f) {
     t.assert_true("the tensor scored 2^20 times higher takes 16 bits", type_bpw(run, hot) == 16.0);
     t.assert_true("the tensor scored 2^20 times lower takes under 2 bits", type_bpw(run, cold) > 0.0 && type_bpw(run, cold) < 2.0);
     t.assert_equal("probed tensors carry no boost", errors.size(), n_unboosted);
-    t.assert_true("the probed checkpoint is saved as DKL-V1", magic == 0x444B4C2D5631);
+    t.assert_true("the probed checkpoint is saved as DKL-V4", magic == 0x444B4C2D5634);
     t.assert_equal("quantize succeeds", 0u, rerun.rc);
     t.assert_equal("a rerun loads the probed checkpoint", (size_t) 1, count_matches(rerun.log, "using " + fname + " (data for " + n_tensors + " loaded)"));
     t.assert_equal("a rerun scores no tensor", (size_t) 0, count_matches(rerun.log, "processing tensor"));
@@ -1171,7 +1371,7 @@ static void test_no_probes(testing & t, const fixture & f) {
     t.assert_equal("an empty list scores no tensor", (size_t) 0, count_matches(run.log, "processing tensor"));
     t.assert_equal("an empty list logs no measured scores", (size_t) 0, count_matches(run.log, "measured score"));
     t.assert_equal("an empty list, mix rows that differ from the first run", (size_t) 0, count_row_changes(f.base, run));
-    t.assert_true("an empty list saves a BPW-V2 checkpoint", state_magic(read_file(fname)) == 0x4250572d5632);
+    t.assert_true("an empty list saves a BPW-V5 checkpoint", state_magic(read_file(fname)) == 0x4250572d5635);
 }
 
 static void test_below_taper(testing & t, const fixture & f) {
@@ -1199,11 +1399,10 @@ static void test_below_taper(testing & t, const fixture & f) {
     }
     pins.push_back({ nullptr, GGML_TYPE_COUNT });
 
-    const std::string fname = sibling_path(f, "below-taper.bpw_state");
-    write_file(fname, read_file(f.fname_state));
     llama_model_quantize_params plain = base_params(f);
     plain.target_bpw   = 2.0f;
-    plain.state_file   = fname.c_str();
+    plain.dkl_probes   = list.data();
+    plain.state_file   = nullptr;
     plain.tt_overrides = pins.data();
     const quant_run pinned = quantize(f.fname_model, f.fname_out, f.im, plain);
 
@@ -1444,7 +1643,10 @@ static int run_tests(testing & t, const std::filesystem::path & dir) {
     if (!make_fixture(odd, dir / "odd", n_ff_odd)) { return 1; }
 
     t.test("target_bpw",           [&](testing & t) { test_target_bpw(t, f); });
+    t.test("estimated_quality_warning", [&](testing & t) { test_estimated_quality_warning(t, f); });
     t.test("target_size",          [&](testing & t) { test_target_size(t, f); });
+    t.test("runtime_cache",        [&](testing & t) { test_runtime_cache(t, f); });
+    t.test("candidate_cache",      [&](testing & t) { test_candidate_cache(t, f); });
     t.test("state_checkpoint",     [&](testing & t) { test_state_checkpoint(t, f); });
     t.test("excluded_type",        [&](testing & t) { test_excluded_type(t, f); });
     t.test("all_types_excluded",   [&](testing & t) { test_all_types_excluded(t, f); });
@@ -1465,6 +1667,7 @@ static int run_tests(testing & t, const std::filesystem::path & dir) {
     t.test("interrupt_first_call", [&](testing & t) { test_interrupt_first_call(t, f); });
     t.test("signal_handlers",      [&](testing & t) { test_signal_handlers(t, f); });
     t.test("type_flags",           [&](testing & t) { test_type_flags(t, f); });
+    t.test("extended_types",       [&](testing & t) { test_extended_types(t, f); });
     t.test("needs_scale_pin",      [&](testing & t) { test_needs_scale_pin(t, f); });
     t.test("probed_file",          [&](testing & t) { test_probed_file(t, f); });
     t.test("unprobed_rule",        [&](testing & t) { test_unprobed_rule(t, f); });

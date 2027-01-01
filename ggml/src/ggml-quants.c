@@ -2372,6 +2372,40 @@ size_t quantize_mxfp4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
     return nrow * ggml_row_size(GGML_TYPE_MXFP4, n_per_row);
 }
 
+size_t quantize_nvfp4_modelopt(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, float tensor_scale) {
+    GGML_ASSERT(n_per_row % QK_NVFP4 == 0);
+    GGML_ASSERT(isfinite(tensor_scale) && tensor_scale > 0.0f);
+    static const float bounds[] = { 0.25f, 0.75f, 1.25f, 1.75f, 2.5f, 3.5f, 5.0f };
+    block_nvfp4 * blocks = (block_nvfp4 *) dst;
+    const int64_t nb = nrows * (n_per_row / QK_NVFP4);
+    for (int64_t ib = 0; ib < nb; ++ib) {
+        for (int sub = 0; sub < QK_NVFP4 / QK_NVFP4_SUB; ++sub) {
+            const float * x = src + ib * QK_NVFP4 + sub * QK_NVFP4_SUB;
+            float amax = 0.0f;
+            for (int j = 0; j < QK_NVFP4_SUB; ++j) { amax = fmaxf(amax, fabsf(x[j])); }
+            float scale = amax / (6.0f * tensor_scale);
+            if (scale == 0.0f) { scale = 1.0f; }
+            scale = fminf(448.0f, fmaxf(1.0f / 512.0f, scale));
+            const uint8_t scale_bits = ggml_fp32_to_f8_e4m3(scale);
+            blocks[ib].d[sub] = scale_bits;
+            const float inv_scale = fminf(1.0f / (ggml_f8_e4m3_to_fp32(scale_bits) * tensor_scale), FLT_MAX);
+            uint8_t codes[QK_NVFP4_SUB];
+            for (int j = 0; j < QK_NVFP4_SUB; ++j) {
+                const float scaled = x[j] * inv_scale;
+                const float magnitude = fabsf(scaled);
+                int code = 0;
+                while (code < 7 && magnitude > bounds[code]) { ++code; }
+                if (code < 7 && (code & 1) && magnitude == bounds[code]) { ++code; }
+                codes[j] = (uint8_t) (code | (signbit(scaled) ? 8 : 0));
+            }
+            for (int j = 0; j < QK_NVFP4_SUB / 2; ++j) {
+                blocks[ib].qs[sub * (QK_NVFP4_SUB / 2) + j] = codes[j] | (codes[j + QK_NVFP4_SUB / 2] << 4);
+            }
+        }
+    }
+    return (size_t) nb * sizeof(block_nvfp4);
+}
+
 size_t quantize_nvfp4(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
     GGML_UNUSED(quant_weights);
     const size_t row_size = ggml_row_size(GGML_TYPE_NVFP4, n_per_row);
@@ -5817,9 +5851,15 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
             } break;
         case GGML_TYPE_NVFP4:
             {
-                // TODO: validate each unsigned E4M3 scale; NaN encodings and scales with the sign bit set are invalid.
-                GGML_UNUSED(data);
-                GGML_UNUSED(nb);
+                const block_nvfp4 * q = (const block_nvfp4 *) data;
+                for (size_t i = 0; i < nb; ++i) {
+                    for (int j = 0; j < QK_NVFP4 / QK_NVFP4_SUB; ++j) {
+                        if (q[i].d[j] > 0x7e) {
+                            fprintf(stderr, "ggml_validate_row_data: invalid NVFP4 scale at block %zu\n", i);
+                            return false;
+                        }
+                    }
+                }
             } break;
         case GGML_TYPE_F8_E4M3:
             {

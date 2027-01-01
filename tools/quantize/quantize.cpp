@@ -183,7 +183,7 @@ static void usage(const char * executable) {
     printf("                                      advanced option for --target-bpw/--target-size; may be specified multiple times\n\n");
     printf("  --target-scoring auto|estimated|measured\n");
     printf("                                      how automatic quant type selection scores each tensor (default: auto)\n");
-    printf("                                      estimated: from tensor's weights and the imatrix statistics\n");
+    printf("                                      estimated: imatrix-weighted squared reconstruction error\n");
     printf("                                      measured: from degrade-one dKLs (llama-imatrix --dkl-probe stores them in the imatrix)\n");
     printf("                                      auto: measured if the imatrix has them, estimated otherwise\n");
     printf("                                      advanced option for --target-bpw/--target-size\n\n");

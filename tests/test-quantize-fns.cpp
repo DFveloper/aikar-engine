@@ -3,6 +3,7 @@
 #include "ggml.h"
 #include "ggml-cpu.h"
 #include "ggml-cpu/quants.h"
+#include "ggml-quants.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -162,6 +163,28 @@ static int test_nvfp4_volta_embedding(bool verbose) {
     if (verbose || failures) {
         printf("NVFP4 Volta embedding (all scale bytes and E2M1 codes): %s\n", RESULT_STR[failures != 0]);
     }
+    return failures;
+}
+
+static int test_nvfp4_modelopt(bool verbose) {
+    const float values[16] = { 0.0f, -0.0f, 0.25f, 0.75f, 1.25f, 1.75f, 2.5f, 3.5f, 5.0f, 6.0f, -0.25f, -0.75f, -1.25f, -1.75f, -2.5f, -6.0f };
+    const float scales[4] = { 1.0f, 2.0f, 256.0f, 448.0f };
+    float input[64];
+    for (int block = 0; block < 4; ++block) {
+        for (int j = 0; j < 16; ++j) { input[block * 16 + j] = values[j] * scales[block]; }
+    }
+    // ModelOpt ca2e5d8fb, NVFP4QTensor.quantize(input, 16), repacked into the GGML layout.
+    const uint8_t expected[36] = {
+        56, 64, 120, 126,
+        96, 120, 128, 162, 162, 196, 196, 246,
+        96, 120, 128, 162, 162, 196, 196, 246,
+        96, 120, 128, 162, 162, 196, 196, 246,
+        96, 120, 128, 162, 162, 196, 196, 246,
+    };
+    uint8_t actual[36];
+    const size_t size = quantize_nvfp4_modelopt(input, actual, 1, 64, 1.0f);
+    const int failures = size != sizeof(expected) || std::memcmp(actual, expected, sizeof(expected)) != 0;
+    if (verbose || failures) { printf("NVFP4 ModelOpt golden bytes: %s\n", RESULT_STR[failures != 0]); }
     return failures;
 }
 
@@ -843,6 +866,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_f8_e4m3(verbose);
     num_failed += test_vec_dot_q(verbose);
     num_failed += test_vec_dot_q8_0_nrc2_cancel(verbose);
+    num_failed += test_nvfp4_modelopt(verbose);
     num_failed += test_nvfp4_rows(verbose);
     num_failed += test_nvfp4_volta_embedding(verbose);
     num_failed += test_fp4_kv(verbose);

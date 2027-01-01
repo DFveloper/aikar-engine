@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include "volta-fp4/native.cuh"
 #include <mma.h>
 
