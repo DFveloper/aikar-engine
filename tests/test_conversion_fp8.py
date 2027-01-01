@@ -784,10 +784,16 @@ class TestInkling2PackedConversion(unittest.TestCase):
 
                         mxfp8_name = f"blk.1.ffn_{target}_exps.weight"
                         mxfp8_info = infos[mxfp8_name]
-                        expected_qtype = gguf.GGMLQuantizationType.Q8_0 if fp8_as_q8 else gguf.GGMLQuantizationType.F16
+                        expected_qtype = gguf.GGMLQuantizationType.Q8_0 if fp8_as_q8 else gguf.GGMLQuantizationType.MXFP8_E4M3
                         self.assertEqual(mxfp8_info.dtype, expected_qtype)
-                        reference = gguf.quantize(expected[mxfp8_name], expected_qtype)
-                        self.assertEqual(self.written_bytes(mxfp8_info.tensor, path / "tensor.bin"), reference.tobytes(), mxfp8_name)
+                        raw = self.written_bytes(mxfp8_info.tensor, path / "tensor.bin")
+                        if fp8_as_q8:
+                            reference = gguf.quantize(expected[mxfp8_name], expected_qtype)
+                            self.assertEqual(raw, reference.tobytes(), mxfp8_name)
+                        else:
+                            stored = np.frombuffer(raw, np.uint8).reshape(mxfp8_info.tensor.shape)
+                            decoded = gguf.dequantize(stored, expected_qtype)
+                            np.testing.assert_array_equal(decoded.view(np.uint32), expected[mxfp8_name].view(np.uint32))
 
     def test_auto_falls_back_when_nvfp4_cols_not_multiple_of_64(self):
         """NVFP4 projections whose row width is not a multiple of 64 fall back to dequantization on --outtype auto."""
@@ -1100,7 +1106,7 @@ class TestMXFP8Conversion(unittest.TestCase):
         if exps.numel() > 1:
             exps.reshape(-1)[1] = 130
         scale = exps.view(torch.float8_e8m0fnu) if use_e8m0_dtype and hasattr(torch, "float8_e8m0fnu") else exps
-        expected_raw = torch.cat((codes.reshape(*shape[:-1], -1, 256), exps.reshape(*shape[:-1], -1, 8)), dim=-1).reshape(*shape[:-1], -1).numpy()
+        expected_raw = torch.cat((codes.reshape(*shape[:-1], -1, 32), exps[..., None]), dim=-1).reshape(*shape[:-1], -1).numpy()
         expected_f32 = (weight.float() * (exps.float() - 127.0).exp2().repeat_interleave(32, dim=-1)).numpy()
         return weight, scale, expected_raw, expected_f32
 
@@ -1108,13 +1114,13 @@ class TestMXFP8Conversion(unittest.TestCase):
         codes = torch.arange(256, dtype=torch.uint8).reshape(8, 32)
         scale = torch.full((8, 1), 0xFF, dtype=torch.uint8)
         packed = codes.to(torch.int16) | (scale.to(torch.int16) << 8)
-        raw = torch.cat((scale, codes), dim=1).numpy()
+        raw = torch.cat((codes, scale), dim=1).reshape(1, -1).numpy()
         self.assertTrue(np.isnan(gguf.dequantize(raw, gguf.GGMLQuantizationType.MXFP8_E4M3)).all())
         self.assertTrue(LlamaModel._decode_e8m0(scale).isnan().all())
         self.assertTrue(LlamaModel._unpack_mxfp8(packed).isnan().all())
 
     def test_mxfp8_native_widths_and_scales(self):
-        for width in (256, 512, 768, 1024):
+        for width in (32, 96, 256, 512, 1152, 2304):
             for use_e8m0 in (False, True):
                 for eager in (False, True):
                     with self.subTest(width=width, use_e8m0=use_e8m0, eager=eager):
@@ -1134,7 +1140,7 @@ class TestMXFP8Conversion(unittest.TestCase):
                         np.testing.assert_array_equal(gguf.dequantize(data, dtype).view(np.uint32), expected_f32.view(np.uint32))
 
     def test_qwen2moe_all_and_mixed_precision_mxfp8(self):
-        n_experts, rows, cols = 2, 4, 64
+        n_experts, rows, cols = 2, 4, 256
         for mode in ("all_mxfp8", "down_bf16", "gate_up_bf16"):
             for eager in (False, True):
                 with self.subTest(mode=mode, eager=eager):
@@ -1222,12 +1228,12 @@ class TestMXFP8Conversion(unittest.TestCase):
             ("mlp.down", "ffn_down", 32, 0.625), ("mlp.gate", "ffn_gate", 32, None),
         ):
             name = prefix + proj + "_proj.weight"
-            weight, scale, raw, values = self._make_mxfp8((rows, 32), offset=len(expected) + 1)
+            weight, scale, raw, values = self._make_mxfp8((rows, 256), offset=len(expected) + 1)
             tensors[name], tensors[name + "_scale"] = weight, scale
             if target in ("attn_q", "attn_k"):
                 # Swap the first four RoPE pairs in each head
                 order = [1, 0, 3, 2, 5, 4, 7, 6, *range(8, 16)]
-                values = values.reshape(-1, 16, 32)[:, order].reshape(rows, 32)
+                values = values.reshape(-1, 16, 256)[:, order].reshape(rows, 256)
             expected[f"blk.0.{target}.weight"] = raw if factor is None else (values * factor).astype(np.float16)
 
         for eager in (False, True):
@@ -1253,17 +1259,17 @@ class TestMXFP8Conversion(unittest.TestCase):
 
     def test_mxfp8_qwen4_mtp(self):
         hp = {"model_type": "qwen4exp", "architectures": ["Qwen4ExpForCausalLM"], "mtp_num_hidden_layers": 1,
-              "hidden_size": 64, "quantization_config": {"quant_method": "mxfp8"}}
+              "hidden_size": 256, "quantization_config": {"quant_method": "mxfp8"}}
         for packed in ("embedding", "hidden", "both", "neither"):
             tensors, parts = {}, []
             for i, part in enumerate(("embedding", "hidden")):
                 name = f"mtp.fc_{part}.weight"
                 if packed in (part, "both"):
-                    weight, scale, raw, values = self._make_mxfp8((4, 64), offset=i + 1)
+                    weight, scale, raw, values = self._make_mxfp8((4, 256), offset=i + 1)
                     tensors[name], tensors[name + "_scale"] = weight, scale
                     parts.append(raw if packed == "both" else values)
                 else:
-                    tensors[name] = torch.full((4, 64), i + 0.5, dtype=torch.bfloat16)
+                    tensors[name] = torch.full((4, 256), i + 0.5, dtype=torch.bfloat16)
                     parts.append(tensors[name].float().numpy())
             expected = np.concatenate(parts, axis=1)
             if packed != "both":

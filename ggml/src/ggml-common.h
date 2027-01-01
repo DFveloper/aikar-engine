@@ -248,7 +248,7 @@ static_assert(sizeof(block_mxfp4) == sizeof(uint8_t) + QK_MXFP4/2, "wrong mxfp4 
 typedef struct { uint8_t bits; } ggml_fp8_e4m3_t;
 #endif
 
-#define QK_MXFP8_E4M3 256
+#define QK_MXFP8_E4M3 32
 #define QK_MXFP8_E4M3_SUB 32
 typedef struct {
     ggml_fp8_e4m3_t qs[QK_MXFP8_E4M3 / QK_MXFP8_E4M3_SUB][QK_MXFP8_E4M3_SUB];

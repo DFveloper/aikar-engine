@@ -437,33 +437,33 @@ static int test_mxfp8_e4m3(bool verbose) {
     const auto * traits_cpu = ggml_get_type_traits_cpu(GGML_TYPE_MXFP8_E4M3);
     int num_failed = 0;
 
-    const bool traits_failed = traits->blck_size != 256 || traits->type_size != 264 || !traits->is_quantized;
+    const bool traits_failed = traits->blck_size != 32 || traits->type_size != 33 || !traits->is_quantized;
     num_failed += traits_failed;
     if (verbose || traits_failed) {
         printf("mxfp8_e4m3 type traits:             %s\n", RESULT_STR[traits_failed]);
     }
 
-    // Each block stores 256 E4M3 values followed by eight E8M0 scales.
+    // Each block stores 32 E4M3 values followed by one E8M0 scale.
     const uint8_t test_exps[] = {0, 120, 127, 130, 254};
     const int n_blocks = (int) (sizeof(test_exps) / sizeof(test_exps[0]));
-    std::vector<uint8_t> raw(n_blocks * 264);
-    std::vector<float> decoded(n_blocks * 256);
+    std::vector<uint8_t> raw(n_blocks * 33);
+    std::vector<float> decoded(n_blocks * 32);
     for (int b = 0; b < n_blocks; ++b) {
-        std::fill_n(raw.data() + b * 264 + 256, 8, test_exps[b]);
-        for (int j = 0; j < 256; ++j) {
+        std::fill_n(raw.data() + b * 33 + 32, 1, test_exps[b]);
+        for (int j = 0; j < 32; ++j) {
             const uint8_t mag = (uint8_t) ((b * 19 + j * 3) % 127);
             const uint8_t sign = (j & 1) ? 0x80 : 0x00;
-            raw[b * 264 + j] = sign | mag;
+            raw[b * 33 + j] = sign | mag;
         }
     }
     traits->to_float(raw.data(), decoded.data(), decoded.size());
     for (int b = 0; b < n_blocks; ++b) {
         const float scale = std::ldexp(1.0f, (int) test_exps[b] - 127);
-        for (int j = 0; j < 256; ++j) {
-            const uint8_t code = raw[b * 264 + j];
+        for (int j = 0; j < 32; ++j) {
+            const uint8_t code = raw[b * 33 + j];
             const float val = std::copysign(F8_E4M3_VALUES[code & 0x7F], (code & 0x80) ? -1.0f : 1.0f);
             const float expected = val * scale;
-            const float actual = decoded[b * 256 + j];
+            const float actual = decoded[b * 32 + j];
             const bool bad = actual != expected || (expected == 0.0f && std::signbit(actual) != std::signbit(expected));
             if (bad) {
                 num_failed++;
@@ -477,9 +477,9 @@ static int test_mxfp8_e4m3(bool verbose) {
     // Validation must accept valid rows and reject E8M0/E4M3 NaN encodings.
     num_failed += !ggml_validate_row_data(GGML_TYPE_MXFP8_E4M3, raw.data(), raw.size());
     for (const std::pair<size_t, uint8_t> & bad_byte : {
-        std::pair<size_t, uint8_t>{256, 0xFF},
+        std::pair<size_t, uint8_t>{32, 0xFF},
         std::pair<size_t, uint8_t>{0, 0x7F},
-        std::pair<size_t, uint8_t>{264 + 17, 0xFF},
+        std::pair<size_t, uint8_t>{33 + 17, 0xFF},
     }) {
         std::vector<uint8_t> invalid = raw;
         invalid[bad_byte.first] = bad_byte.second;
@@ -492,22 +492,19 @@ static int test_mxfp8_e4m3(bool verbose) {
     }
 
     // A NaN scale overrides every E4M3 code, including signed zeros.
-    std::fill_n(raw.data() + 256, 8, 0xFF);
-    for (int j = 0; j < 256; ++j) {
-        raw[j] = (uint8_t) j;
-    }
-    traits->to_float(raw.data(), decoded.data(), 256);
-    for (int j = 0; j < 256; ++j) {
-        if (!std::isnan(decoded[j])) {
-            num_failed++;
-            if (verbose) {
-                printf("mxfp8_e4m3 NaN scale with code 0x%02x: got=%a\n", j, decoded[j]);
-            }
+    raw[32] = 0xFF;
+    for (int first = 0; first < 256; first += 32) {
+        for (int j = 0; j < 32; ++j) {
+            raw[j] = uint8_t(first + j);
+        }
+        traits->to_float(raw.data(), decoded.data(), 32);
+        for (int j = 0; j < 32; ++j) {
+            num_failed += !std::isnan(decoded[j]);
         }
     }
 
     // Test quantize, dequantize, and unaligned vec_dot across block-aligned widths.
-    for (int n : {256, 512, 768, 1024}) {
+    for (int n : {32, 96, 256, 512, 1152, 2304}) {
         std::vector<float> a(n);
         std::vector<float> b(n);
         generate_data(0.25f, n, a.data());

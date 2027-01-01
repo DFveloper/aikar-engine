@@ -1285,6 +1285,85 @@ struct test_situ : public test_case {
     }
 };
 
+struct test_mxfp8_ffn : public test_case {
+    const bool moe, merged, situ, skip;
+    const int tokens, k, hidden, experts, used;
+
+    test_mxfp8_ffn(bool moe, int tokens, bool merged = true, bool situ = true, bool skip = false, bool inkling = false)
+        : moe(moe), merged(merged), situ(situ), skip(skip), tokens(tokens), k(inkling ? 2304 : 128),
+          hidden(inkling ? 1152 : 96), experts(moe ? (inkling ? 16 : 4) : 1), used(moe ? (inkling ? 8 : 2) : 1) {}
+
+    std::string op_desc(ggml_tensor *) override { return "MXFP8_FFN"; }
+    std::string vars() override { return VARS_TO_STR9(moe, merged, situ, skip, tokens, k, hidden, experts, used); }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-5; }
+    uint64_t op_flops(ggml_tensor *) override { return uint64_t(6)*tokens*used*k*hidden; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        auto * x = moe ? ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, 1, tokens) : ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, tokens);
+        ggml_set_name(x, "ffn_input");
+        auto * ids = moe ? ggml_new_tensor_2d(ctx, GGML_TYPE_I32, used, tokens) : nullptr;
+        auto * wg = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP8_E4M3, k, merged ? 2*hidden : hidden, experts);
+        auto * wu = merged ? wg : ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP8_E4M3, k, hidden, experts);
+        auto * wd = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP8_E4M3, hidden, k, experts);
+        ggml_set_name(wg, "ffn_gate_up");
+        ggml_set_name(wd, "ffn_down");
+        const auto mm = [&](ggml_tensor * w, ggml_tensor * in) { return moe ? ggml_mul_mat_id(ctx, w, in, ids) : ggml_mul_mat(ctx, w, in); };
+        auto * gu = mm(wg, x);
+        ggml_tensor * gate = gu;
+        ggml_tensor * up;
+        if (merged) {
+            gate = ggml_view_3d(ctx, gu, hidden, gu->ne[1], gu->ne[2], gu->nb[1], gu->nb[2], 0);
+            up = ggml_view_3d(ctx, gu, hidden, gu->ne[1], gu->ne[2], gu->nb[1], gu->nb[2], hidden*sizeof(float));
+        } else {
+            up = mm(wu, x);
+        }
+        if (gf) {
+            ggml_build_forward_expand(gf, gate);
+            ggml_build_forward_expand(gf, up);
+        }
+        ggml_tensor * act;
+        if (situ) {
+            auto * g = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, gate, 0.25f)), 4.f);
+            g = ggml_mul(ctx, g, ggml_sigmoid(ctx, gate));
+            auto * u = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, up, 1.f/25.f)), 25.f);
+            act = ggml_mul(ctx, g, u);
+        } else {
+            act = ggml_swiglu_split(ctx, gate, up);
+        }
+        return mm(wd, act);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (ggml_is_view_op(t->op)) {
+                continue;
+            }
+            const char * directory = std::getenv("GGML_TEST_MXFP8_FFN_WEIGHTS");
+            if (directory && k == 2304 && t->type == GGML_TYPE_MXFP8_E4M3 && merged) {
+                const std::string file = std::string(directory) + (std::strcmp(ggml_get_name(t), "ffn_down") == 0 ? "/layer0-down.mx8" : "/layer0-gate_up.mx8");
+                FILE * f = std::fopen(file.c_str(), "rb");
+                GGML_ASSERT(f);
+                std::vector<uint8_t> raw(ggml_nbytes(t));
+                const size_t read = std::fread(raw.data(), 1, raw.size(), f);
+                std::fclose(f);
+                GGML_ASSERT(read == raw.size());
+                ggml_backend_tensor_set(t, raw.data(), 0, raw.size());
+                continue;
+            }
+            if (t->type == GGML_TYPE_I32) {
+                std::vector<int32_t> ids(tokens*used);
+                for (int i = 0; i < tokens*used; ++i) {
+                    ids[i] = skip && i % 3 == 0 ? -1 : (i + i/used) % experts;
+                }
+                ggml_backend_tensor_set(t, ids.data(), 0, ids.size()*sizeof(int32_t));
+            } else {
+                init_tensor_uniform(t, -0.2f, 0.2f);
+            }
+        }
+    }
+};
+
 // the row L2 clip of Inkling 2: [x*w ->] l2_norm(x, t)*t [-> *f with one f per token]
 struct test_l2_clip : public test_case {
     const std::array<int64_t, 4> ne;
@@ -4671,6 +4750,15 @@ struct test_expert_attention : public test_case {
 #endif
 
 void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    for (bool moe : {false, true}) {
+        for (int tokens : {1, 4, 5, 32, 65}) {
+            test_cases.emplace_back(new test_mxfp8_ffn(moe, tokens));
+            test_cases.emplace_back(new test_mxfp8_ffn(moe, tokens, false, false, moe));
+        }
+    }
+    test_cases.emplace_back(new test_mxfp8_ffn(true, 1, true, true, false, true));
+    test_cases.emplace_back(new test_mxfp8_ffn(true, 32, true, true, false, true));
+
 
     // fused relu + sqr (squared ReLU)
     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_F32}) {
@@ -5645,6 +5733,12 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
 #endif
 
 void add_perf_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    for (bool moe : {false, true}) {
+        for (int tokens : {1, 4, 32, 128}) {
+            test_cases.emplace_back(new test_mxfp8_ffn(moe, tokens, true, true, false, true));
+        }
+    }
+
 
     for (int64_t tokens : {32, 128, 512, 2048}) {
         test_cases.emplace_back(new test_moe_expert_parallel(tokens, 704, false, 2816, 128, 8));

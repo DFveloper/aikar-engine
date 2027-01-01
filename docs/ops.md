@@ -6,6 +6,12 @@ The experimental SM70 NVFP4 `MUL_MAT` and `MUL_MAT_ID` path and its validation s
 
 KVBits CPU/CUDA operations use Q4_0 latent storage. Cache precision, supported model layouts and CUDA exact-attention dispatch are described in [KVBits Q4_0 cache](backend/KVBITS.md).
 
+MXFP8_E4M3 weights support CUDA `MUL_MAT`, `MUL_MAT_ID`, and `GET_ROWS`. The storage block contains 32 E4M3 values followed by one E8M0 scale. The general matrix path converts the weights for cuBLAS. With `GGML_CUDA_VOLTA_CUTLASS` enabled, compatible SM70 matrix multiplications reuse the FP8 GEMM pipeline and apply the block scales while loading weights, without a full dequantized weight buffer. The existing `GGML_CUDA_VOLTA_FP8` mode and precision checks also control this path.
+
+On SM70 with cooperative launch and `GGML_CUDA_VOLTA_CUTLASS`, the MXFP8 FFN path fuses gate/up projection, SwiGLU or SITU, and down projection into one launch. It supports Dense and routed MoE graphs, with separate decode and prefill kernels. Prefill reuses the FP8 CUTLASS pipeline and groups tokens on the device. Router scoring and the final weighted expert sum remain outside the FFN fusion. Automatic selection uses the fused path for MoE and single-token Dense decode. Dense batches and prefill use the ordinary graph because it is faster on the tested V100 shapes. `GGML_CUDA_MXFP8_FFN=on` forces all supported FFN megakernels, and `off` selects the ordinary graph for comparison. Non-contiguous weights, explicit precision requests, external scales, and unsupported graph shapes retain the ordinary graph.
+
+MXFP8_E4M3 now stores one 32-value group in 33 bytes. Files generated with this branch's earlier 256-value layout must be converted again. Inkling 2 packed MXFP8 expert gate/up and down projections are preserved with `--outtype auto`, including the native FFN width of 1152.
+
 ## How to add a backend to this table:
 
 1. Run `test-backend-ops support --output csv` with your backend name and redirect output to a csv file in `docs/ops/` (e.g., `docs/ops/CUDA.csv`)

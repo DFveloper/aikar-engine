@@ -188,7 +188,7 @@ class ModelBase:
         self._nvfp4_layer_algo: dict[str, str | None] = {} # per-layer quant_algo, keyed by HF module path
         self._prec_a4: dict[str, bool] = {} # gguf tensor name -> can use 4-bit (A4) activations
         self._fp8_as_q8 = fp8_as_q8
-        self._preserve_fp8 = ftype == gguf.LlamaFileType.GUESSED and not fp8_as_q8
+        self._keep_native_fp8 = ftype == gguf.LlamaFileType.GUESSED and not fp8_as_q8
         self._fp8_dequantized: set[str] = set()
         self._fp8_e4m3_preserved: set[str] = set()
         self._mxfp8_preserved: set[str] = set()
@@ -709,7 +709,7 @@ class ModelBase:
         return None
 
     def _prepare_fp8_e4m3_tensors(self):
-        if not self._preserve_fp8:
+        if not self._keep_native_fp8:
             return
 
         quant_config = self.hparams.get("quantization_config") or {}
@@ -1508,7 +1508,7 @@ class ModelBase:
                 # Flush when all experts for this (layer, proj) are collected.
                 # Gate and up are fused automatically for NVFP4 Gemma4 checkpoints.
                 if n_experts > 0 and len(expert_blocks[key]) >= n_experts:
-                    if proj_type in ("gate_proj", "up_proj"):
+                    if self.fuse_gate_up_exps and proj_type in ("gate_proj", "up_proj"):
                         gate_key = (bid, "gate_proj")
                         up_key = (bid, "up_proj")
                         if len(expert_blocks.get(gate_key, [])) >= n_experts and len(expert_blocks.get(up_key, [])) >= n_experts:
@@ -1523,7 +1523,7 @@ class ModelBase:
         for bid in sorted({bid for bid, proj_type in expert_blocks if proj_type in ("gate_proj", "up_proj")}):
             gate_key = (bid, "gate_proj")
             up_key = (bid, "up_proj")
-            if gate_key in expert_blocks or up_key in expert_blocks:
+            if self.fuse_gate_up_exps and (gate_key in expert_blocks or up_key in expert_blocks):
                 if gate_key not in expert_blocks or up_key not in expert_blocks:
                     raise ValueError(f"NVFP4 gate/up fusion requires both projections for layer {bid}")
                 self._flush_nvfp4_gate_up(expert_blocks, expert_scales, expert_input_scales, expert_shapes, expert_names, bid)
@@ -1622,7 +1622,7 @@ class ModelBase:
 
     @staticmethod
     def _is_mxfp8_scale(weight: Tensor, scale: Tensor) -> bool:
-        block_size, _ = gguf.GGML_QUANT_SIZES[gguf.GGMLQuantizationType.MXFP8_E4M3]
+        block_size = 32
         return (
             scale.dtype in (torch.uint8, getattr(torch, "float8_e8m0fnu", None))
             and weight.ndim >= 2
@@ -1672,7 +1672,7 @@ class ModelBase:
         return repack(packed)
 
     def _prepare_mxfp8_tensors(self):
-        if not self._preserve_fp8:
+        if not self._keep_native_fp8:
             return
 
         block_size, _ = gguf.GGML_QUANT_SIZES[gguf.GGMLQuantizationType.MXFP8_E4M3]
@@ -1847,7 +1847,7 @@ class ModelBase:
                 continue
 
             # FP8 transforms must only reorder values; norms and vectors use numeric F32 transforms.
-            preserve_fp8_e4m3 = self._preserve_fp8 and data_torch.dtype == torch.float8_e4m3fn and data_torch.ndim >= 2 and not name.endswith(("norm.weight", "norm_f.weight"))
+            preserve_fp8_e4m3 = self._keep_native_fp8 and data_torch.dtype == torch.float8_e4m3fn and data_torch.ndim >= 2 and not name.endswith(("norm.weight", "norm_f.weight"))
             if preserve_fp8_e4m3:
                 for new_name in self._map_fp8_weight_names(name):
                     mapped_bid = next((int(part) for part in new_name.split(".") if part.isdecimal()), None)
@@ -1953,12 +1953,12 @@ class ModelBase:
                     data_torch = self._repack_mxfp8(data_torch, new_name)
                     data = data_torch.numpy()
                 elif name in self._fp8_e4m3_preserved:
-                    if data_qtype != gguf.GGMLQuantizationType.F8_E4M3:
-                        raise ValueError(
-                            f"Cannot preserve F8_E4M3 for {name!r}: "
-                            f"unexpected target type {data_qtype.name}"
-                        )
-                    data = data_torch.view(torch.uint8).numpy() if data_qtype == gguf.GGMLQuantizationType.F8_E4M3 else data_torch.float().numpy()
+                    if data_qtype == gguf.GGMLQuantizationType.F8_E4M3:
+                        data = data_torch if isinstance(data_torch, gguf.LazyChunkedTensor) else data_torch.view(torch.uint8).numpy()
+                    elif new_name.endswith(".scale") and data_qtype == gguf.GGMLQuantizationType.F32:
+                        data = data_torch.float().numpy()
+                    else:
+                        raise ValueError(f"Cannot preserve F8_E4M3 for {name!r}: unexpected target type {data_qtype.name}")
                 else:
                     data = data_torch.numpy()
 

@@ -9,6 +9,23 @@ typedef void (*dequantize_kernel_t)(const void * vx, const int64_t ib, const int
 template<typename dst_t>
 using dequantize_kq_t = void (*)(const void * vx, const int64_t ib, dst_t * y, const int tid);
 
+static __device__ __forceinline__ void dequantize_mxfp8_e4m3(const void * vx, const int64_t ib, const int iqs, float2 & v) {
+    const block_mxfp8_e4m3 & x = ((const block_mxfp8_e4m3 *) vx)[ib];
+    const int sub = iqs / QK_MXFP8_E4M3_SUB;
+    const int j = iqs % QK_MXFP8_E4M3_SUB;
+    const float d = x.e[sub] == 0xFF ? NAN : ggml_cuda_e8m0_to_fp32(x.e[sub]);
+    const float x0 = ggml_cuda_f8_e4m3_to_fp32(x.qs[sub][j + 0].bits);
+    const float x1 = ggml_cuda_f8_e4m3_to_fp32(x.qs[sub][j + 1].bits);
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    // Keep E8M0 subnormals when the backend uses fast math.
+    asm("mul.rn.f32 %0, %1, %2;" : "=f"(v.x) : "f"(x0), "f"(d));
+    asm("mul.rn.f32 %0, %1, %2;" : "=f"(v.y) : "f"(x1), "f"(d));
+#else
+    v.x = x0 * d;
+    v.y = x1 * d;
+#endif
+}
+
 static __device__ __forceinline__ void dequantize_q1_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q1_0 * x = (const block_q1_0 *) vx;
 

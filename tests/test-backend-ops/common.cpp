@@ -25,7 +25,7 @@
 #include <unordered_map>
 #include <vector>
 
-const std::array<ggml_type, 30> all_types = {
+const std::array<ggml_type, 31> all_types = {
     GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16,
     GGML_TYPE_Q4_0, GGML_TYPE_Q4_1,
     GGML_TYPE_Q5_0, GGML_TYPE_Q5_1,
@@ -33,7 +33,7 @@ const std::array<ggml_type, 30> all_types = {
     GGML_TYPE_Q1_0,
     GGML_TYPE_Q2_0,
     GGML_TYPE_MXFP4, GGML_TYPE_NVFP4,
-    GGML_TYPE_F8_E4M3,
+    GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F8_E4M3,
     GGML_TYPE_Q2_K, GGML_TYPE_Q3_K,
     GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
     GGML_TYPE_Q6_K,

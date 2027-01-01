@@ -2227,7 +2227,112 @@ static bool ggml_cuda_bada_fuse(ggml_backend_cuda_context & ctx, const ggml_tens
 
 #endif
 
+#ifdef GGML_CUDA_VOLTA_FP8
+static const ggml_tensor * mxfp8_softcap(const ggml_tensor * t, float & bound) {
+    if (!t || t->op != GGML_OP_SCALE || ggml_get_op_params_f32(t, 1) != 0.f) {
+        return nullptr;
+    }
+    bound = ggml_get_op_params_f32(t, 0);
+    const auto * tanh = t->src[0];
+    if (!(bound > 0.f) || !std::isfinite(bound) || !tanh || tanh->op != GGML_OP_UNARY ||
+            ggml_get_unary_op(tanh) != GGML_UNARY_OP_TANH) {
+        return nullptr;
+    }
+    const auto * scale = tanh->src[0];
+    if (!scale || scale->op != GGML_OP_SCALE || ggml_get_op_params_f32(scale, 0) != 1.f/bound ||
+            ggml_get_op_params_f32(scale, 1) != 0.f) {
+        return nullptr;
+    }
+    return scale->src[0];
+}
+
+static int ggml_cuda_try_fuse_mxfp8_ffn(ggml_backend_cuda_context * ctx, ggml_cgraph * graph, int i) {
+    const auto * first = graph->nodes[i];
+    if ((first->op != GGML_OP_MUL_MAT && first->op != GGML_OP_MUL_MAT_ID) ||
+            first->src[0]->type != GGML_TYPE_MXFP8_E4M3) {
+        return 0;
+    }
+    const int stop = std::min(graph->n_nodes, i + 24);
+    for (int end = i + 2; end < stop; ++end) {
+        auto * down = graph->nodes[end];
+        if (down->op != first->op || down->src[0]->type != GGML_TYPE_MXFP8_E4M3) {
+            continue;
+        }
+        const auto * act = down->src[1];
+        if (act->op == GGML_OP_CONT) {
+            act = act->src[0];
+        }
+        const ggml_tensor * gate = nullptr;
+        const ggml_tensor * up = nullptr;
+        float beta = 0.f, limit = 0.f;
+        if (act->op == GGML_OP_GLU && ggml_get_glu_op(act) == GGML_GLU_OP_SWIGLU &&
+                !ggml_get_op_params_i32(act, 1)) {
+            gate = act->src[0];
+            up = act->src[1];
+        } else if (act->op == GGML_OP_MUL) {
+            const auto * g = act->src[0];
+            up = mxfp8_softcap(act->src[1], limit);
+            if (g->op == GGML_OP_MUL && up) {
+                gate = mxfp8_softcap(g->src[0], beta);
+                const auto * sigmoid = g->src[1];
+                if (!gate || sigmoid->op != GGML_OP_UNARY || ggml_get_unary_op(sigmoid) != GGML_UNARY_OP_SIGMOID ||
+                        sigmoid->src[0] != gate) {
+                    gate = nullptr;
+                }
+            }
+        }
+        if (!gate || !up || !ggml_are_same_shape(gate, up) || gate->ne[0] != down->src[0]->ne[0]) {
+            continue;
+        }
+        const auto * gm = gate;
+        const auto * um = up;
+        if (gate->op == GGML_OP_VIEW && up->op == GGML_OP_VIEW && gate->src[0] == up->src[0]) {
+            gm = um = gate->src[0];
+            if (gate->view_src != gm || up->view_src != gm || gate->view_offs != 0 ||
+                    up->view_offs != size_t(gate->ne[0])*sizeof(float) || gate->nb[0] != sizeof(float) ||
+                    !ggml_are_same_stride(gate, up) || !ggml_is_contiguous(gm)) {
+                continue;
+            }
+        }
+        if (gm->op != first->op || um->op != first->op || (gm != first && um != first)) {
+            continue;
+        }
+        const int n = end - i + 1;
+        std::vector<ggml_op> ops(n);
+        bool ancestors[24] = {};
+        ancestors[n - 1] = true;
+        bool valid = true;
+        for (int k = n - 1; k >= 0; --k) {
+            const auto * node = graph->nodes[i + k];
+            if (!ancestors[k]) {
+                valid = false;
+                break;
+            }
+            ops[k] = node->op;
+            for (const auto * src : node->src) {
+                for (int prev = 0; src && prev < k; ++prev) {
+                    ancestors[prev] |= graph->nodes[i + prev] == src;
+                }
+            }
+        }
+        if (!valid || !ggml_can_fuse_subgraph(graph, i, n, ops.data(), &end, 1) ||
+                !ggml_cuda_check_fusion_memory_ranges(graph, i, n, &end, 1, gm->src[1], true)) {
+            continue;
+        }
+        if (ggml_cuda_mxfp8_ffn(*ctx, gm, um, down, beta, limit)) {
+            return n - 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i, const bool allow_q4_g16_pair) {
+#ifdef GGML_CUDA_VOLTA_FP8
+    if (int n = ggml_cuda_try_fuse_mxfp8_ffn(cuda_ctx, cgraph, i)) {
+        return n;
+    }
+#endif
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
     }

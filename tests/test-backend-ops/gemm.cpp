@@ -249,6 +249,27 @@ struct test_mul_mat : public test_case {
     }
 };
 
+struct test_mul_mat_mxfp8 : public test_mul_mat {
+    using test_mul_mat::test_mul_mat;
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            init_tensor_uniform(t);
+            if (t->type != GGML_TYPE_MXFP8_E4M3 || t->view_src) {
+                continue;
+            }
+            std::vector<uint8_t> data(ggml_nbytes(t));
+            for (size_t b = 0; b < data.size() / 33; ++b) {
+                for (int j = 0; j < 32; ++j) {
+                    data[b*33 + j] = uint8_t((b*17 + j*13) % 127) | ((j & 1) ? 0x80 : 0);
+                }
+                data[b*33 + 32] = uint8_t(110 + (b*3) % 16);
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, data.size());
+        }
+    }
+};
+
 // MUL_MAT with the result type set by ggml_set_compute_type, then changed by ggml_set_type if set_type is given
 struct test_mul_mat_compute_type : public test_mul_mat {
     const ggml_type type_dst;
@@ -1361,6 +1382,19 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F16, 4096, 1, 4096));
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F16, 8192, 1, 8192));
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F16, 1024, 7, 1024));  // many rows
+
+    for (int64_t n : {1, 7, 32, 128, 512}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 128, n, 512, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 67, 33, 768, {2, 3}, {2, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 64, 32, 512, {1, 1}, {1, 1}, {0, 1, 2, 3}, 768));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 2048, 128, 4096, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 4, 2, false, 64, 9, 512));
+
+    test_cases.emplace_back(new test_mul_mat_mxfp8(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 68, 33, 768, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat_mxfp8(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 4096, 64, 4096, {1, 1}, {1, 1}));
+
+    test_cases.emplace_back(new test_mul_mat_mxfp8(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, 4096, 64, 4096, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, false, 2));
 
     // src1 precision: few-row paths, aligned tiles, partial tiles (K and output), broadcast batches
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0}) {
@@ -2536,6 +2570,12 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 #endif
 
 void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    for (int64_t m : {4096, 8192, 16384}) {
+        for (int64_t n : {64, 128}) {
+            test_cases.emplace_back(new test_mul_mat(GGML_TYPE_MXFP8_E4M3, GGML_TYPE_F32, m, n, 4096, {1, 1}, {1, 1}));
+        }
+    }
+
     for (ggml_type type : {GGML_TYPE_MXFP4, GGML_TYPE_NVFP4}) {
         for (int n : {128, 512}) {
             test_cases.emplace_back(new test_mul_mat_fp4_residual(type, n, false));
