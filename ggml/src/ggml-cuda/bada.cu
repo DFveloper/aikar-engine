@@ -5,13 +5,23 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <cmath>
+#include <type_traits>
 
+template<bool aligned>
 static __device__ float bada_hread(const uint8_t * p) {
+    if constexpr (aligned) {
+        return __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t *>(p)));
+    }
     return __half2float(__ushort_as_half(uint16_t(p[0]) | (uint16_t(p[1]) << 8)));
 }
 
+template<bool aligned>
 static __device__ void bada_hwrite(uint8_t * p, float x) {
     unsigned u = __half_as_ushort(__float2half_rn(x));
+    if constexpr (aligned) {
+        *reinterpret_cast<uint16_t *>(p) = uint16_t(u);
+        return;
+    }
     asm volatile("st.u8 [%0], %1;" :: "l"(p), "r"(u & 255u));
     asm volatile("st.u8 [%0], %1;" :: "l"(p + 1), "r"(u >> 8));
 }
@@ -28,10 +38,12 @@ static __device__ float bada_mean(double value, int count) {
     for (int d = 4; d; d >>= 1) {
         value += __shfl_down_sync(0xffffffffu, value, d, 8);
     }
-    return float(__shfl_sync(0xffffffffu, value, 0, 8) / count);
+    const float mean = float(count == 8 ? value * 0.125 : value / count);
+    return __shfl_sync(0xffffffffu, mean, 0, 8);
 }
 
-static __device__ void bada_writeback(void * dst, ggml_type type, float value, int64_t pos, int64_t n) {
+template<typename index_t>
+static __device__ void bada_writeback(void * dst, ggml_type type, float value, index_t pos, index_t n) {
     if (!dst) {
         return;
     }
@@ -47,10 +59,8 @@ static __device__ void bada_writeback(void * dst, ggml_type type, float value, i
         for (int d = 16; d; d >>= 1) {
             amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, d));
         }
-        int first = fabsf(value) == amax ? lane : 32;
-        for (int d = 16; d; d >>= 1) {
-            first = min(first, __shfl_xor_sync(0xffffffffu, first, d));
-        }
+        const unsigned matches = __ballot_sync(0xffffffffu, fabsf(value) == amax);
+        const int first = __clz(__brev(matches));
         const float vmax = amax > 0 ? __shfl_sync(0xffffffffu, value, first) : 0;
         const float scale = vmax / (type == GGML_TYPE_Q4_0 ? -8.0f : -128.0f);
         const float inv = scale ? 1.0f / scale : 0;
@@ -102,26 +112,34 @@ static __device__ void bada_writeback(void * dst, ggml_type type, float value, i
     }
 }
 
+template<bool dense_q4>
 static __global__ void bada_step_kernel(
         float * w, const void * gradient, uint8_t * momentum, uint8_t * statistic,
-        int64_t n, int64_t step, float lr, float wd, float beta1, float beta2,
-        float eps, float gclip, float bc1, float bc2, float previous_bc, uint32_t stream_id, const float * pars, ggml_type gradient_type, void * output, ggml_type output_type) {
+        int64_t n64, int64_t step, float lr, float wd, float beta1, float beta2,
+        float eps, float gclip, float bc1, float bc2, float previous_bc, uint32_t stream_id, const float * pars, ggml_type gradient_type, void * output, ggml_type output_type, const float * gradient_add) {
+    using index_t = std::conditional_t<dense_q4, uint32_t, int64_t>;
+    const index_t n = n64;
     if (pars) {
         lr = pars[0]; beta1 = pars[1]; beta2 = pars[2]; eps = pars[3]; wd = pars[4];
         bc1 = pars[5]; bc2 = pars[6]; gclip = pars[7]; previous_bc = pars[8]; step = int64_t(pars[9]);
     }
+    if constexpr (dense_q4) {
+        gradient_type = GGML_TYPE_F32;
+        output_type = GGML_TYPE_Q4_0;
+        gradient_add = nullptr;
+    }
     const int lane = threadIdx.x & 31;
-    const int64_t block = int64_t(blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32;
+    const index_t block = index_t(blockIdx.x) * (blockDim.x / 32) + threadIdx.x / 32;
     if (block * 32 >= n) {
         return;
     }
-    const int64_t pos = block * 32 + lane;
-    const int64_t group = pos / 8;
-    const int count = int(min(int64_t(8), n - (pos / 8) * 8));
-    const bool valid = pos < n;
+    const index_t pos = block * 32 + lane;
+    const index_t group = pos / 8;
+    const int count = dense_q4 ? 8 : int(min(int64_t(8), int64_t(n) - int64_t(pos / 8)*8));
+    const bool valid = dense_q4 || pos < n;
     uint8_t * packed = momentum + block * 18;
     const int code = (packed[2 + lane % 16] >> (lane >= 16 ? 4 : 0)) & 15;
-    const float old = step % 120 == 0 ? 0.0f : bada_hread(packed) * float(code - 8);
+    const float old = step % 120 == 0 ? 0.0f : bada_hread<dense_q4>(packed) * float(code - 8);
     float g = 0;
     if (valid) {
         if (gradient_type == GGML_TYPE_Q8_0) {
@@ -129,6 +147,9 @@ static __global__ void bada_step_kernel(
             g = __half2float(q.d) * q.qs[lane];
         } else {
             g = ((const float *) gradient)[pos];
+            if (gradient_add) {
+                g += gradient_add[pos];
+            }
         }
     }
     g = isfinite(g) ? g : 0.0f;
@@ -136,7 +157,9 @@ static __global__ void bada_step_kernel(
         g = fminf(gclip, fmaxf(-gclip, g));
     }
     const float m = valid ? beta1 * old + (1 - beta1) * g : 0.0f;
-    if (__any_sync(0xffffffffu, valid && (!isfinite(g * g) || !isfinite(m) || fabsf(m) > 524032.0f))) {
+    const bool invalid_gradient = (__float_as_uint(g*g) & 0x7fffffffu) >= 0x7f800000u;
+    const bool invalid_momentum = (__float_as_uint(m) & 0x7fffffffu) > __float_as_uint(524032.0f);
+    if (__any_sync(0xffffffffu, valid && (invalid_gradient || invalid_momentum))) {
         bada_writeback(output, output_type, valid ? w[pos] : 0, pos, n);
         return;
     }
@@ -146,13 +169,12 @@ static __global__ void bada_step_kernel(
     const float M = bada_mean(valid ? double(mh) * mh : 0, max(count, 1));
     float raw = 0;
     if ((lane & 7) == 0 && valid) {
-        raw = beta2 * (bada_hread(statistic + group * 2) / 65536.0f) + (1 - beta2) * (.5f * (X + M));
+        raw = beta2 * (bada_hread<dense_q4>(statistic + group * 2) / 65536.0f) + (1 - beta2) * (.5f * (X + M));
         float dithered = raw + (bada_random(uint32_t(group), uint32_t(step), stream_id) - .5f) * fmaxf(fabsf(raw) * 0x1p-10f, 0x1p-40f);
         uint8_t * dst = statistic + group * 2;
-        bada_hwrite(dst, fminf(65504.0f, fmaxf(0.0f, dithered * 65536.0f)));
-        if (dithered > 0 && bada_hread(dst) == 0) {
-            bada_hwrite(dst, 0x1p-24f);
-        }
+        const half rounded = __float2half_rn(fminf(65504.0f, fmaxf(0.0f, dithered * 65536.0f)));
+        const float stored = dithered > 0 && __half2float(rounded) == 0 ? 0x1p-24f : __half2float(rounded);
+        bada_hwrite<dense_q4>(dst, stored);
     }
     raw = __shfl_sync(0xffffffffu, raw, 0, 8);
     const float Vh = raw / bc2;
@@ -187,17 +209,15 @@ static __global__ void bada_step_kernel(
     for (int d = 16; d; d >>= 1) {
         mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, d));
     }
-    int first = fabsf(m) == mx ? lane : 32;
-    for (int d = 16; d; d >>= 1) {
-        first = min(first, __shfl_xor_sync(0xffffffffu, first, d));
-    }
+    const unsigned matches = __ballot_sync(0xffffffffu, fabsf(m) == mx);
+    const int first = __clz(__brev(matches));
     const float scale = __shfl_sync(0xffffffffu, m, first) / -8.0f;
     const float inv = scale ? 1.0f / scale : 0.0f;
     const int q = max(0, min(15, int(m * inv + 8 + .5f)));
     const int other = __shfl_sync(0xffffffffu, q, (lane + 16) & 31);
     __syncwarp();
     if (lane == 0) {
-        bada_hwrite(packed, scale);
+        bada_hwrite<dense_q4>(packed, scale);
     }
     if (lane < 16) {
         packed[2 + lane] = uint8_t(q | (other << 4));
@@ -214,13 +234,18 @@ extern "C" int ggml_cuda_bada_step(
     float bc1 = float(1.0 - std::pow(double(beta1), double(step)));
     float bc2 = float(1.0 - std::pow(double(beta2), double(step)));
     float previous_bc = step > 1 ? float(1.0 - std::pow(double(beta1), double(step - 1))) : 1.0f;
-    bada_step_kernel<<<unsigned((n + 127) / 128), 128, 0, stream>>>(w, g, m, v, n, step, lr, wd, beta1, beta2, eps, gclip, bc1, bc2, previous_bc, stream_id, nullptr, GGML_TYPE_F32, nullptr, GGML_TYPE_F32);
+    bada_step_kernel<false><<<unsigned((n + 127) / 128), 128, 0, stream>>>(w, g, m, v, n, step, lr, wd, beta1, beta2, eps, gclip, bc1, bc2, previous_bc, stream_id, nullptr, GGML_TYPE_F32, nullptr, GGML_TYPE_F32, nullptr);
     return int(cudaGetLastError());
 }
 
 void ggml_cuda_bada_step_graph(float * w, const void * g, uint8_t * m, uint8_t * v, int64_t n, const float * pars, cudaStream_t stream,
-        ggml_type gradient_type, void * output, ggml_type output_type) {
-    bada_step_kernel<<<unsigned((n + 127) / 128), 128, 0, stream>>>(w, g, m, v, n, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, pars, gradient_type, output, output_type);
+        ggml_type gradient_type, void * output, ggml_type output_type, const float * gradient_add) {
+    if (gradient_type == GGML_TYPE_F32 && output && output_type == GGML_TYPE_Q4_0 && !gradient_add && n > 0 && n <= UINT32_MAX && n%32 == 0 &&
+            (reinterpret_cast<uintptr_t>(m) | reinterpret_cast<uintptr_t>(v))%2 == 0) {
+        bada_step_kernel<true><<<unsigned((n + 127) / 128), 128, 0, stream>>>(w, g, m, v, n, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, pars, gradient_type, output, output_type, gradient_add);
+    } else {
+        bada_step_kernel<false><<<unsigned((n + 127) / 128), 128, 0, stream>>>(w, g, m, v, n, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, pars, gradient_type, output, output_type, gradient_add);
+    }
 }
 
 

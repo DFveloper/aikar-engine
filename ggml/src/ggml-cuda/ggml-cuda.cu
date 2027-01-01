@@ -4367,7 +4367,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return op->src[1]->ne[0] <= 4096;
         case GGML_OP_MUL_MAT_ID_BACK:
             return op->type == GGML_TYPE_F32
-                && (op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_Q4_0 || op->src[0]->type == GGML_TYPE_Q4_1 || op->src[0]->type == GGML_TYPE_Q8_0)
+                && (op->src[0]->type == GGML_TYPE_NVFP4 || op->src[0]->type == GGML_TYPE_MXFP4 || op->src[0]->type == GGML_TYPE_Q4_0 || op->src[0]->type == GGML_TYPE_Q4_1 || op->src[0]->type == GGML_TYPE_Q8_0)
                 && ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op)
                 && op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_I32;
         case GGML_OP_OUT_PROD_ID:

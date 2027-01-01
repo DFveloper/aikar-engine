@@ -1,0 +1,809 @@
+{
+  "gpu": "Tesla V100-SXM2-16GB",
+  "ncu": "2024.1.1",
+  "tokens": 256,
+  "columns_reduction": [
+    [
+      704,
+      2816
+    ],
+    [
+      2816,
+      704
+    ]
+  ],
+  "conditions": {
+    "control": [
+      {
+        "kernel": "mul_mat_id_back_pack_grad(const float *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(512, 1, 1)",
+        "time_us": 51.616,
+        "sm_sol_pct": 8.771449,
+        "dram_sol_pct": 68.898106,
+        "tensor_pct": 0.0,
+        "warp_instructions": 1810432,
+        "registers": 16,
+        "eligible_warps_per_active_cycle": 0.13545,
+        "issued_warps_per_active_cycle_rounded": 0.1,
+        "stall_pct_derived": {
+          "barrier": 0.0,
+          "mio_throttle": 0.6021831417738832,
+          "short_scoreboard": 1.359976571621041,
+          "long_scoreboard": 90.54280821783368
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 309248,
+          "SHFL": 2048,
+          "S2R": 4096,
+          "SHF": 2048,
+          "ISETP": 104448,
+          "EXIT": 8192,
+          "LDG": 96256,
+          "LOP3": 4096,
+          "I2F": 2048,
+          "MUFU": 2048,
+          "IADD3": 278528,
+          "F2I": 2048,
+          "LEA": 362496,
+          "FSEL": 2048,
+          "FMUL": 180224,
+          "F2F": 180224,
+          "PRMT": 90112,
+          "STG": 90112,
+          "BRA": 90112,
+          "NOP": 0
+        }
+      },
+      {
+        "kernel": "void mul_mat_id_back_baseline<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(11, 192, 1)",
+        "time_us": 442.592,
+        "sm_sol_pct": 44.501832,
+        "dram_sol_pct": 30.898864,
+        "tensor_pct": 29.231018,
+        "warp_instructions": 86008274,
+        "registers": 79,
+        "eligible_warps_per_active_cycle": 1.161968,
+        "issued_warps_per_active_cycle_rounded": 0.48,
+        "stall_pct_derived": {
+          "barrier": 20.092130073625093,
+          "mio_throttle": 21.450601170666136,
+          "short_scoreboard": 8.208157810919257,
+          "long_scoreboard": 6.8015684925677355
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 16314749,
+          "SHFL": 8448,
+          "S2R": 462132,
+          "LDG": 4431537,
+          "ISETP": 1561582,
+          "EXIT": 13596,
+          "LEA": 55440,
+          "BMOV": 88374,
+          "BSSY": 88374,
+          "PLOP3": 5412,
+          "BRA": 615714,
+          "IADD3": 3806319,
+          "BSYNC": 90068,
+          "SEL": 896709,
+          "LOP3": 6385764,
+          "SHF": 3121371,
+          "STS": 2729991,
+          "NOP": 897996,
+          "BAR": 897996,
+          "B2R": 5148,
+          "LDS": 7199566,
+          "WARPSYNC": 5016,
+          "HMUL2": 4414080,
+          "PRMT": 3531264,
+          "CS2R": 40128,
+          "HMMA": 28250112,
+          "FMUL": 44638,
+          "STG": 46750
+        }
+      },
+      {
+        "kernel": "mul_mat_id_back_pack_grad(const float *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(512, 1, 1)",
+        "time_us": 15.296,
+        "sm_sol_pct": 10.473495,
+        "dram_sol_pct": 45.633504,
+        "tensor_pct": 0.0,
+        "warp_instructions": 526336,
+        "registers": 16,
+        "eligible_warps_per_active_cycle": 0.173105,
+        "issued_warps_per_active_cycle_rounded": 0.13,
+        "stall_pct_derived": {
+          "barrier": 0.0,
+          "mio_throttle": 0.6994126537427996,
+          "short_scoreboard": 1.9250004534706406,
+          "long_scoreboard": 83.58587829120837
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 106496,
+          "SHFL": 2048,
+          "S2R": 4096,
+          "SHF": 2048,
+          "ISETP": 36864,
+          "EXIT": 8192,
+          "LDG": 28672,
+          "LOP3": 4096,
+          "I2F": 2048,
+          "MUFU": 2048,
+          "IADD3": 75776,
+          "F2I": 2048,
+          "LEA": 92160,
+          "FSEL": 2048,
+          "FMUL": 45056,
+          "F2F": 45056,
+          "PRMT": 22528,
+          "STG": 22528,
+          "BRA": 22528,
+          "NOP": 0
+        }
+      },
+      {
+        "kernel": "void mul_mat_id_back_baseline<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(44, 192, 1)",
+        "time_us": 447.68,
+        "sm_sol_pct": 49.593314,
+        "dram_sol_pct": 27.448882,
+        "tensor_pct": 30.312084,
+        "warp_instructions": 92430536,
+        "registers": 79,
+        "eligible_warps_per_active_cycle": 1.214843,
+        "issued_warps_per_active_cycle_rounded": 0.5,
+        "stall_pct_derived": {
+          "barrier": 19.347946080982243,
+          "mio_throttle": 18.719054573846563,
+          "short_scoreboard": 9.18347818927257,
+          "long_scoreboard": 8.72137184531479
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 17586932,
+          "SHFL": 33792,
+          "S2R": 524304,
+          "LDG": 4483908,
+          "ISETP": 2273656,
+          "EXIT": 54384,
+          "LEA": 221760,
+          "BMOV": 353496,
+          "BSSY": 353496,
+          "PLOP3": 21648,
+          "BRA": 1138632,
+          "IADD3": 4631484,
+          "BSYNC": 360272,
+          "SEL": 938388,
+          "LOP3": 7003920,
+          "SHF": 3215916,
+          "STS": 2974620,
+          "NOP": 943536,
+          "BAR": 943536,
+          "B2R": 20592,
+          "LDS": 7610680,
+          "WARPSYNC": 20064,
+          "HMUL2": 4414080,
+          "PRMT": 3531264,
+          "CS2R": 160512,
+          "HMMA": 28250112,
+          "FMUL": 178552,
+          "STG": 187000
+        }
+      }
+    ],
+    "cache": [
+      {
+        "kernel": "bada_direct::pack_gradient_k4(const float *, const int *, const int *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(44, 192, 1)",
+        "time_us": 66.56,
+        "sm_sol_pct": 16.207695,
+        "dram_sol_pct": 69.614825,
+        "tensor_pct": 0.0,
+        "warp_instructions": 4373644,
+        "registers": 24,
+        "eligible_warps_per_active_cycle": 0.338403,
+        "issued_warps_per_active_cycle_rounded": 0.17,
+        "stall_pct_derived": {
+          "barrier": 0.0,
+          "mio_throttle": 0.23908668164891642,
+          "short_scoreboard": 0.873807205465121,
+          "long_scoreboard": 93.1402491616307
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 1139072,
+          "SHFL": 33792,
+          "S2R": 74976,
+          "LDG": 287936,
+          "ISETP": 253792,
+          "EXIT": 136752,
+          "LEA": 394768,
+          "IADD3": 508288,
+          "BMOV": 41184,
+          "BSSY": 41184,
+          "SHF": 41184,
+          "LOP3": 106480,
+          "CS2R": 144144,
+          "BRA": 41184,
+          "I2F": 24112,
+          "MUFU": 24112,
+          "F2I": 24112,
+          "FSEL": 24112,
+          "BSYNC": 44044,
+          "FMUL": 329472,
+          "F2F": 329472,
+          "PRMT": 164736,
+          "STG": 164736,
+          "NOP": 0
+        }
+      },
+      {
+        "kernel": "void mul_mat_id_back_fused<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(11, 192, 1)",
+        "time_us": 308.16,
+        "sm_sol_pct": 54.002047,
+        "dram_sol_pct": 44.338029,
+        "tensor_pct": 42.530533,
+        "warp_instructions": 71733717,
+        "registers": 79,
+        "eligible_warps_per_active_cycle": 1.334561,
+        "issued_warps_per_active_cycle_rounded": 0.57,
+        "stall_pct_derived": {
+          "barrier": 2.1351736432328767,
+          "mio_throttle": 0.006404423631415819,
+          "short_scoreboard": 0.43068957600394353,
+          "long_scoreboard": 38.043869563309045
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 7080293,
+          "SHFL": 8448,
+          "S2R": 68398,
+          "LDG": 6193308,
+          "ISETP": 678766,
+          "EXIT": 13596,
+          "BMOV": 88374,
+          "BSSY": 88374,
+          "PLOP3": 5412,
+          "BRA": 625746,
+          "LEA": 985710,
+          "IADD3": 1634391,
+          "BSYNC": 90068,
+          "SEL": 8877,
+          "LOP3": 10880100,
+          "SHF": 56595,
+          "STS": 81543,
+          "NOP": 10164,
+          "BAR": 10164,
+          "B2R": 5148,
+          "CS2R": 80256,
+          "BREV": 1765632,
+          "PRMT": 5296896,
+          "HMUL2": 7062528,
+          "WARPSYNC": 446424,
+          "HMMA": 28250112,
+          "LDS": 127006,
+          "FMUL": 44638,
+          "STG": 46750
+        }
+      },
+      {
+        "kernel": "bada_direct::pack_gradient_k4(const float *, const int *, const int *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(11, 192, 1)",
+        "time_us": 20.544,
+        "sm_sol_pct": 16.541186,
+        "dram_sol_pct": 46.186632,
+        "tensor_pct": 0.0,
+        "warp_instructions": 1093411,
+        "registers": 24,
+        "eligible_warps_per_active_cycle": 0.413303,
+        "issued_warps_per_active_cycle_rounded": 0.2,
+        "stall_pct_derived": {
+          "barrier": 0.0,
+          "mio_throttle": 0.315816948110189,
+          "short_scoreboard": 1.3541230273723546,
+          "long_scoreboard": 85.84559456095094
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 284768,
+          "SHFL": 8448,
+          "S2R": 18744,
+          "LDG": 71984,
+          "ISETP": 63448,
+          "EXIT": 34188,
+          "LEA": 98692,
+          "IADD3": 127072,
+          "BMOV": 10296,
+          "BSSY": 10296,
+          "SHF": 10296,
+          "LOP3": 26620,
+          "CS2R": 36036,
+          "BRA": 10296,
+          "I2F": 6028,
+          "MUFU": 6028,
+          "F2I": 6028,
+          "FSEL": 6028,
+          "BSYNC": 11011,
+          "FMUL": 82368,
+          "F2F": 82368,
+          "PRMT": 41184,
+          "STG": 41184,
+          "NOP": 0
+        }
+      },
+      {
+        "kernel": "void mul_mat_id_back_fused<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(44, 192, 1)",
+        "time_us": 335.648,
+        "sm_sol_pct": 57.124114,
+        "dram_sol_pct": 40.644068,
+        "tensor_pct": 40.836067,
+        "warp_instructions": 79031700,
+        "registers": 79,
+        "eligible_warps_per_active_cycle": 1.331359,
+        "issued_warps_per_active_cycle_rounded": 0.58,
+        "stall_pct_derived": {
+          "barrier": 5.255775213276232,
+          "mio_throttle": 0.03863453604079346,
+          "short_scoreboard": 1.4690846819620669,
+          "long_scoreboard": 36.81738335847621
+        },
+        "opcode_warp_instructions": {
+          "IMAD": 8457812,
+          "SHFL": 33792,
+          "S2R": 273592,
+          "LDG": 6234096,
+          "ISETP": 1390840,
+          "EXIT": 54384,
+          "BMOV": 353496,
+          "BSSY": 353496,
+          "PLOP3": 21648,
+          "BRA": 1178760,
+          "LEA": 1294392,
+          "IADD3": 2564892,
+          "BSYNC": 360272,
+          "SEL": 35508,
+          "LOP3": 11739024,
+          "SHF": 226380,
+          "STS": 326172,
+          "NOP": 40656,
+          "BAR": 40656,
+          "B2R": 20592,
+          "CS2R": 321024,
+          "BREV": 1765632,
+          "PRMT": 5296896,
+          "HMUL2": 7062528,
+          "WARPSYNC": 461472,
+          "HMMA": 28250112,
+          "LDS": 508024,
+          "FMUL": 178552,
+          "STG": 187000
+        }
+      }
+    ],
+    "raw2": [
+      {
+        "grid": "(11, 192, 1)",
+        "time_us": 392.16,
+        "registers": 80,
+        "warp_instructions": 102627261,
+        "sm_sol_pct": 62.739274,
+        "tensor_pct": 34.538038,
+        "long_scoreboard_pct_derived": 30.189410568911708,
+        "opcode_warp_instructions": {
+          "IMAD": 17533637,
+          "SHFL": 8448,
+          "S2R": 1823998,
+          "LDG": 6193308,
+          "ISETP": 1561582,
+          "EXIT": 13596,
+          "BMOV": 524766,
+          "BSSY": 524766,
+          "PLOP3": 5412,
+          "BRA": 1498530,
+          "LEA": 6182286,
+          "IADD3": 5988279,
+          "BSYNC": 526460,
+          "SEL": 13893,
+          "LOP3": 15198876,
+          "SHF": 929379,
+          "STS": 81543,
+          "NOP": 10164,
+          "BAR": 10164,
+          "B2R": 5148,
+          "CS2R": 953040,
+          "PRMT": 5296896,
+          "BREV": 1765632,
+          "HMUL2": 7062528,
+          "WARPSYNC": 446424,
+          "HMMA": 28250112,
+          "LDS": 127006,
+          "FMUL": 44638,
+          "STG": 46750
+        }
+      },
+      {
+        "grid": "(44, 192, 1)",
+        "time_us": 407.872,
+        "registers": 80,
+        "warp_instructions": 108585972,
+        "sm_sol_pct": 64.385819,
+        "tensor_pct": 33.500065,
+        "long_scoreboard_pct_derived": 31.20862056806509,
+        "opcode_warp_instructions": {
+          "IMAD": 18489812,
+          "SHFL": 33792,
+          "S2R": 1999096,
+          "LDG": 6234096,
+          "ISETP": 2273656,
+          "EXIT": 54384,
+          "BMOV": 774840,
+          "BSSY": 774840,
+          "PLOP3": 21648,
+          "BRA": 2021448,
+          "LEA": 6190008,
+          "IADD3": 6738204,
+          "BSYNC": 781616,
+          "SEL": 55572,
+          "LOP3": 15771888,
+          "SHF": 1069068,
+          "STS": 326172,
+          "NOP": 40656,
+          "BAR": 40656,
+          "B2R": 20592,
+          "CS2R": 1163712,
+          "PRMT": 5296896,
+          "BREV": 1765632,
+          "HMUL2": 7062528,
+          "WARPSYNC": 461472,
+          "HMMA": 28250112,
+          "LDS": 508024,
+          "FMUL": 178552,
+          "STG": 187000
+        }
+      }
+    ],
+    "raw2-r5": [
+      {
+        "grid": "(11, 192, 1)",
+        "time_us": 423.2,
+        "registers": 91,
+        "warp_instructions": 100420353,
+        "sm_sol_pct": 56.963337,
+        "tensor_pct": 32.048102,
+        "long_scoreboard_pct_derived": 31.052105713288967,
+        "opcode_warp_instructions": {
+          "IMAD": 16214561,
+          "SHFL": 8448,
+          "S2R": 941182,
+          "LDG": 6193308,
+          "ISETP": 1561582,
+          "EXIT": 13596,
+          "BMOV": 524766,
+          "BSSY": 524766,
+          "PLOP3": 5412,
+          "BRA": 1498530,
+          "LEA": 6182286,
+          "IADD3": 5988279,
+          "BSYNC": 526460,
+          "SEL": 13893,
+          "LOP3": 15198876,
+          "SHF": 487971,
+          "STS": 81543,
+          "NOP": 10164,
+          "BAR": 10164,
+          "B2R": 5148,
+          "CS2R": 1389432,
+          "PRMT": 5296896,
+          "BREV": 1765632,
+          "HMUL2": 7062528,
+          "WARPSYNC": 446424,
+          "HMMA": 28250112,
+          "LDS": 127006,
+          "FMUL": 44638,
+          "STG": 46750
+        }
+      },
+      {
+        "grid": "(44, 192, 1)",
+        "time_us": 422.368,
+        "registers": 91,
+        "warp_instructions": 106379460,
+        "sm_sol_pct": 60.419364,
+        "tensor_pct": 32.08814,
+        "long_scoreboard_pct_derived": 32.988423907290446,
+        "opcode_warp_instructions": {
+          "IMAD": 17186180,
+          "SHFL": 33792,
+          "S2R": 1116280,
+          "LDG": 6234096,
+          "ISETP": 2273656,
+          "EXIT": 54384,
+          "BMOV": 774840,
+          "BSSY": 774840,
+          "PLOP3": 21648,
+          "BRA": 2021448,
+          "LEA": 6190008,
+          "IADD3": 6738204,
+          "BSYNC": 781616,
+          "SEL": 55572,
+          "LOP3": 15771888,
+          "SHF": 627660,
+          "STS": 326172,
+          "NOP": 40656,
+          "BAR": 40656,
+          "B2R": 20592,
+          "CS2R": 1585056,
+          "PRMT": 5296896,
+          "BREV": 1765632,
+          "HMUL2": 7062528,
+          "WARPSYNC": 461472,
+          "HMMA": 28250112,
+          "LDS": 508024,
+          "FMUL": 178552,
+          "STG": 187000
+        }
+      }
+    ]
+  },
+  "net_savings_us": [
+    119.48799999999994,
+    106.78399999999999
+  ],
+  "date": "2027-01-01",
+  "driver": "580.196.11",
+  "cuda_runtime": "12.4",
+  "cuda_compiler": "12.9.2",
+  "clock_control": "ncu default",
+  "build": "/home/user/aikar-engine/build",
+  "build_features": {
+    "flash_attention_compiled": true,
+    "nccl_compiled": true,
+    "flash_attention_runtime": false
+  },
+  "notes": [
+    "Single NCU replay sample per launch; these are not confidence intervals.",
+    "Source counters sum to the reported executed warp instructions.",
+    "Stall percentages are derived as per-issue stall ratio / average warp latency per issue x 100.",
+    "Kernel times exclude one-time weight conversion; E2E includes conversion.",
+    "Cache is restricted to one frozen-model lifetime per process; address reuse across test cases is unsafe."
+  ],
+  "source_sha256": {
+    "ggml/src/ggml-cuda/out-prod.cu": "209b28e084477d47d2ffff2368fb0cd8c57420b0a9f4e1edef332e4aad2960a6",
+    "benches/bada-e2e/direct-cache.patch": "f001519b3f6066288d272c93100712d219eaa9b5a39806c11ae35afdcba7c523",
+    "benches/bada-e2e/direct-layout.cuh": "fb4eea05dcde3ea25b304be95e554eeb57051b51d97ca59c3937febf3c7a29b4",
+    "benches/bada-e2e/build-direct.py": "cf3b9dccd7921dca3550442379e2ab86b0e1285ce96fb289ec0e731586ee6d51"
+  },
+  "tests": {
+    "control_single_process": {
+      "passed": 82,
+      "total": 82
+    },
+    "cache_single_process": {
+      "passed": 80,
+      "total": 82,
+      "failure": "Stale packed weights after tensor/data addresses are reused across cases."
+    },
+    "cache_fresh_process_per_nvfp4_case": {
+      "passed": 40,
+      "total": 40,
+      "cases_with_native_cache_allocation": 6
+    }
+  },
+  "e2e": {
+    "measurement_dates_kst": [
+      "2027-01-01",
+      "2027-01-02"
+    ],
+    "steps_per_process": 64,
+    "epochs": 8,
+    "input_tokens_per_process": 16384,
+    "supervised_tokens_per_process": 7000,
+    "runs": [
+      {
+        "label": "control-a",
+        "training_s": 49.385015,
+        "process_s": 85.08276952499727,
+        "losses": [
+          "1.30291432",
+          "1.30938254",
+          "1.29172990",
+          "1.29803261",
+          "1.26994683",
+          "1.23232055",
+          "1.18573260",
+          "1.12584574"
+        ]
+      },
+      {
+        "label": "cache-a",
+        "training_s": 49.601889,
+        "process_s": 73.55706507300056,
+        "losses": [
+          "1.30291432",
+          "1.30938254",
+          "1.29172990",
+          "1.29803261",
+          "1.26994683",
+          "1.23232055",
+          "1.18573260",
+          "1.12584574"
+        ]
+      },
+      {
+        "label": "cache-b",
+        "training_s": 48.941792,
+        "process_s": 72.28671958400082,
+        "losses": [
+          "1.30291432",
+          "1.30938254",
+          "1.29172990",
+          "1.29803261",
+          "1.26994683",
+          "1.23232055",
+          "1.18573260",
+          "1.12584574"
+        ]
+      },
+      {
+        "label": "control-b",
+        "training_s": 48.958771,
+        "process_s": 72.60997237500123,
+        "losses": [
+          "1.30291432",
+          "1.30938254",
+          "1.29172990",
+          "1.29803261",
+          "1.26994683",
+          "1.23232055",
+          "1.18573260",
+          "1.12584574"
+        ]
+      }
+    ],
+    "control_mean_training_s": 49.171893,
+    "cache_mean_training_s": 49.271840499999996,
+    "cache_training_time_change_pct": 0.20326144450042438,
+    "established_improvement": false,
+    "cache_entries": {
+      "cache-a": {
+        "1": {
+          "count": 13,
+          "bytes": 2061762560,
+          "down": 5,
+          "up_or_gate": 8
+        },
+        "0": {
+          "count": 11,
+          "bytes": 1744568320,
+          "down": 4,
+          "up_or_gate": 7
+        }
+      },
+      "cache-b": {
+        "1": {
+          "count": 13,
+          "bytes": 2061762560,
+          "down": 5,
+          "up_or_gate": 8
+        },
+        "0": {
+          "count": 11,
+          "bytes": 1744568320,
+          "down": 4,
+          "up_or_gate": 7
+        }
+      }
+    },
+    "checkpoint": {
+      "state": {
+        "training.optimizer.step": 64,
+        "training.scheduler.step": 64,
+        "training.dataset.epoch": 8
+      },
+      "source_metadata_keys": 55,
+      "tensors": [
+        {
+          "name": "blk.0.ffn_down_exps.weight",
+          "equal": true,
+          "bytes": 142737408
+        },
+        {
+          "name": "blk.29.attn_q.weight",
+          "equal": false,
+          "bytes": 12976128
+        }
+      ]
+    },
+    "notes": [
+      "Training time sums eight complete epoch intervals, including first-use conversion.",
+      "No overlapping GPU work, compilation or large checkpoint inspection during timed children.",
+      "Checkpoint verification ran between cache-b and control-b.",
+      "The current checkpoint stores optimizer metadata in the .qat-state.gguf sidecar.",
+      "An earlier sequence interrupted at step 54 of cache-b was excluded; all four listed runs are from the fresh comparison.",
+      "The two conditions have overlapping ranges and only two observations each.",
+      "Whole-process time includes model load, export and cleanup; it is not used to claim a GPU optimization gain."
+    ]
+  },
+  "hbm": {
+    "control": [
+      {
+        "kernel": "mul_mat_id_back_pack_grad(const float *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(512, 1, 1)",
+        "time_us": 51.744,
+        "read_bytes": 23088064,
+        "write_bytes": 9283456
+      },
+      {
+        "kernel": "void mul_mat_id_back_baseline<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(11, 192, 1)",
+        "time_us": 465.184,
+        "read_bytes": 145503424,
+        "write_bytes": 5057824
+      },
+      {
+        "kernel": "mul_mat_id_back_pack_grad(const float *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(512, 1, 1)",
+        "time_us": 12.512,
+        "read_bytes": 5783840,
+        "write_bytes": 471040
+      },
+      {
+        "kernel": "void mul_mat_id_back_baseline<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(44, 192, 1)",
+        "time_us": 448.512,
+        "read_bytes": 88865664,
+        "write_bytes": 21558080
+      }
+    ],
+    "cache": [
+      {
+        "kernel": "bada_direct::pack_gradient_k4(const float *, const int *, const int *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(44, 192, 1)",
+        "time_us": 65.12,
+        "read_bytes": 23105888,
+        "write_bytes": 19285248
+      },
+      {
+        "kernel": "void mul_mat_id_back_fused<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(11, 192, 1)",
+        "time_us": 306.72,
+        "read_bytes": 119124864,
+        "write_bytes": 4225120
+      },
+      {
+        "kernel": "bada_direct::pack_gradient_k4(const float *, const int *, const int *, const int *, const int *, const int *, __half *, unsigned int, unsigned int, unsigned int, unsigned int)",
+        "grid": "(11, 192, 1)",
+        "time_us": 17.408,
+        "read_bytes": 5786080,
+        "write_bytes": 2935776
+      },
+      {
+        "kernel": "void mul_mat_id_back_fused<(ggml_type)40, (int)32, (bool)1, (bool)1>(const void *, const float *, const int *, const int *, const int *, const int *, const int *, const int *, float *, long, long, long, long, long, long)",
+        "grid": "(44, 192, 1)",
+        "time_us": 332.16,
+        "read_bytes": 100943296,
+        "write_bytes": 21635168
+      }
+    ],
+    "pair_counter_sums": {
+      "control": [
+        182932768,
+        116678624
+      ],
+      "cache": [
+        165741120,
+        131300320
+      ]
+    },
+    "pair_change_pct": [
+      -9.397795806599285,
+      12.531597904342796
+    ],
+    "date_kst": "2027-01-02",
+    "notes": [
+      "Separate one-pass NCU measurements with default cache control; not the earlier 20-pass scheduler samples.",
+      "Pair sums add physical read/write counters of the selected producer and consumer launches.",
+      "These are replay launch samples, not a complete E2E traffic accounting; deferred L2 writeback and traffic between replays may be outside the counted launches.",
+      "Weight conversion is excluded from these per-launch counters and included in the training comparison."
+    ]
+  }
+}

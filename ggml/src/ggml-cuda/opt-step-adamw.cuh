@@ -14,9 +14,9 @@ struct ggml_cuda_optimizer_event_timer {
     const char * mode;
     int64_t elements;
 
-    ggml_cuda_optimizer_event_timer(cudaStream_t stream_, const ggml_tensor * op, bool writeback = false) : stream(stream_), elements(ggml_nelements(op)) {
+    ggml_cuda_optimizer_event_timer(cudaStream_t stream_, const ggml_tensor * op, bool writeback = false, bool gradient_sum = false) : stream(stream_), elements(ggml_nelements(op)) {
         static const bool enabled = std::getenv("GGML_OPT_PROFILE") != nullptr;
-        mode = op->src[2]->type == GGML_TYPE_Q4_0 ? (writeback ? "bada_fused" : "bada") : op->src[2]->type == GGML_TYPE_Q8_0 ? "adamw_q8_0" : "adamw";
+        mode = gradient_sum ? (writeback ? "bada_add_fused" : "bada_add") : op->src[2]->type == GGML_TYPE_Q4_0 ? (writeback ? "bada_fused" : "bada") : op->src[2]->type == GGML_TYPE_Q8_0 ? "adamw_q8_0" : "adamw";
         if (!enabled) {
             return;
         }

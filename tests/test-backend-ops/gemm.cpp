@@ -1112,6 +1112,43 @@ struct test_mul_mat_id_back : public test_mul_mat_id_dup {
     }
 };
 
+struct test_mul_mat_id_back_nvfp4_subnormal : public test_mul_mat_id_back {
+    test_mul_mat_id_back_nvfp4_subnormal() : test_mul_mat_id_back(GGML_TYPE_NVFP4, GGML_TYPE_F32, 128, 8, false, 35, 107, 704) {}
+    std::string vars() override { return test_mul_mat_id_back::vars() + ",subnormal=1"; }
+    double max_nmse_err() override { return 1e-10; }
+    void initialize_tensors(ggml_context * ctx) override {
+        test_mul_mat_id_back::initialize_tensors(ctx);
+        for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == GGML_TYPE_NVFP4 && !ggml_is_view_op(t->op)) {
+                const size_t block_bytes = ggml_type_size(t->type);
+                std::vector<uint8_t> data(ggml_nbytes(t));
+                for (size_t i = 0; i < data.size()/block_bytes; ++i) {
+                    const bool first_row = (i/(t->ne[0]/64))%t->ne[1] == 0;
+                    for (int j = 0; j < 4; ++j) data[i*block_bytes + j] = first_row ? j + 1 : 126;
+                    for (size_t j = 4; j < block_bytes; ++j) data[i*block_bytes + j] = uint8_t(17*j);
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, data.size());
+            }
+            if (std::strcmp(t->name, "grad") == 0) {
+                std::vector<float> data(ggml_nelements(t), 0.0f);
+                for (size_t i = 0; i < data.size(); i += t->ne[0]) data[i] = 1.0f;
+                ggml_backend_tensor_set(t, data.data(), 0, data.size()*sizeof(float));
+            }
+        }
+    }
+};
+
+struct test_mul_mat_id_back_strided_grad : public test_mul_mat_id_back {
+    using test_mul_mat_id_back::test_mul_mat_id_back;
+    std::string vars() override { return test_mul_mat_id_back::vars() + ",grad_strided=1"; }
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        auto * forward = test_mul_mat_id_dup::build_graph(ctx, ctx_weights);
+        auto * grad = ggml_permute(ctx, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_used, m, n), 1, 0, 2, 3);
+        ggml_set_name(grad, "grad");
+        return ggml_mul_mat_id_back(ctx, forward->src[0], grad, forward->src[2]);
+    }
+};
+
 struct test_mul_mat_id_back_balanced : public test_mul_mat_id_back {
     using test_mul_mat_id_back::test_mul_mat_id_back;
     std::string vars() override { return test_mul_mat_id::vars() + ",dup=0"; }
@@ -1124,8 +1161,8 @@ struct test_mul_mat_id_back_scaled : public test_mul_mat_id_back {
     const float gradient_scale;
     const float weight_scale;
     const bool masked;
-    test_mul_mat_id_back_scaled(float gradient_scale, float weight_scale = 1.0f, bool masked = false)
-        : test_mul_mat_id_back(GGML_TYPE_Q4_0, GGML_TYPE_F32, 37, 2, false, 35, 129, 96),
+    test_mul_mat_id_back_scaled(float gradient_scale, float weight_scale = 1.0f, bool masked = false, ggml_type type = GGML_TYPE_Q4_0, int64_t rows = 35, int64_t tokens = 129)
+        : test_mul_mat_id_back(type, GGML_TYPE_F32, 37, 2, false, rows, tokens, type == GGML_TYPE_NVFP4 ? 128 : 96),
           gradient_scale(gradient_scale), weight_scale(weight_scale), masked(masked) {}
     std::string vars() override {
         std::ostringstream out;
@@ -1136,7 +1173,7 @@ struct test_mul_mat_id_back_scaled : public test_mul_mat_id_back {
     void initialize_tensors(ggml_context * ctx) override {
         test_mul_mat_id_back::initialize_tensors(ctx);
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
-            if (t->type == GGML_TYPE_Q4_0 && !ggml_is_view_op(t->op)) {
+            if ((t->type == GGML_TYPE_Q4_0 || t->type == GGML_TYPE_NVFP4) && !ggml_is_view_op(t->op)) {
                 init_tensor_uniform(t, -weight_scale, weight_scale);
             }
             if (std::strcmp(t->name, "grad") != 0) continue;
@@ -2493,6 +2530,23 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
     test_cases.emplace_back(new test_mul_mat_id_grad(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 3, 2, 4));
 
+    for (const int64_t cols : { 64, 128, 256, 704 }) {
+        test_cases.emplace_back(new test_mul_mat_id_back(GGML_TYPE_NVFP4, GGML_TYPE_F32, 4, 2, false, 35, 3, cols));
+        test_cases.emplace_back(new test_mul_mat_id_back(GGML_TYPE_NVFP4, GGML_TYPE_F32, 4, 2, false, 35, 5, cols, 0, true, false, 1.0f));
+    }
+    test_cases.emplace_back(new test_mul_mat_id_back_nvfp4_subnormal());
+    test_cases.emplace_back(new test_mul_mat_id_back_strided_grad(GGML_TYPE_NVFP4, GGML_TYPE_F32, 128, 8, false, 35, 107, 704));
+    for (const int tokens : { 32, 107, 129, 256 }) {
+        for (const bool broadcast : { false, true }) {
+            test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_NVFP4, GGML_TYPE_F32, 128, 8, broadcast, 35, tokens, 704));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_NVFP4, GGML_TYPE_F32, 16, 8, false, 35, 256, 704));
+    test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_NVFP4, GGML_TYPE_F32, 128, 8, false, 2816, 107, 704));
+    test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_NVFP4, GGML_TYPE_F32, 128, 8, false, 704, 107, 2816));
+    for (const int tokens : { 512, 1024 }) {
+        test_cases.emplace_back(new test_mul_mat_id_back(GGML_TYPE_NVFP4, GGML_TYPE_F32, 37, 2, false, 35, tokens, 128));
+    }
     for (const auto type : { GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q8_0, GGML_TYPE_MXFP4 }) {
         for (const int64_t cols : { 32, 96, 256, 288, 704 }) {
             test_cases.emplace_back(new test_mul_mat_id_back(type, GGML_TYPE_F32, 4, 2, false, 35, 3, cols));
@@ -2507,6 +2561,19 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_0, GGML_TYPE_F32, 116, 8, broadcast, 64, 256, 96));
         test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_Q4_0, GGML_TYPE_F32, 116, 8, broadcast, 64, 256, 96));
     }
+    for (const float scale : { 0.0f, 1.0f, 1e-35f, 1e-20f, 1e20f }) {
+        test_cases.emplace_back(new test_mul_mat_id_back_scaled(scale, 1.0f, false, GGML_TYPE_NVFP4));
+    }
+    test_cases.emplace_back(new test_mul_mat_id_back_scaled(1.0f, 1.0f, true, GGML_TYPE_NVFP4));
+    for (float scale : { 0.0f, 1e-35f, 1e-20f, 1e20f }) {
+        test_cases.emplace_back(new test_mul_mat_id_back_scaled(scale, 1.0f, false, GGML_TYPE_NVFP4, 512));
+    }
+    test_cases.emplace_back(new test_mul_mat_id_back_scaled(1.0f, 1.0f, true, GGML_TYPE_NVFP4, 512));
+    test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_NVFP4, GGML_TYPE_F32, 128, 8, false, 64, 256, 704));
+    for (float scale : { 0.0f, 1e-35f, 1e-20f, 1e20f }) {
+        test_cases.emplace_back(new test_mul_mat_id_back_scaled(scale, 1.0f, false, GGML_TYPE_NVFP4, 64, 512));
+    }
+    test_cases.emplace_back(new test_mul_mat_id_back_scaled(1.0f, 1.0f, true, GGML_TYPE_NVFP4, 64, 512));
     test_cases.emplace_back(new test_mul_mat_id_back_balanced(GGML_TYPE_Q4_0, GGML_TYPE_F32, 16, 8, false, 35, 256, 96));
     for (float scale : { 0.0f, 1e-20f, 1e-10f, 1.0f, 1e10f, 1e20f }) {
         test_cases.emplace_back(new test_mul_mat_id_back_scaled(scale));

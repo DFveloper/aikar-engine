@@ -1,0 +1,486 @@
+--- a/ggml/src/ggml-cuda/out-prod.cu
++++ b/ggml/src/ggml-cuda/out-prod.cu
+@@ -5,6 +5,7 @@
+ #include "cpy.cuh"
+ #include "opt-step-qlion-qat.cuh"
+ #include <functional>
++#include <mutex>
+ #include <future>
+ #include <thread>
+ #include <type_traits>
+@@ -600,8 +601,73 @@
+     }
+ }
+ 
++#include "../../../benches/bada-e2e/direct-layout.cuh"
++
++struct direct_cache_entry {
++    const ggml_tensor * tensor;
++    const void * data;
++    int device;
++    int64_t cols, rows, experts;
++    uint32_t * packed;
++    cudaEvent_t ready;
++};
++struct direct_cache_state {
++    std::mutex mutex;
++    std::vector<direct_cache_entry> entries;
++    size_t used[GGML_CUDA_MAX_DEVICES] = {};
++    ~direct_cache_state() {
++        for (const auto & entry : entries) {
++            cudaSetDevice(entry.device);
++            cudaEventDestroy(entry.ready);
++            cudaFree(entry.packed);
++        }
++    }
++};
++static const uint32_t * direct_frozen_cache(ggml_backend_cuda_context & ctx, const ggml_tensor * weight) {
++    static direct_cache_state cache;
++    static const size_t cap = [] {
++        const char * text = std::getenv("BADA_DIRECT_CACHE_MIB");
++        if (!text) return size_t(0);
++        char * end;
++        const unsigned long value = std::strtoul(text, &end, 10);
++        return *end || value > 4096 ? size_t(0) : size_t(value)*1024*1024;
++    }();
++    if (!cap || weight->op != GGML_OP_NONE || weight->view_src || (weight->flags & GGML_TENSOR_FLAG_PARAM)) return nullptr;
++    std::lock_guard<std::mutex> lock(cache.mutex);
++    for (const auto & entry : cache.entries) {
++        if (entry.tensor == weight && entry.data == weight->data && entry.device == ctx.device &&
++                entry.cols == weight->ne[0] && entry.rows == weight->ne[1] && entry.experts == weight->ne[2]) {
++            return entry.packed;
++        }
++    }
++    cudaStreamCaptureStatus capture;
++    CUDA_CHECK(cudaStreamIsCapturing(ctx.stream(), &capture));
++    if (capture != cudaStreamCaptureStatusNone) return nullptr;
++    const size_t bytes = size_t(ggml_nelements(weight)/256)*40*sizeof(uint32_t);
++    size_t free_bytes, total_bytes;
++    CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
++    if (bytes > cap - cache.used[ctx.device] || bytes + 768ull*1024*1024 > free_bytes) return nullptr;
++    uint32_t * packed;
++    const auto status = cudaMalloc(&packed, bytes);
++    if (status == cudaErrorMemoryAllocation) { cudaGetLastError(); return nullptr; }
++    CUDA_CHECK(status);
++    const unsigned count = ggml_nelements(weight)/16;
++    bada_direct::pack_prefold<<<(count + 127)/128, 128, 0, ctx.stream()>>>(
++        static_cast<const block_nvfp4 *>(weight->data), packed, weight->ne[0], weight->ne[1], count);
++    CUDA_CHECK(cudaGetLastError());
++    cudaEvent_t ready;
++    CUDA_CHECK(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming));
++    CUDA_CHECK(cudaEventRecord(ready, ctx.stream()));
++    CUDA_CHECK(cudaEventSynchronize(ready));
++    cache.entries.push_back({weight, weight->data, ctx.device, weight->ne[0], weight->ne[1], weight->ne[2], packed, ready});
++    cache.used[ctx.device] += bytes;
++    std::fprintf(stderr, "direct_cache: tensor=%s device=%d flags=%u bytes=%zu used=%zu free_before=%zu\n",
++        weight->name, ctx.device, unsigned(weight->flags), bytes, cache.used[ctx.device], free_bytes);
++    return packed;
++}
++
+ template<ggml_type weight_type, int tile_n, bool packed_rows = false, bool half_gradient = false>
+-static __global__ __launch_bounds__(weight_type == GGML_TYPE_NVFP4 ? 128 : 256, weight_type == GGML_TYPE_NVFP4 ? (packed_rows ? (tile_n == 16 ? 12 : tile_n == 32 ? 6 : 4) : tile_n == 16 ? 12 : tile_n == 32 ? 9 : 1) : 1) void mul_mat_id_back_fused(
++static __global__ __launch_bounds__(weight_type == GGML_TYPE_NVFP4 ? 128 : 256, weight_type == GGML_TYPE_NVFP4 ? (packed_rows ? (tile_n == 16 ? 12 : tile_n == 32 ? 6 : 4) : tile_n == 16 ? 12 : tile_n == 32 ? 9 : 1) : 1) void mul_mat_id_back_baseline(
+         const void * weight_data, const float * grad, const int32_t * routes,
+         const int32_t * expert_offsets, const int32_t * experts, const int32_t * offsets, const int32_t * exponents,
+         const int32_t * weight_exponents, float * dst, int64_t cols64, int64_t rows64, int64_t n_used64,
+@@ -948,6 +1014,343 @@
+ #endif
+ }
+ 
++
++template<ggml_type weight_type, int tile_n, bool packed_rows = false, bool half_gradient = false>
++static __global__ __launch_bounds__(weight_type == GGML_TYPE_NVFP4 ? 128 : 256, weight_type == GGML_TYPE_NVFP4 ? (packed_rows ? (tile_n == 16 ? 12 : tile_n == 32 ? 6 : 4) : tile_n == 16 ? 12 : tile_n == 32 ? 9 : 1) : 1) void mul_mat_id_back_fused(
++        const void * weight_data, const float * grad, const int32_t * routes,
++        const int32_t * expert_offsets, const int32_t * experts, const int32_t * offsets, const int32_t * exponents,
++        const int32_t * weight_exponents, float * dst, int64_t cols64, int64_t rows64, int64_t n_used64,
++        int64_t grad_s064, int64_t grad_s164, int64_t grad_s264) {
++#ifdef VOLTA_MMA_AVAILABLE
++    namespace wmma = nvcuda::wmma;
++    using index_t = std::conditional_t<weight_type == GGML_TYPE_NVFP4, uint32_t, int64_t>;
++    const index_t cols = cols64;
++    const index_t rows = rows64;
++    const index_t n_used = n_used64;
++    const index_t grad_s0 = weight_type == GGML_TYPE_NVFP4 ? 1 : grad_s064;
++    const index_t grad_s1 = grad_s164;
++    const index_t grad_s2 = grad_s264;
++    const int expert = experts[blockIdx.y];
++    if (expert < 0) return;
++    constexpr int tile_m = weight_type == GGML_TYPE_NVFP4 ? 64 : MUL_MAT_ID_BACK_FUSED_M;
++    constexpr int tile_k = weight_type == GGML_TYPE_NVFP4 ? (packed_rows || tile_n == 16 ? 16 : 32) : MUL_MAT_ID_BACK_FUSED_K;
++    constexpr int warps = weight_type == GGML_TYPE_NVFP4 ? 4 : MUL_MAT_ID_BACK_FUSED_WARPS;
++    const unsigned tid = threadIdx.x;
++    __builtin_assume(tid < warps*WARP_SIZE);
++    const unsigned warp = tid/WARP_SIZE;
++    const index_t col_begin = index_t(blockIdx.x)*tile_m;
++    constexpr int qk = weight_type == GGML_TYPE_NVFP4 ? QK_NVFP4 : QK4_0;
++    constexpr int sub = weight_type == GGML_TYPE_NVFP4 ? QK_NVFP4_SUB : QK4_0;
++    const index_t blocks_row = cols/qk;
++    constexpr index_t row_start = 0;
++    const index_t row_end = rows;
++    const int begin = offsets[blockIdx.y];
++    const int end = expert_offsets[expert + 1];
++    __shared__ uint32_t selected[tile_n];
++    __shared__ int grad_exp[weight_type == GGML_TYPE_NVFP4 ? 1 : tile_n];
++    __shared__ float grad_scale[half_gradient ? 1 : tile_n];
++    __shared__ index_t grad_offsets[weight_type == GGML_TYPE_NVFP4 && !half_gradient ? tile_n : 1];
++    __shared__ int weight_exp;
++    __shared__ float weight_scale;
++    // The MMA input tiles and output fragments use this storage at different times.
++    constexpr int stride_a = tile_m + (weight_type == GGML_TYPE_NVFP4 ? 16 : 0);
++    constexpr int stride_b = half_gradient ? tile_k : tile_k + (weight_type == GGML_TYPE_NVFP4 ? 8 : 0);
++    constexpr int stride_c = tile_m + (weight_type == GGML_TYPE_NVFP4 ? 8 : 0);
++    constexpr int input_bytes = (stride_a*tile_k + stride_b*tile_n)*sizeof(half);
++    constexpr int output_bytes = stride_c*tile_n*sizeof(float);
++    constexpr int input_workspace_bytes = input_bytes*(packed_rows ? 2 : 1);
++    constexpr int workspace_bytes = input_workspace_bytes > output_bytes ? input_workspace_bytes : output_bytes;
++    __shared__ __align__(32) unsigned char workspace[workspace_bytes];
++    half * a = reinterpret_cast<half *>(workspace);
++    half * b = a + stride_a*tile_k;
++    float * c = reinterpret_cast<float *>(workspace);
++    if (tid < tile_n) {
++        const int route = begin + tid < unsigned(end) ? routes[begin + tid] : -1;
++        const int exponent = route >= 0 ? exponents[route] : INT_MIN;
++        if constexpr (!half_gradient) grad_scale[tid] = exponent == INT_MIN ? 0.0f : ldexpf(1.0f, exponent);
++        if constexpr (weight_type == GGML_TYPE_NVFP4) {
++            // The low 23 bits hold the route. The upper bits hold its output scale or a sentinel.
++            const uint32_t code = route < 0 ? 0xff800000u : exponent == INT_MIN ? 0x80000000u : uint32_t(135 - exponent) << 23;
++            selected[tid] = (route >= 0 ? uint32_t(route) : 0) | code;
++            if constexpr (!half_gradient) grad_offsets[tid] = route >= 0 ? (route%n_used)*grad_s1 + (route/n_used)*grad_s2 : 0;
++        } else {
++            selected[tid] = route;
++            grad_exp[tid] = exponent;
++        }
++    }
++    auto route_at = [&](unsigned slot) {
++        if constexpr (weight_type == GGML_TYPE_NVFP4) return int(selected[slot] & 0x7fffffu);
++        return int(selected[slot]);
++    };
++    auto valid_at = [&](unsigned slot) {
++        if constexpr (weight_type == GGML_TYPE_NVFP4) return selected[slot] < 0xff800000u;
++        return int(selected[slot]) >= 0;
++    };
++    auto exponent_at = [&](unsigned slot) {
++        if constexpr (weight_type == GGML_TYPE_NVFP4) return 135 - int((selected[slot] >> 23) & 255);
++        return grad_exp[slot];
++    };
++    auto nonzero_at = [&](unsigned slot) {
++        if constexpr (weight_type == GGML_TYPE_NVFP4) return int32_t(selected[slot]) >= 0;
++        return grad_exp[slot] != INT_MIN;
++    };
++    const bool nonzero = tid < tile_n && nonzero_at(tid);
++    if (!__syncthreads_or(nonzero)) {
++        for (unsigned i = tid; i < tile_m*tile_n; i += warps*WARP_SIZE) {
++            const int route = route_at(i/tile_m);
++            if (valid_at(i/tile_m) && (packed_rows || col_begin + i%tile_m < cols)) dst[col_begin + i%tile_m + cols*index_t(route)] = 0.0f;
++        }
++        return;
++    }
++
++    if constexpr (weight_type != GGML_TYPE_NVFP4) {
++        if (tid == 0) {
++            weight_exp = weight_exponents[index_t(expert)*gridDim.x + blockIdx.x];
++            weight_scale = ldexpf(1.0f, weight_exp);
++        }
++        __syncthreads();
++    }
++    auto restore_scale = [&](float value, unsigned slot) {
++        if constexpr (weight_type == GGML_TYPE_NVFP4) {
++            return __fmul_rn(value, __uint_as_float(selected[slot] & 0x7f800000u));
++        }
++        return ldexpf(value, -weight_exp - exponent_at(slot));
++    };
++
++    wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc[tile_n/16];
++    #pragma unroll
++    for (int j = 0; j < tile_n/16; ++j) wmma::fill_fragment(acc[j], 0.0f);
++    const int m = warp*16;
++    const int n = 0;
++    auto decode_tile = [&](index_t row, unsigned col) {
++        uint2 values = {0, 0};
++        if (packed_rows || (row < rows && col_begin + col < cols)) {
++            const index_t index = (index_t(expert)*rows + row)*blocks_row + (col_begin + col)/qk;
++            const auto & block = ((const block_nvfp4 *) weight_data)[index];
++            const int sub_index = (col%qk)/sub;
++            const uint32_t packed = *reinterpret_cast<const uint32_t *>(block.qs + sub_index*(sub/2) + col%(sub/2)) >> ((col%sub)/(sub/2)*4);
++            const half2 scale = mul_mat_id_back_nvfp4_scale(block.d[sub_index]);
++            const uint2 decoded = mul_mat_id_back_nvfp4_quad(packed);
++            values.x = mul_mat_id_back_scale_pair(decoded.x, scale);
++            values.y = mul_mat_id_back_scale_pair(decoded.y, scale);
++        }
++        return values;
++    };
++    const block_nvfp4 * nvfp4_tile = static_cast<const block_nvfp4 *>(weight_data);
++    const index_t nvfp4_base = index_t(expert)*rows*blocks_row + blockIdx.x;
++    auto decode_wide = [&](index_t row, unsigned col) {
++        const auto & block = nvfp4_tile[nvfp4_base + row*blocks_row];
++        const unsigned sub_index = col/16;
++        const unsigned shift = (col%16)/8*4;
++        const auto * words = reinterpret_cast<const uint32_t *>(block.qs + sub_index*8);
++        const uint32_t lo = __ldg(words) >> shift;
++        const uint32_t hi = __ldg(words + 1) >> shift;
++        const half2 scale = mul_mat_id_back_nvfp4_scale(__ldg(block.d + sub_index));
++        const uint2 decoded_lo = mul_mat_id_back_nvfp4_quad(lo);
++        const uint2 decoded_hi = mul_mat_id_back_nvfp4_quad(hi);
++        const uint4 result = {
++            mul_mat_id_back_scale_pair(decoded_lo.x, scale),
++            mul_mat_id_back_scale_pair(decoded_lo.y, scale),
++            mul_mat_id_back_scale_pair(decoded_hi.x, scale),
++            mul_mat_id_back_scale_pair(decoded_hi.y, scale),
++        };
++        return result;
++    };
++    auto compute_tile = [&](const half * tile_a, const half * tile_b) {
++        for (int k = 0; k < tile_k; k += 16) {
++            wmma::fragment<wmma::matrix_a, 16, 16, 16, half, wmma::col_major> af;
++            wmma::load_matrix_sync(af, tile_a + m + k*stride_a, stride_a);
++            #pragma unroll
++            for (int j = 0; j < tile_n/16; ++j) {
++                wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major> bf;
++                wmma::load_matrix_sync(bf, tile_b + k + (n + 16*j)*stride_b, stride_b);
++                wmma::mma_sync(acc[j], af, bf, acc[j]);
++            }
++        }
++    };
++    constexpr unsigned gradient_slots = (tile_k*tile_n)/(2*warps*WARP_SIZE);
++    using gradient_t = std::conditional_t<half_gradient, half, float>;
++    const gradient_t * grad_pair[gradient_slots];
++    float pair_scale[gradient_slots];
++    if constexpr (packed_rows) {
++        #pragma unroll
++        for (unsigned j = 0; j < gradient_slots; ++j) {
++            const unsigned i = tid + j*warps*WARP_SIZE;
++            const unsigned slot = i/(tile_k/2);
++            const index_t offset = half_gradient ? (valid_at(slot) ? index_t(begin + slot)*rows : 0) : grad_offsets[slot];
++            grad_pair[j] = reinterpret_cast<const gradient_t *>(grad) + offset + row_start + 2*(i%(tile_k/2));
++            if constexpr (!half_gradient) pair_scale[j] = grad_scale[slot];
++        }
++    }
++    if constexpr (half_gradient) {
++        static_assert(weight_type == GGML_TYPE_NVFP4 && tile_n == 32 && packed_rows);
++        const unsigned column = (tid & 3) + ((tid >> 4) & 1)*4 + ((tid >> 3) & 1)*8;
++        const unsigned unique = (tid & 7) | ((tid & 16) >> 1);
++        const auto * weights = static_cast<const uint32_t *>(weight_data) +
++            ((unsigned(expert)*(cols/16) + (col_begin + warp*16)/16)*(rows/16))*40;
++        const auto * gradients = reinterpret_cast<const uint4 *>(grad) + blockIdx.y*(rows/16)*64 + column;
++        struct stage { uint32_t lo, hi; uint2 scales; };
++        auto fetch = [&](unsigned kb) {
++            const uint32_t * tile = weights + kb*40;
++            return stage{__ldg(tile + unique), __ldg(tile + 16 + unique),
++                         __ldg(reinterpret_cast<const uint2 *>(tile + 32 + 2*(tid%4)))};
++        };
++        auto decode = [&](bada_direct::a_fragment & af, const stage & raw) {
++            const uint32_t mask = 0x7f807f80u;
++            const uint4 lo = bada_direct::decode_word(raw.lo, __byte_perm(raw.scales.x, 0, 0x1010) & mask, __byte_perm(raw.scales.x, 0, 0x3232) & mask);
++            const uint4 hi = bada_direct::decode_word(raw.hi, __byte_perm(raw.scales.y, 0, 0x1010) & mask, __byte_perm(raw.scales.y, 0, 0x3232) & mask);
++            *reinterpret_cast<uint4 *>(af.x) = lo;
++            *reinterpret_cast<uint4 *>(af.x + 8) = hi;
++        };
++        using b_fragment = wmma::fragment<wmma::matrix_b, 16, 16, 16, half, wmma::col_major>;
++        auto load_b = [&](b_fragment & bf, unsigned kb, unsigned j) {
++            const uint4 * tile = gradients + kb*64 + j*32;
++            *reinterpret_cast<uint4 *>(bf.x) = __ldg(tile);
++            *reinterpret_cast<uint4 *>(bf.x + 8) = __ldg(tile + 16);
++        };
++        stage current = fetch(0);
++        b_fragment bf0, bf1;
++        load_b(bf0, 0, 0);
++        load_b(bf1, 0, 1);
++        for (unsigned kb = 0; kb + 1 < rows/16; ++kb) {
++            const stage next = fetch(kb + 1);
++            bada_direct::a_fragment af;
++            decode(af, current);
++            wmma::mma_sync(acc[0], af, bf0, acc[0]);
++            load_b(bf0, kb + 1, 0);
++            wmma::mma_sync(acc[1], af, bf1, acc[1]);
++            load_b(bf1, kb + 1, 1);
++            current = next;
++        }
++        bada_direct::a_fragment af;
++        decode(af, current);
++        wmma::mma_sync(acc[0], af, bf0, acc[0]);
++        wmma::mma_sync(acc[1], af, bf1, acc[1]);
++    } else if constexpr (packed_rows) {
++        constexpr unsigned slots = tile_m*tile_k/(8*warps*WARP_SIZE);
++        uint4 staged_a[slots];
++        half2 staged_b[gradient_slots];
++        auto prefetch = [&](index_t row_begin) {
++            #pragma unroll
++            for (unsigned j = 0; j < slots; ++j) {
++                const unsigned i = tid + j*warps*WARP_SIZE;
++                staged_a[j] = decode_wide(row_begin + i/(tile_m/8), (i%(tile_m/8))*8);
++            }
++            #pragma unroll
++            for (unsigned j = 0; j < gradient_slots; ++j) {
++                if constexpr (half_gradient) {
++                    staged_b[j] = __ldg(reinterpret_cast<const half2 *>(grad_pair[j]));
++                } else {
++                    const float2 pair = __ldg(reinterpret_cast<const float2 *>(grad_pair[j]));
++                    staged_b[j] = __floats2half2_rn(pair.x*pair_scale[j], pair.y*pair_scale[j]);
++                }
++                grad_pair[j] += tile_k;
++            }
++        };
++        auto commit = [&](half * tile_a, half * tile_b) {
++            #pragma unroll
++            for (unsigned j = 0; j < slots; ++j) {
++                const unsigned i = tid + j*warps*WARP_SIZE;
++                *reinterpret_cast<uint4 *>(tile_a + (i/(tile_m/8))*stride_a + (i%(tile_m/8))*8) = staged_a[j];
++            }
++            #pragma unroll
++            for (unsigned j = 0; j < gradient_slots; ++j) {
++                const unsigned i = tid + j*warps*WARP_SIZE;
++                reinterpret_cast<half2 *>(tile_b + (i/(tile_k/2))*stride_b)[i%(tile_k/2)] = staged_b[j];
++            }
++        };
++        unsigned phase = 0;
++        prefetch(row_start);
++        commit(a, b);
++        __syncthreads();
++        for (index_t row_begin = row_start; row_begin + tile_k < row_end; row_begin += tile_k) {
++            prefetch(row_begin + tile_k);
++            compute_tile(a + phase, b + phase);
++            phase ^= input_bytes/sizeof(half);
++            commit(a + phase, b + phase);
++            __syncthreads();
++        }
++        compute_tile(a + phase, b + phase);
++        __syncthreads();
++    } else {
++        for (index_t row_begin = row_start; row_begin < row_end; row_begin += tile_k) {
++            if constexpr (weight_type == GGML_TYPE_NVFP4) {
++                for (unsigned i = tid; i < tile_m*tile_k/4; i += warps*WARP_SIZE) {
++                    const unsigned col = (i%(tile_m/4))*4;
++                    const index_t row = row_begin + i/(tile_m/4);
++                    const uint2 values = decode_tile(row, col);
++                    *reinterpret_cast<uint2 *>(a + (row - row_begin)*stride_a + col) = values;
++                }
++            } else {
++                for (unsigned i = tid; i < tile_m*tile_k/4; i += warps*WARP_SIZE) {
++                    const int packed_col = i%(tile_m/4);
++                    const int col = packed_col/(sub/4)*sub + 2*(packed_col%(sub/4));
++                    const index_t row = row_begin + i/(tile_m/4);
++                    half2 lo = __float2half2_rn(0.0f);
++                    half2 hi = lo;
++                    if (packed_rows || (row < rows && col_begin + col < cols)) {
++                        const index_t index = (index_t(expert)*rows + row)*blocks_row + (col_begin + col)/qk;
++                        const auto & block = ((const block_q4_0 *) weight_data)[index];
++                        const uint16_t packed = *reinterpret_cast<const uint16_t *>(block.qs + col%qk);
++                        const float scale = __half2float(block.d);
++                        lo = __halves2half2(__float2half(scale*((packed & 15) - 8)*weight_scale),
++                                           __float2half(scale*(((packed >> 8) & 15) - 8)*weight_scale));
++                        hi = __halves2half2(__float2half(scale*(((packed >> 4) & 15) - 8)*weight_scale),
++                                           __float2half(scale*(((packed >> 12) & 15) - 8)*weight_scale));
++                    }
++                    half2 * target = reinterpret_cast<half2 *>(a + (row - row_begin)*stride_a + col);
++                    target[0] = lo;
++                    target[sub/4] = hi;
++                }
++            }
++            if constexpr (weight_type == GGML_TYPE_NVFP4) {
++                for (unsigned i = tid; i < tile_k*tile_n/2; i += warps*WARP_SIZE) {
++                    const int slot = i/(tile_k/2);
++                    const index_t row = row_begin + 2*(i%(tile_k/2));
++                    const int route = route_at(slot);
++                    float first = 0.0f;
++                    float second = 0.0f;
++                    if (valid_at(slot) && row < rows) {
++                        const index_t offset = row*grad_s0 + grad_offsets[slot];
++                        first = grad[offset]*grad_scale[slot];
++                        if (row + 1 < rows) second = grad[offset + grad_s0]*grad_scale[slot];
++                    }
++                    reinterpret_cast<half2 *>(b + slot*stride_b)[i%(tile_k/2)] = __floats2half2_rn(first, second);
++                }
++            } else {
++                for (unsigned i = tid; i < tile_k*tile_n; i += warps*WARP_SIZE) {
++                    const int slot = i/tile_k;
++                    const index_t row = row_begin + i%tile_k;
++                    const int route = route_at(slot);
++                    float value = 0.0f;
++                    if (valid_at(slot) && row < rows) {
++                        value = grad[row*grad_s0 + (route%n_used)*grad_s1 + (route/n_used)*grad_s2]*grad_scale[slot];
++                    }
++                    b[slot*stride_b + i%tile_k] = __float2half(value);
++                }
++            }
++            __syncthreads();
++            compute_tile(a, b);
++            __syncthreads();
++        }
++    }
++    #pragma unroll
++    for (int j = 0; j < tile_n/16; ++j) {
++        wmma::store_matrix_sync(c + m + (n + 16*j)*stride_c, acc[j], stride_c, wmma::mem_col_major);
++    }
++    __syncthreads();
++    for (unsigned i = tid; i < tile_m*tile_n; i += warps*WARP_SIZE) {
++        const int slot = i/tile_m;
++        const int route = route_at(slot);
++        if (valid_at(i/tile_m) && (packed_rows || col_begin + i%tile_m < cols)) {
++            dst[col_begin + i%tile_m + cols*index_t(route)] = !nonzero_at(slot) ? 0.0f : restore_scale(c[slot*stride_c + i%tile_m], slot);
++        }
++    }
++#else
++    NO_DEVICE_CODE;
++#endif
++}
++
+ #endif
+ 
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+@@ -1695,8 +2098,9 @@
+         ggml_cuda_pool_alloc<int32_t> exponents(ctx.pool(), total_routes);
+         ggml_cuda_pool_alloc<half> grad_half(ctx.pool());
+         const bool pack_gradient = weight->type == GGML_TYPE_NVFP4 && tile_n == 32 && rows%32 == 0 &&
+-            grad_s1%2 == 0 && grad_s2%2 == 0 && reinterpret_cast<uintptr_t>(grad->data)%8 == 0 && ggml_nbytes(grad) <= 128*1024*1024 && ggml_nelements(grad) <= 64*1024*1024;
+-        if (pack_gradient) grad_half.alloc(size_t(rows)*total_routes);
++            grad_s1%2 == 0 && grad_s2%2 == 0 && reinterpret_cast<uintptr_t>(grad->data)%8 == 0 && ggml_nbytes(grad) <= 128*1024*1024 && ggml_nelements(grad) <= 64*1024*1024 && n_tiles*rows*32 <= 64*1024*1024;
++        const uint32_t * native_weight = pack_gradient ? direct_frozen_cache(ctx, weight) : nullptr;
++        if (pack_gradient) grad_half.alloc(native_weight ? size_t(rows)*n_tiles*32 : size_t(rows)*total_routes);
+         const int64_t fused_m = weight->type == GGML_TYPE_NVFP4 ? 64 : MUL_MAT_ID_BACK_FUSED_M;
+         const int64_t n_col_tiles = (cols + fused_m - 1)/fused_m;
+         ggml_cuda_pool_alloc<int32_t> weight_exponents(ctx.pool());
+@@ -1720,15 +2124,22 @@
+                 total_routes, n_used, ids_s0, ids_s1);
+         CUDA_CHECK(cudaGetLastError());
+         if (pack_gradient) {
+-            mul_mat_id_back_pack_grad<<<(total_routes + 3)/4, 128, 0, stream>>>(
+-                (const float *) grad->data, routes.ptr, expert_offsets.ptr, exponents.ptr, grad_half.ptr,
+-                rows, n_used, total_routes, n_expert, grad_s1, grad_s2);
++            if (native_weight) {
++                bada_direct::pack_gradient_k4<<<dim3((rows/16 + 3)/4, n_tiles), 128, 0, stream>>>(
++                    (const float *) grad->data, routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr,
++                    exponents.ptr, grad_half.ptr, rows, n_used, grad_s1, grad_s2);
++            } else {
++                mul_mat_id_back_pack_grad<<<(total_routes + 3)/4, 128, 0, stream>>>(
++                    (const float *) grad->data, routes.ptr, expert_offsets.ptr, exponents.ptr, grad_half.ptr,
++                    rows, n_used, total_routes, n_expert, grad_s1, grad_s2);
++            }
+             CUDA_CHECK(cudaGetLastError());
+         }
+         if (weight->type == GGML_TYPE_NVFP4) {
+             static thread_local bool configured[GGML_CUDA_MAX_DEVICES] = {};
+             if (!configured[ctx.device]) {
+                 CUDA_CHECK(cudaFuncSetAttribute(mul_mat_id_back_fused<GGML_TYPE_NVFP4, 32, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
++                CUDA_CHECK(cudaFuncSetAttribute(mul_mat_id_back_baseline<GGML_TYPE_NVFP4, 32, true, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+                 CUDA_CHECK(cudaFuncSetAttribute(mul_mat_id_back_fused<GGML_TYPE_NVFP4, 16, true>, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+                 CUDA_CHECK(cudaFuncSetAttribute(mul_mat_id_back_fused<GGML_TYPE_NVFP4, 16>, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+                 CUDA_CHECK(cudaFuncSetAttribute(mul_mat_id_back_fused<GGML_TYPE_NVFP4, 32>, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
+@@ -1741,9 +2152,15 @@
+                     exponents.ptr, weight_exponents.ptr, (float *) dst->data, cols, rows, n_used,
+                     grad_s0, grad_s1, grad_s2);
+             } else if (pack_gradient) {
+-                mul_mat_id_back_fused<GGML_TYPE_NVFP4, 32, true, true><<<dim3(n_col_tiles, n_tiles), 4*WARP_SIZE, 0, stream>>>(
+-                    weight->data, (const float *) grad_half.ptr, routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr,
+-                    exponents.ptr, weight_exponents.ptr, (float *) dst->data, cols, rows, n_used, grad_s0, grad_s1, grad_s2);
++                if (native_weight) {
++                    mul_mat_id_back_fused<GGML_TYPE_NVFP4, 32, true, true><<<dim3(n_col_tiles, n_tiles), 4*WARP_SIZE, 0, stream>>>(
++                        native_weight, (const float *) grad_half.ptr, routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr,
++                        exponents.ptr, weight_exponents.ptr, (float *) dst->data, cols, rows, n_used, grad_s0, grad_s1, grad_s2);
++                } else {
++                    mul_mat_id_back_baseline<GGML_TYPE_NVFP4, 32, true, true><<<dim3(n_col_tiles, n_tiles), 4*WARP_SIZE, 0, stream>>>(
++                        weight->data, (const float *) grad_half.ptr, routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr,
++                        exponents.ptr, weight_exponents.ptr, (float *) dst->data, cols, rows, n_used, grad_s0, grad_s1, grad_s2);
++                }
+             } else if (tile_n == 16) {
+                 mul_mat_id_back_fused<GGML_TYPE_NVFP4, 16><<<dim3(n_col_tiles, n_tiles), 4*WARP_SIZE, 0, stream>>>(
+                     weight->data, (const float *) grad->data, routes.ptr, expert_offsets.ptr, experts.ptr, offsets.ptr,

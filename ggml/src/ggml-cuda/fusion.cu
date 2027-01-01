@@ -2196,21 +2196,28 @@ static int ggml_cuda_try_fuse_mul_mat_vec_q_group(ggml_backend_cuda_context * cu
 }
 
 #ifdef GGML_CUDA_BADA
-static bool ggml_cuda_bada_fuse(ggml_backend_cuda_context & ctx, const ggml_tensor * step, const ggml_tensor * copy) {
-    if (ggml_get_op_params_i32(step, 0) || step->src[2]->type != GGML_TYPE_Q4_0 || step->src[3]->type != GGML_TYPE_I8 ||
-            copy->src[0] != step || !ggml_are_same_shape(step, copy) || !ggml_is_contiguous(copy)) {
+static bool ggml_cuda_bada_fuse(ggml_backend_cuda_context & ctx, const ggml_tensor * step, const ggml_tensor * copy, const ggml_tensor * sum = nullptr) {
+    if (ggml_get_op_params_i32(step, 0) || step->src[2]->type != GGML_TYPE_Q4_0 || step->src[3]->type != GGML_TYPE_I8) {
         return false;
     }
-    const ggml_type type = copy->type;
+    if (copy && (copy->src[0] != step || !ggml_are_same_shape(step, copy) || !ggml_is_contiguous(copy))) {
+        return false;
+    }
+    const ggml_type type = copy ? copy->type : GGML_TYPE_F32;
     if (type != GGML_TYPE_F16 && type != GGML_TYPE_BF16 && type != GGML_TYPE_F32 &&
             type != GGML_TYPE_Q4_0 && type != GGML_TYPE_Q8_0 && type != GGML_TYPE_NVFP4 && type != GGML_TYPE_MXFP4) {
         return false;
     }
-    const uintptr_t output = reinterpret_cast<uintptr_t>(copy->data);
-    for (int i = 0; i < 5; ++i) {
-        const uintptr_t input = reinterpret_cast<uintptr_t>(step->src[i]->data);
-        if (output <= input ? input - output < ggml_nbytes(copy) : output - input < ggml_nbytes(step->src[i])) {
-            return false;
+    auto overlaps = [](const ggml_tensor * a, const ggml_tensor * b) {
+        const uintptr_t x = reinterpret_cast<uintptr_t>(a->data);
+        const uintptr_t y = reinterpret_cast<uintptr_t>(b->data);
+        return x <= y ? y - x < ggml_nbytes(a) : x - y < ggml_nbytes(b);
+    };
+    if (copy) {
+        for (int i = 0; i < 5; ++i) {
+            if (overlaps(copy, step->src[i])) {
+                return false;
+            }
         }
     }
     const auto * grad = step->src[1];
@@ -2218,9 +2225,33 @@ static bool ggml_cuda_bada_fuse(ggml_backend_cuda_context & ctx, const ggml_tens
             (grad->type != GGML_TYPE_F32 && grad->type != GGML_TYPE_Q8_0)) {
         return false;
     }
-    ggml_cuda_optimizer_event_timer timer(ctx.stream(), step, true);
+    const float * gradient_add = nullptr;
+    if (sum) {
+        if (grad != sum || sum->type != GGML_TYPE_F32) {
+            return false;
+        }
+        for (int j = 0; j < 2; ++j) {
+            const auto * src = sum->src[j];
+            if (src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) || !ggml_are_same_shape(src, sum)) {
+                return false;
+            }
+            // The optimizer writes the master and both packed states in place.
+            for (int k : {0, 2, 3, 4}) {
+                if (overlaps(src, step->src[k])) {
+                    return false;
+                }
+            }
+            if (copy && overlaps(src, copy)) {
+                return false;
+            }
+        }
+        grad = sum->src[0];
+        gradient_add = (const float *) sum->src[1]->data;
+    }
+    ggml_cuda_optimizer_event_timer timer(ctx.stream(), step, copy != nullptr, sum != nullptr);
     ggml_cuda_bada_step_graph((float *) step->src[0]->data, grad->data, (uint8_t *) step->src[2]->data,
-        (uint8_t *) step->src[3]->data, ggml_nelements(step), (const float *) step->src[4]->data, ctx.stream(), grad->type, copy->data, type);
+        (uint8_t *) step->src[3]->data, ggml_nelements(step), (const float *) step->src[4]->data, ctx.stream(),
+        grad->type, copy ? copy->data : nullptr, type, gradient_add);
     CUDA_CHECK(cudaGetLastError());
     return true;
 }
@@ -2235,6 +2266,18 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
     ggml_tensor * node = cgraph->nodes[i];
 
 #ifdef GGML_CUDA_BADA
+    if (node->op == GGML_OP_ADD && i + 1 < cgraph->n_nodes && cgraph->nodes[i + 1]->op == GGML_OP_OPT_STEP_ADAMW) {
+        const auto * step = cgraph->nodes[i + 1];
+        if (i + 2 < cgraph->n_nodes &&
+                ggml_can_fuse_subgraph(cgraph, i, {GGML_OP_ADD, GGML_OP_OPT_STEP_ADAMW, GGML_OP_CPY}, {i + 1, i + 2}) &&
+                ggml_cuda_bada_fuse(*cuda_ctx, step, cgraph->nodes[i + 2], node)) {
+            return 2;
+        }
+        if (ggml_can_fuse_subgraph(cgraph, i, {GGML_OP_ADD, GGML_OP_OPT_STEP_ADAMW}, {i + 1}) &&
+                ggml_cuda_bada_fuse(*cuda_ctx, step, nullptr, node)) {
+            return 1;
+        }
+    }
     // Both outputs are materialized: the updated master and the model copy.
     if (node->op == GGML_OP_OPT_STEP_ADAMW && !(node->flags & GGML_TENSOR_FLAG_OUTPUT) && i + 1 < cgraph->n_nodes &&
             ggml_can_fuse_subgraph(cgraph, i, {GGML_OP_OPT_STEP_ADAMW, GGML_OP_CPY}, {i, i + 1}) &&

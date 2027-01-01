@@ -6,6 +6,10 @@ The experimental SM70 NVFP4 `MUL_MAT` and `MUL_MAT_ID` path and its validation s
 
 KVBits CPU/CUDA operations use Q4_0 latent storage. Cache precision, supported model layouts and CUDA exact-attention dispatch are described in [KVBits Q4_0 cache](backend/KVBITS.md).
 
+CUDA BADA training fuses a contiguous F32 gradient `ADD` into `OPT_STEP_ADAMW`, with optional model writeback in the same kernel. The sum must have no other consumers or output flag, and its inputs must not overlap the optimizer state or writeback. This avoids writing and rereading the intermediate gradient (8 bytes per parameter); other layouts use separate operations. `test-opt-lowbit` checks fused and separate results, including packed optimizer state. Aligned complete Q4_0 writeback blocks use a specialized BADA kernel; byte-offset packed-state views retain the generic path.
+
+NVFP4 `MUL_MAT_ID_BACK` runs on CPU and CUDA. On SM70, at least 16 experts and 32 tokens, an aligned weight pointer, and bounded contiguous-row gradient indexing select routed WMMA tiles that decode weights in shared memory and avoid a global F32 expert workspace. The aligned N=32 path packs route predicates with output scaling, gathers normalized FP16 gradients in expert order into at most 128 MiB, and prefetches two packed-weight tiles ahead. Fixed `2^-8` weight normalization is exact for the current NVFP4 decoder and removes its weight-scale scan. Power-of-two input scaling protects FP16 tiles from gradient underflow and overflow; this path is approximate, not bit exact. Other shapes and devices use the F32 workspace path. `GGML_CUDA_DISABLE_MUL_MAT_ID_BACK_FUSION=1` selects that reference path without disabling other fusions. See [the Gemma 4 BADA benchmark](../benches/bada-e2e/README.md) for E2E results and profiling commands.
+
 ## How to add a backend to this table:
 
 1. Run `test-backend-ops support --output csv` with your backend name and redirect output to a csv file in `docs/ops/` (e.g., `docs/ops/CUDA.csv`)

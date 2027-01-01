@@ -219,6 +219,8 @@ static void graph_checks() {
         for (int t = 1; t <= 180; ++t) {
             for (int64_t j = 0; j < n; ++j) {
                 gradient[j] = .003f * std::sin(float(j * 7 + t) * .013f);
+                if (t == 1 || t == 120) gradient[j] = (j & 1) ? .003f : -.003f;
+                if (t == 2) gradient[j] = 0.0f;
             }
             float values[10] = {p.adamw.alpha, p.adamw.beta1, p.adamw.beta2, p.adamw.eps, p.adamw.wd,
                 float(1.0 - std::pow(double(p.adamw.beta1), t)), float(1.0 - std::pow(double(p.adamw.beta2), t)), 0,
@@ -276,7 +278,7 @@ static std::vector<uint8_t> tensor_bytes(ggml_tensor * tensor) {
     return bytes;
 }
 
-static void writeback_checks(const std::vector<float> & initial, int steps = 128, int64_t columns = 0) {
+static void writeback_checks(const std::vector<float> & initial, int steps = 128, int64_t columns = 0, bool add_gradient = false, bool unaligned = false) {
     fixture owner(GGML_OPT_OPTIMIZER_TYPE_BADA);
     const int64_t n = initial.size();
     if (!columns) columns = n;
@@ -286,21 +288,28 @@ static void writeback_checks(const std::vector<float> & initial, int steps = 128
                       GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q2_0, GGML_TYPE_MXFP4}) {
         if (columns % ggml_blck_size(type)) continue;
         for (auto gradient_type : {GGML_TYPE_F32, GGML_TYPE_Q8_0}) {
-            if (columns % ggml_blck_size(gradient_type)) continue;
-            auto * ctx = ggml_init({24 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr, true});
+            if (columns % ggml_blck_size(gradient_type) || (add_gradient && gradient_type != GGML_TYPE_F32)) continue;
+            auto * ctx = ggml_init({28 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr, true});
             ggml_tensor * w[2], * g[2], * m[2], * v[2], * model[2];
             ggml_cgraph * graph[2];
             auto * pars = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 10);
+            auto * extra = add_gradient ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, columns, n / columns) : nullptr;
             for (int k = 0; k < 2; ++k) {
                 w[k] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, columns, n / columns);
                 g[k] = ggml_new_tensor_2d(ctx, gradient_type, columns, n / columns);
-                m[k] = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, layout.padded);
-                v[k] = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, layout.statistic_bytes);
+                auto * packed_m = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, layout.padded + (unaligned ? 32 : 0));
+                auto * packed_v = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, layout.statistic_bytes + (unaligned ? 1 : 0));
+                m[k] = unaligned ? ggml_view_1d(ctx, packed_m, layout.padded, 1) : packed_m;
+                v[k] = unaligned ? ggml_view_1d(ctx, packed_v, layout.statistic_bytes, 1) : packed_v;
                 model[k] = ggml_new_tensor_2d(ctx, type, columns, n / columns);
                 ggml_set_param(w[k]);
                 auto * gradient = k == 0 && gradient_type != GGML_TYPE_F32 ? ggml_cast(ctx, g[k], GGML_TYPE_F32) : g[k];
+                if (extra) {
+                    gradient = ggml_add(ctx, gradient, extra);
+                    if (k == 0) ggml_set_output(gradient);
+                }
                 auto * step = ggml_opt_step_adamw(ctx, w[k], gradient, m[k], v[k], pars);
-                if (k == 0) ggml_set_output(step);
+                if (k == 0 && !add_gradient) ggml_set_output(step);
                 auto * copy = ggml_cpy(ctx, step, model[k]);
                 graph[k] = ggml_new_graph(ctx);
                 ggml_build_forward_expand(graph[k], copy);
@@ -316,11 +325,21 @@ static void writeback_checks(const std::vector<float> & initial, int steps = 128
             auto p = ggml_opt_get_default_optimizer_params(nullptr);
             p.adamw.alpha = .001f;
             std::vector<float> gradient(n);
+            if (extra) {
+                std::vector<float> values(n);
+                for (int64_t j = 0; j < n; ++j) {
+                    values[j] = .002f * std::cos(float(j) * .017f);
+                }
+                ggml_backend_tensor_set(extra, values.data(), 0, n * sizeof(float));
+            }
             std::vector<uint8_t> packed(ggml_row_size(gradient_type, n));
             double elapsed[2] = {};
+            const int warmup = steps > 2 ? 2 : 0;
             for (int t = 1; t <= steps; ++t) {
                 for (int64_t j = 0; j < n; ++j) {
                     gradient[j] = .003f * std::sin(float(j * 7 + t) * .013f);
+                    if (t == 1 || t == 120) gradient[j] = (j & 1) ? .003f : -.003f;
+                    if (t == 2) gradient[j] = 0.0f;
                 }
                 if (gradient_type == GGML_TYPE_Q8_0) {
                     const auto * traits = ggml_get_type_traits(gradient_type);
@@ -342,11 +361,12 @@ static void writeback_checks(const std::vector<float> & initial, int steps = 128
                     float(1.0 - std::pow(double(p.adamw.beta1), t)), float(1.0 - std::pow(double(p.adamw.beta2), t)), 0,
                     t > 1 ? float(1.0 - std::pow(double(p.adamw.beta1), t - 1)) : 1.0f, float(t)};
                 ggml_backend_tensor_set(pars, values, 0, sizeof(values));
-                for (int k = 0; k < 2; ++k) {
+                for (int launch = 0; launch < 2; ++launch) {
+                    const int k = (launch + t) % 2;
                     const int64_t begin = ggml_time_us();
                     require(ggml_backend_graph_compute(owner.backend, graph[k]) == GGML_STATUS_SUCCESS, "writeback graph failed");
                     ggml_backend_synchronize(owner.backend);
-                    elapsed[k] += ggml_time_us() - begin;
+                    if (t > warmup) elapsed[k] += ggml_time_us() - begin;
                 }
                 require(tensor_bytes(w[0]) == tensor_bytes(w[1]), "BADA master differs bit for bit");
                 const auto reference = tensor_bytes(model[0]);
@@ -361,11 +381,65 @@ static void writeback_checks(const std::vector<float> & initial, int steps = 128
                 require(tensor_bytes(m[0]) == tensor_bytes(m[1]), "BADA momentum differs bit for bit");
                 require(tensor_bytes(v[0]) == tensor_bytes(v[1]), "BADA statistic differs bit for bit");
             }
-            printf("writeback type=%s gradient=%s elements=%lld columns=%lld steps=%d bit_exact=1 reference_us=%.3f fused_us=%.3f\n",
-                ggml_type_name(type), ggml_type_name(gradient_type), (long long) n, (long long) columns, steps, elapsed[0] / steps, elapsed[1] / steps);
+            printf("writeback type=%s gradient=%s add=%d unaligned=%d elements=%lld columns=%lld steps=%d warmup=%d bit_exact=1 reference_us=%.3f fused_us=%.3f\n",
+                ggml_type_name(type), ggml_type_name(gradient_type), int(add_gradient), int(unaligned), (long long) n, (long long) columns, steps, warmup, elapsed[0] / (steps - warmup), elapsed[1] / (steps - warmup));
             ggml_backend_buffer_free(buffer);
             ggml_free(ctx);
         }
+    }
+}
+
+static void gradient_sum_checks() {
+    fixture owner(GGML_OPT_OPTIMIZER_TYPE_BADA);
+    const int64_t n = 128;
+    const auto layout = ggml_opt_lowbit_get_layout(n);
+    for (int mode = 0; mode < 6; ++mode) {
+        auto * ctx = ggml_init({32 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr, true});
+        auto * pars = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 10);
+        auto * g = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 16, 8);
+        auto * extra = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, mode == 2 ? 1 : 8, mode == 2 ? 1 : 16);
+        auto * rhs = mode == 2 ? extra : ggml_cont(ctx, ggml_transpose(ctx, extra));
+        if (mode == 4) rhs = ggml_transpose(ctx, extra);
+        ggml_tensor * w[2], * m[2], * v[2], * sum[2], * observed[2];
+        ggml_cgraph * graph[2];
+        for (int k = 0; k < 2; ++k) {
+            w[k] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 16, 8);
+            m[k] = ggml_new_tensor_1d(ctx, GGML_TYPE_Q4_0, layout.padded);
+            v[k] = ggml_new_tensor_1d(ctx, GGML_TYPE_I8, layout.statistic_bytes);
+            ggml_set_param(w[k]);
+            sum[k] = ggml_add(ctx, g, mode == 3 ? w[k] : rhs);
+            if (k == 0 || mode == 1) ggml_set_output(sum[k]);
+            auto * step = ggml_opt_step_adamw(ctx, w[k], sum[k], m[k], v[k], pars);
+            graph[k] = ggml_new_graph(ctx);
+            ggml_build_forward_expand(graph[k], step);
+            observed[k] = mode == 5 ? ggml_scale(ctx, sum[k], 2.0f) : nullptr;
+            if (observed[k]) ggml_build_forward_expand(graph[k], observed[k]);
+        }
+        auto * buffer = ggml_backend_alloc_ctx_tensors(ctx, owner.backend);
+        require(buffer != nullptr, "gradient sum buffer allocation failed");
+        ggml_backend_buffer_clear(buffer, 0);
+        std::vector<float> initial(n, .1f), gradient(n), additional(ggml_nelements(extra));
+        for (size_t j = 0; j < additional.size(); ++j) additional[j] = .002f * std::cos(float(j) * .031f);
+        ggml_backend_tensor_set(extra, additional.data(), 0, ggml_nbytes(extra));
+        for (auto * tensor : w) ggml_backend_tensor_set(tensor, initial.data(), 0, n * sizeof(float));
+        auto p = ggml_opt_get_default_optimizer_params(nullptr);
+        for (int t = 1; t <= 121; ++t) {
+            for (int64_t j = 0; j < n; ++j) gradient[j] = .003f * std::sin(float(j * 7 + t) * .013f);
+            float values[10] = {p.adamw.alpha, p.adamw.beta1, p.adamw.beta2, p.adamw.eps, p.adamw.wd,
+                float(1.0 - std::pow(double(p.adamw.beta1), t)), float(1.0 - std::pow(double(p.adamw.beta2), t)), 0,
+                t > 1 ? float(1.0 - std::pow(double(p.adamw.beta1), t - 1)) : 1.0f, float(t)};
+            ggml_backend_tensor_set(g, gradient.data(), 0, n * sizeof(float));
+            ggml_backend_tensor_set(pars, values, 0, sizeof(values));
+            for (auto * gf : graph) require(ggml_backend_graph_compute(owner.backend, gf) == GGML_STATUS_SUCCESS, "gradient sum graph failed");
+            require(tensor_bytes(w[0]) == tensor_bytes(w[1]), "gradient sum master differs");
+            require(tensor_bytes(m[0]) == tensor_bytes(m[1]), "gradient sum momentum differs");
+            require(tensor_bytes(v[0]) == tensor_bytes(v[1]), "gradient sum statistic differs");
+            if (mode == 1) require(tensor_bytes(sum[0]) == tensor_bytes(sum[1]), "exposed gradient sum differs");
+            if (mode == 5) require(tensor_bytes(observed[0]) == tensor_bytes(observed[1]), "shared gradient sum differs");
+        }
+        printf("gradient_sum mode=%d steps=121 bit_exact=1\n", mode);
+        ggml_backend_buffer_free(buffer);
+        ggml_free(ctx);
     }
 }
 
@@ -374,8 +448,12 @@ int main(int argc, char ** argv) {
     codec_checks();
     graph_checks();
     master_alias_checks();
+    gradient_sum_checks();
     writeback_checks(std::vector<float>(33, .1f));
     writeback_checks(std::vector<float>(128, .1f));
+    writeback_checks(std::vector<float>(128, .1f), 128, 0, false, true);
+    writeback_checks(std::vector<float>(33, .1f), 128, 0, true);
+    writeback_checks(std::vector<float>(128, .1f), 128, 0, true);
     if (argc >= 3) {
         FILE * file = std::fopen(argv[2], "rb");
         require(file != nullptr, "cannot open tensor slice");
@@ -389,6 +467,7 @@ int main(int argc, char ** argv) {
         const int steps = argc >= 4 ? std::atoi(argv[3]) : 128;
         require(steps > 0 && steps <= 100000, "invalid step count");
         writeback_checks(initial, steps, columns);
+        writeback_checks(initial, steps, columns, true);
     }
     for (auto mode : {GGML_OPT_OPTIMIZER_TYPE_BADA}) {
         const std::string path = std::string(argv[1]) + "/" + ggml_opt_optimizer_name(mode) + ".state";
