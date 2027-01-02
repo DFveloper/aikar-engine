@@ -2476,6 +2476,8 @@ size_t quantize_nvfp4_modelopt(const float * GGML_RESTRICT src, void * GGML_REST
         }
     }
     return (size_t) nb * sizeof(block_nvfp4);
+}
+
 size_t quantize_mxfp8_e4m3(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
     GGML_UNUSED(quant_weights);
     quantize_row_mxfp8_e4m3_ref(src, dst, (int64_t)nrow*n_per_row);

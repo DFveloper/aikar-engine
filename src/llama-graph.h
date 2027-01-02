@@ -328,6 +328,10 @@ public:
     const int64_t n_expert;
 };
 
+// true if the device of the buffer does not use it in place: a CPU buffer, or a host buffer that the GPU does not accept
+// the ops that read the buffer run on the CPU, or on a GPU after a copy
+bool llm_graph_buffer_cpu_only(ggml_backend_buffer_t buf);
+
 // max number of spans (questions and options) read by a decision head in one ubatch
 // the head is sized for this many spans, its compute buffer grows with n_tokens * n_spans
 #define LLAMA_MAX_DECISION_SPANS 1024
@@ -531,6 +535,8 @@ public:
 
     llm_attn_mask self_attn_mask;
 
+    std::vector<ggml_tensor *> self_k_rot;
+
     const llama_hparams hparams;
     const llama_cparams cparams;
 
@@ -565,6 +571,7 @@ public:
     llm_attn_mask self_attn_mask_mla;
     llm_attn_mask self_attn_mask_lid;
 
+    std::vector<ggml_tensor *> self_k_rot_mla;
     std::vector<ggml_tensor *> self_k_rot_lid;
 
     const llama_hparams hparams;
@@ -1031,6 +1038,7 @@ struct llm_graph_params {
     bool full_sequence = false;
     std::function<ggml_tensor * (ggml_context *, ggml_tensor *)> replace_weight;
     bool smooth_gelu = false;
+    bool is_reserve = false;
 
     // return true if the "other" params would result in a graph with the same topology as with the current params
     //   having the same topology allows us to reuse the graph in some cases
@@ -1109,6 +1117,7 @@ struct llm_graph_params {
             cparams.embeddings_nextn        == other.cparams.embeddings_nextn        &&
             cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
             cparams.skip_recurrent_rollback == other.cparams.skip_recurrent_rollback &&
+            cparams.dfly_layers             == other.cparams.dfly_layers             &&
             cparams.causal_attn             == other.cparams.causal_attn             &&
             layer_inp_dev == other.layer_inp_dev &&
             layer_inp_src == other.layer_inp_src &&
@@ -1181,6 +1190,10 @@ public:
     // return true if the graph was updated and can be reused
     bool can_reuse(const llm_graph_params & params);
 
+    // true if a graph built with the new parameters would have the same topology as the existing graph,
+    // the first check of can_reuse, which does not depend on the state of the memory
+    bool allow_reuse(const llm_graph_params & params) const { return this->params.allow_reuse(params); }
+
     llm_graph_input_i * add_input(llm_graph_input_ptr input);
 
     void add_fused_node(llm_graph_fused_node result);
@@ -1192,6 +1205,9 @@ public:
     const std::vector<llm_graph_fused_node> & get_fused_nodes() const { return fused_nodes; }
 
     void set_params(const llm_graph_params & params);
+
+    // the scheduler the graph was built for
+    ggml_backend_sched_t get_sched() const { return params.sched; }
 
     // important graph nodes
     ggml_tensor * t_inp_tokens  = nullptr;
@@ -1207,6 +1223,12 @@ public:
     ggml_tensor * t_top_k_ids      = nullptr;
     ggml_tensor * t_top_k_stats    = nullptr;
     ggml_tensor * t_top_k_packed   = nullptr;
+
+    // DFly2: on the target, the KV cells selected by each output row [top_k, n_outputs], per exported layer
+    //        on the draft, the proposed tokens and their confidence [n_seq*n_draft]
+    std::map<int, ggml_tensor *> t_dfly_cells;
+    ggml_tensor * t_dfly_tokens = nullptr;
+    ggml_tensor * t_dfly_conf   = nullptr;
 
     std::vector<ggml_tensor *> t_layer_inp;
     std::vector<float> sparse_weights_data;
@@ -1225,6 +1247,9 @@ public:
     std::vector<llm_graph_fused_node> fused_nodes;
 
     std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> hdmd_inputs;
+
+    // F32 copies of BF16 activations, see llm_graph_context::build_f32_input()
+    std::map<const ggml_tensor *, ggml_tensor *> f32_inputs;
 
     ggml_context_ptr ctx_compute;
 
@@ -1308,6 +1333,7 @@ struct llm_graph_context {
     const std::function<ggml_tensor * (ggml_context *, ggml_tensor *)> replace_weight;
     const bool smooth_gelu;
     const int32_t n_ctx_orig; // yarn
+    const bool    is_reserve;
 
     const enum llama_pooling_type pooling_type;
     const enum llama_rope_type    rope_type;
@@ -1371,6 +1397,14 @@ struct llm_graph_context {
     // scale tensor of a weight, nullptr if it has none
     ggml_tensor * get_weight_scale(const ggml_tensor * w) const;
     ggml_tensor * get_input_scale(const ggml_tensor * w) const;
+
+    // F32 copy of a BF16 activation, shared by the matmuls that read it with float weights
+    ggml_tensor * build_f32_input(ggml_tensor * cur) const;
+
+    // a + b and a * b, with a BF16 operand first if the other one is F32: the result takes the type of the first operand
+    // the operands are swapped only if they have the same shape, so that the broadcast does not change
+    ggml_tensor * build_add_act(ggml_tensor * a, ggml_tensor * b) const;
+    ggml_tensor * build_mul_act(ggml_tensor * a, ggml_tensor * b) const;
 
     // do mat_mul, while optionally apply lora and the weight scale
     ggml_tensor * build_lora_mm(
@@ -1811,6 +1845,9 @@ struct llm_graph_context {
             ggml_tensor * sinks, // [n_head_q]
                   float   kq_scale,
                     int   il) const;
+
+    // make the outputs F32 with BF16 activations, and build the rest of the graph in F32
+    void build_out_f32() const;
 
     //
     // pooling

@@ -47,9 +47,9 @@ static __global__ void gemv(const uint32_t * w, const block_q8_1 * y, float * ds
         float a = 0, b = 0;
         for (int q = t/rows + 32*j; q < k/32; q += 128) {
             const int block = row*(k/64) + q/2;
-            a += RawX ? vec_dot_nvfp4_q8_1(w, y + (q & ~1), block, 4*(q & 1)) : dot32<Warp8>(w,y,row,q,n,k);
+            a += RawX ? vec_dot_nvfp4_q8_1<4>(w, y + (q & ~1), block, 4*(q & 1)) : dot32<Warp8>(w,y,row,q,n,k);
             if constexpr (Gate) {
-                b += RawGate ? vec_dot_nvfp4_q8_1(gate, y + (q & ~1), block, 4*(q & 1)) : dot32<Warp8>(gate,y,row,q,n,k);
+                b += RawGate ? vec_dot_nvfp4_q8_1<4>(gate, y + (q & ~1), block, 4*(q & 1)) : dot32<Warp8>(gate,y,row,q,n,k);
             }
         }
         x += a;

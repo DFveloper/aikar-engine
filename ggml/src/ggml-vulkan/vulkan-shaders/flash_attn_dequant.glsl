@@ -114,6 +114,7 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
     return FLOAT_TYPE(BUF.data[a_offset + ib].d) * FLOAT_TYPEV4(v0.x, v0.y, v1.x, v1.y);          \
 }
 
+#if defined(DATA_A_IQ4_NL)
 #define FA_DEQUANT4_IQ4_NL(BUF) {                                                                 \
     const uint shift = (iqs & 0x10) >> 2;                                                         \
     const uint qs_i = (iqs & 0xC) >> 1;                                                           \
@@ -124,6 +125,9 @@ layout (binding = 1) readonly buffer K_PACKED_Q5_1_P32 { block_q5_1_packed32 dat
     return d * FLOAT_TYPEV4(kvalues_iq4nl[q.x], kvalues_iq4nl[q.y],                               \
                             kvalues_iq4nl[q.z], kvalues_iq4nl[q.w]);                              \
 }
+#else
+#define FA_DEQUANT4_IQ4_NL(BUF) break;
+#endif
 
 #define FA_DEQUANT4_MXFP4(BUF) {                                                                  \
     const float c[16] = float[16](0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0,                       \

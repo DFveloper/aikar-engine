@@ -100,9 +100,10 @@ ggml_cgraph * llama_opt_joint_validation::build() {
     }
     validation->n_outputs = output_rows.size();
     if (!memory->apply()) throw std::runtime_error("cannot advance validation KV memory");
-    result = validation->get_gf_res_prev();
+    auto params = validation->graph_params(nullptr, ubatch, memory.get(), LLM_GRAPH_TYPE_DEFAULT, owner->sched.get());
+    result = validation->get_gf_res_prev(params).res.get();
     result->reset();
-    auto params = validation->graph_params(result, ubatch, memory.get(), LLM_GRAPH_TYPE_DEFAULT, false);
+    params.res = result;
     params.sched = owner->sched.get();
     params.backend_cpu = owner->backend_cpu;
     params.cb = owner->graph_get_cb();

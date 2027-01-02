@@ -59,6 +59,7 @@ struct ggml_cuda_graph {
     std::vector<cudaGraphNode_t> nodes;
     bool disable_due_to_gpu_arch = false;
     bool warmup_complete = false;
+    bool disable_fusion = false;
     uint64_t uid = 0;
     uint64_t fp4_generation = 0;
     int64_t last_used_time = 0;

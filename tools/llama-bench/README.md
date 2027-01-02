@@ -66,6 +66,7 @@ test parameters:
   --v-cache-hadamard-local                   (default: off)
   --k-cache-hadamard-global                  (default: off)
   --v-cache-hadamard-global                  (default: off)
+  -at, --act-type <f32|bf16>                (default: f32)
   -t, --threads <n>                         (default: system dependent)
   -C, --cpu-mask <hex,hex>                  (default: 0x0)
   --cpu-strict <0|1>                        (default: 0)

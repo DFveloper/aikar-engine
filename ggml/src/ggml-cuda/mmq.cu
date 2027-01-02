@@ -305,6 +305,7 @@ void ggml_cuda_mul_mat_q(
 
     int J_best        = 0;
     int nthreads_best = 0;
+    int nstages_best  = 0;
     {
         int64_t ncols_opt = ne11;
         if (ids) {
@@ -322,10 +323,33 @@ void ggml_cuda_mul_mat_q(
             }
         }
 
-        J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
+        // MoE: try a 2-stage config first, with tiles wider than the mean tokens per expert.
+        auto get_config_pipe = [&](const int J) {
+            const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J, fallback, cc, prec_src1, 2);
+            return config.type != GGML_TYPE_COUNT && (size_t) ggml_cuda_mmq_kq_pipe_nbytes_shared(config) <= smpbo;
+        };
+        if (ids && !dst->src[5] && !fallback && ne13 == 1 && ncols_opt >= GGML_CUDA_MMQ_KQ_PIPE_J_MIN && ncols_opt <= 128 &&
+                get_config_pipe(GGML_PAD(ncols_opt, 8))) {
+            for (int J = GGML_PAD(std::min<int64_t>(128, std::max(ncols_opt + 16, 3*ncols_opt/2)), 8); J >= 8; J -= 8) {
+                if (!get_config_pipe(J)) {
+                    continue;
+                }
+                const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, J, fallback, cc, prec_src1, 2);
+                if (ggml_cuda_mmq_moe_pipe_ok(config, fusion_device.gate != nullptr, src0->data, fusion_device.gate,
+                        ne01, ne00, ne12*ids->ne[0], ne02, ggml_cuda_info().devices[id].nsm)) {
+                    J_best        = J;
+                    nthreads_best = config.nthreads;
+                    nstages_best  = config.nstages;
+                }
+                break;
+            }
+        }
+        if (nstages_best == 0) {
+            J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
+        }
     }
     // Smaller expert tiles reduce padding during prompt processing.
-    if (ids && ne12 >= 256) {
+    if (ids && ne12 >= 256 && nstages_best == 0) {
         const int expert_tile = cc == GGML_CUDA_CC_VOLTA && src0->type == GGML_TYPE_Q4_0 ? 32 : 64;
         const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(src0->type, expert_tile, fallback, cc, prec_src1);
         if (config.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(config, cc) <= smpbo) {
@@ -478,7 +502,7 @@ void ggml_cuda_mul_mat_q(
         ne00, ne01, ne_get_rows, s01, ne_get_rows, s1,
         ne02,    1, s02, s12, s2,
         ne03, ne13, s03, s13, s3,
-        ntj, J_best, fusion_device};
+        ntj, J_best, fusion_device, nstages_best};
 
     if (reduce_experts) {
         args.reduction = { (const float *) dst->src[7]->data, (const float *) dst->src[5]->data,

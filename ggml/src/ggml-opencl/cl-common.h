@@ -352,6 +352,7 @@ struct ggml_opencl_fa_kernels {
     std::map<std::pair<int, int>, cl_kernel> f32_q8_0_q1_vec_mq_split_g8;
     // Cluster-parallel q8_0 decode
     std::map<std::pair<int, int>, cl_kernel> f32_q8_0_q1_vec_mq_split_c8;
+    std::map<std::pair<int, int>, cl_kernel> f32_q8_0_mq_decode_g2;  // GQA 2, one work-group per Q head
     std::map<std::pair<int, int>, cl_kernel> f32_q8_0;               // prefill (baseline)
     std::map<std::pair<int, int>, cl_kernel> f32_q8_0_split;         // N_SPLIT>1 variant
     std::map<std::pair<int, int>, int>       f32_q8_0_split_wg_size;        // wg_size = bm*n_split
@@ -367,6 +368,7 @@ struct ggml_opencl_fa_kernels {
     // Cluster-parallel q4_0 decode
     std::map<std::pair<int, int>, cl_kernel> f32_q4_0_q1_vec_mq_split_g8_c8;
     std::map<std::pair<int, int>, cl_kernel> f32_q4_0_q1_vec_mq_split_c8;
+    std::map<std::pair<int, int>, cl_kernel> f32_q4_0_mq_decode_g2;  // GQA 2, one work-group per Q head
     std::map<std::pair<int, int>, cl_kernel> f32_q4_0;
     std::map<std::pair<int, int>, cl_kernel> f32_q4_0_split;
     std::map<std::pair<int, int>, int>       f32_q4_0_split_wg_size;
@@ -704,7 +706,10 @@ struct ggml_backend_opencl_context {
     ggml_opencl_im2col_kernels im2col = {};
     ggml_opencl_im2col_3d_kernels im2col_3d = {};
     ggml_opencl_col2im_1d_kernels col2im_1d = {};
+    cl_kernel kernel_pool_1d_f32 = nullptr;
+    cl_kernel kernel_pool_1d_max_f32 = nullptr;
     cl_kernel kernel_pool_2d_f32 = nullptr;
+    cl_kernel kernel_pool_2d_max_128_f32 = nullptr;
     ggml_opencl_argmax_kernels argmax = {};
     ggml_opencl_top_k_kernels top_k = {};
     ggml_opencl_top_k_mask_kernels top_k_mask = {};
@@ -827,7 +832,10 @@ struct ggml_backend_opencl_context {
                 relu.kernel_leaky_relu,
                 col2im_1d.kernel_f32,
                 col2im_1d.kernel_f16,
+                kernel_pool_1d_f32,
+                kernel_pool_1d_max_f32,
                 kernel_pool_2d_f32,
+                kernel_pool_2d_max_128_f32,
                 fa.kernel_mul_mm_f16_f32_kq_p8,
                 fa.kernel_mul_mm_q8_f32_kqv,
                 fa.kernel_fa_p8_fixup,

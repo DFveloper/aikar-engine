@@ -177,8 +177,8 @@ aikar_dataset aikar_dataset_load(
                     auto mark = [&](std::string & text, uint8_t field) {
                         if (text.empty()) return;
                         const std::string id = std::to_string(marker_id++);
-                        const std::string prefix(1, '\x1e');
-                        const std::string suffix(1, '\x1f');
+                        const std::string prefix(1, '\x02');
+                        const std::string suffix(1, '\x03');
                         field_marker marker { prefix + "AIKAR_FIELD_" + id + "_BEGIN" + suffix, prefix + "AIKAR_FIELD_" + id + "_END" + suffix, field };
                         text = marker.begin + text + marker.end;
                         markers.push_back(std::move(marker));
